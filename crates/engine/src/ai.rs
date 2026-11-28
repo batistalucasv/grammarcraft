@@ -25,10 +25,14 @@ use rten_tensor::{Layout, Tensor};
 use sha2::{Digest, Sha256};
 
 use crate::CmdError;
+pub use crate::onnx_manifest::{
+    HttpModelTransport, InstalledOnnxModel, MockModelTransport, ModelTransport, OnnxModelManifest,
+    OnnxModelSpec, OnnxModelStatus,
+};
 
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.openai.com/v1";
 const MAX_SIMULATION_POLLS: usize = 256;
-const MAX_RTEN_MODEL_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_RTEN_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RTEN_INPUT_SCALARS: usize = 256;
 
 /// Local pure-Rust ONNX text runner backed by `rten::Model::load_file` after SHA-256 verification.
@@ -307,6 +311,9 @@ pub struct AiSessionState {
     consent_file: Option<ConsentFile>,
     history_file: Option<HistoryFile>,
     secret_store: Arc<dyn SecretStore>,
+    pub(crate) model_cache_dir: PathBuf,
+    pub(crate) onnx_manifest: OnnxModelManifest,
+    model_transport: Arc<dyn ModelTransport>,
 }
 
 impl std::fmt::Debug for AiSessionState {
@@ -337,6 +344,9 @@ impl Default for AiSessionState {
             consent_file: None,
             history_file: None,
             secret_store: Arc::new(MemoryStore::default()),
+            model_cache_dir: crate::onnx_manifest::default_model_cache_dir(),
+            onnx_manifest: OnnxModelManifest::builtin(),
+            model_transport: Arc::new(HttpModelTransport),
         }
     }
 }
@@ -556,6 +566,88 @@ impl AiSessionState {
         }
     }
 
+    pub fn set_model_cache_dir(&mut self, dir: PathBuf) {
+        self.model_cache_dir = dir;
+    }
+
+    pub fn set_model_transport(&mut self, transport: Arc<dyn ModelTransport>) {
+        self.model_transport = transport;
+    }
+
+    pub fn set_onnx_manifest(&mut self, manifest: OnnxModelManifest) -> Result<(), CmdError> {
+        manifest.validate()?;
+        self.onnx_manifest = manifest;
+        Ok(())
+    }
+
+    pub fn list_onnx_models(&self) -> Vec<OnnxModelStatus> {
+        let active_id = self
+            .local_runner
+            .as_ref()
+            .map(|reg| reg.model_id.as_str().to_owned());
+        self.onnx_manifest
+            .models
+            .iter()
+            .map(|spec| {
+                let cache_path = self.model_cache_dir.join(&spec.filename);
+                let installed = cache_path.is_file();
+                let verified =
+                    installed && crate::onnx_manifest::is_cached_and_verified(&cache_path, spec);
+                let active = active_id.as_deref() == Some(spec.id.as_str());
+                OnnxModelStatus {
+                    spec: spec.clone(),
+                    installed,
+                    verified,
+                    active,
+                    cache_path: cache_path.to_string_lossy().into_owned(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn install_onnx_model(&mut self, model_id: &str) -> Result<InstalledOnnxModel, CmdError> {
+        let trimmed = model_id.trim();
+        let spec = self
+            .onnx_manifest
+            .find(trimmed)
+            .cloned()
+            .ok_or_else(|| CmdError::Params(format!("unknown ONNX model `{trimmed}`")))?;
+        spec.validate()?;
+
+        let cache_path = self.model_cache_dir.join(&spec.filename);
+        let (sha256, cached) = if crate::onnx_manifest::is_cached_and_verified(&cache_path, &spec) {
+            (normalize_sha256_hex(&spec.sha256)?, true)
+        } else {
+            // Fail closed: zero-network default unless explicit AI consent has been granted.
+            let disclosure =
+                self.disclosure_for(usize::try_from(spec.size_bytes).unwrap_or(usize::MAX))?;
+            if self.consent_ledger.needs_consent(&disclosure, now_secs()) {
+                return Err(CmdError::Disabled(format!(
+                    "explicit AI consent required before downloading ONNX weights for `{}` ({})",
+                    spec.id, spec.source_url
+                )));
+            }
+            let sha = crate::onnx_manifest::download_and_verify_to_cache(
+                &spec,
+                &self.model_cache_dir,
+                &cache_path,
+                &self.model_transport,
+            )?;
+            (sha, false)
+        };
+
+        let runner = Arc::new(RtenTextModelRunner::new(&spec.id, &spec.label)?);
+        self.register_local_runner(runner, cache_path.clone(), Some(sha256.clone()))?;
+        Ok(InstalledOnnxModel {
+            model_id: spec.id,
+            path: cache_path.to_string_lossy().into_owned(),
+            sha256,
+            size_bytes: spec.size_bytes,
+            cached,
+            engine: "rten".to_owned(),
+        })
+    }
+
     fn run_local_runner(
         &mut self,
         ai_mode: AiMode,
@@ -768,7 +860,7 @@ fn build_text_request(ai_mode: AiMode, original: &str, detail: &str) -> Result<R
         .with_input(InputRole::Prompt, Payload::text(user_prompt)))
 }
 
-fn normalize_sha256_hex(raw: &str) -> Result<String, CmdError> {
+pub(crate) fn normalize_sha256_hex(raw: &str) -> Result<String, CmdError> {
     let trimmed = raw.trim();
     if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(CmdError::Params(
@@ -778,7 +870,7 @@ fn normalize_sha256_hex(raw: &str) -> Result<String, CmdError> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
-fn verify_weights_sha256(path: &Path, expected_hex: &str) -> Result<(), CmdError> {
+pub(crate) fn verify_weights_sha256(path: &Path, expected_hex: &str) -> Result<(), CmdError> {
     let mut file = std::fs::File::open(path).map_err(|e| {
         CmdError::Failed(format!(
             "cannot open local model weights `{}`: {e}",

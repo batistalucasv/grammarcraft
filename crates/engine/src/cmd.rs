@@ -195,6 +195,11 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("ai.status", "AI Assistant Status", "AI › Assist", ai_status)
             .params("{}")
             .pure(),
+        CommandSpec::new("ai.models", "List Local ONNX Models", "AI › Models", ai_models)
+            .params("{}")
+            .pure(),
+        CommandSpec::new("ai.installModel", "Install Local ONNX Model", "AI › Models", ai_install_model)
+            .params(r#"{"model_id": string}"#),
         CommandSpec::new("ai.consent", "Configure AI Consent", "AI › Privacy", ai_consent)
             .params(r#"{"granted": boolean, "locality"?: "local"|"cloud", "endpoint"?: string}"#),
         CommandSpec::new("ai.rewrite", "AI Rewrite", "AI › Assist", ai_rewrite)
@@ -749,6 +754,25 @@ fn ai_status(session: &mut Session, _params: &Value) -> CmdResult {
         "local_engines": session.ai.local_engines(),
         "has_pending_proposal": proposal.is_some(),
         "pending_proposal": proposal,
+    }))
+}
+
+fn ai_models(session: &mut Session, _params: &Value) -> CmdResult {
+    let models = session.ai.list_onnx_models();
+    Ok(json!({
+        "cache_dir": session.ai.model_cache_dir.to_string_lossy(),
+        "count": models.len(),
+        "models": models,
+    }))
+}
+
+fn ai_install_model(session: &mut Session, params: &Value) -> CmdResult {
+    let model_id = p::req_str(params, "model_id")?;
+    let installed = session.ai.install_onnx_model(model_id)?;
+    Ok(json!({
+        "installed": true,
+        "model": installed,
+        "local_engines": session.ai.local_engines(),
     }))
 }
 

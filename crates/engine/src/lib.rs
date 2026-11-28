@@ -20,10 +20,15 @@ mod error;
 pub mod file_access;
 pub mod hotkey;
 mod io;
+mod onnx_manifest;
 pub mod os_bridge;
 mod translate;
 
-pub use ai::{AiBackend, CraftProviderBackend, LocalOfflineBackend, RtenTextModelRunner};
+pub use ai::{
+    AiBackend, CraftProviderBackend, HttpModelTransport, InstalledOnnxModel, LocalOfflineBackend,
+    MockModelTransport, ModelTransport, OnnxModelManifest, OnnxModelSpec, OnnxModelStatus,
+    RtenTextModelRunner,
+};
 pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
 pub use grammarcraft_core::MAX_DOCUMENT_BYTES;
@@ -242,6 +247,22 @@ impl Session {
 
     pub fn unload_local_model(&mut self) -> craft_ai_client::Unloaded {
         self.ai.unload_local_model()
+    }
+
+    pub fn set_model_cache_dir(&mut self, dir: std::path::PathBuf) {
+        self.ai.set_model_cache_dir(dir);
+    }
+
+    pub fn model_cache_dir(&self) -> &std::path::Path {
+        &self.ai.model_cache_dir
+    }
+
+    pub fn set_model_transport(&mut self, transport: std::sync::Arc<dyn ModelTransport>) {
+        self.ai.set_model_transport(transport);
+    }
+
+    pub fn set_onnx_manifest(&mut self, manifest: OnnxModelManifest) -> Result<(), CmdError> {
+        self.ai.set_onnx_manifest(manifest)
     }
 
     pub fn last_similarity(&self) -> Option<&SimilarityReport> {
