@@ -115,7 +115,7 @@ it `.pure()`.
 
 Before every commit: `cargo xtask ci` — `fmt --check`, `clippy -D warnings`, the workspace tests,
 `layers`, `assets` — and verify non-test release builds without `dev-dependencies` via `cargo build --release --locked -p grammarcraft -p grammarcraft-cli --bins`. A change to a domain invariant comes with a test in the crate that owns it.
-Remote CI (`.github/workflows/ci.yml`) installs the Linux native UI system packages required by `egui`/`eframe` on the shared `gate` workflow, and `.github/workflows/release.yml` wires the shared `craft-common-actions` release workflow (supporting `workflow_dispatch` `dry-run`).
+Remote CI (`.github/workflows/ci.yml`) installs the Linux native UI system packages required by `egui`/`eframe` on the shared `gate` workflow, and `.github/workflows/release.yml` wires the shared `craft-common-actions` release workflow (supporting `workflow_dispatch` `dry-run`). Branch protection on `main` (`enforce_admins: true`) requires both `gate / gate (ubuntu-24.04)` and `house-rules / House rules match craft-contrib`; `docs/feature-names.md` records the owner-list and 3-unrelated-product Rule 4 audit.
 
 ## Adding a crate
 
