@@ -12,11 +12,11 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     ui.vertical(|ui| {
         show_header(app, ui);
-        ui.add_space(4.0);
+        ui.add_space(app.colors.space_tight);
         show_action_bar(app, ui, &ctx);
 
         if let Some((msg, is_error)) = &app.status_notice {
-            ui.add_space(4.0);
+            ui.add_space(app.colors.space_tight);
             let color = if *is_error {
                 app.colors.status_bad
             } else {
@@ -25,9 +25,9 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
             ui.colored_label(color, msg);
         }
 
-        ui.add_space(4.0);
+        ui.add_space(app.colors.space_tight);
         editor::show_with_rows(app, ui, 6, 150.0);
-        ui.add_space(6.0);
+        ui.add_space(app.colors.space_inline);
         Divider::horizontal().show(ui);
 
         let issues: Vec<Issue> = app.issues().to_vec();
@@ -40,7 +40,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
                 }
                 for issue in &issues {
                     sidebar::show_issue_card(app, ui, issue);
-                    ui.add_space(6.0);
+                    ui.add_space(app.colors.space_inline);
                 }
             });
     });
@@ -48,7 +48,6 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
 fn show_header(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
         let title = if app.overlay_mode {
             "OS Overlay"
         } else {
@@ -81,7 +80,6 @@ fn show_action_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui, ctx: &egui::Con
     let has_fixable = app.issues().iter().any(|i| !i.replacements.is_empty());
     let has_text = !app.session.doc().is_empty();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
         if primary_button(ui, "Apply All & Copy", has_fixable && has_text).clicked() {
             app.apply_all_and_copy(ctx);
         }

@@ -151,10 +151,14 @@ fn theme_toggle_and_tone_and_dismiss_actions_work_headlessly() {
     h.run_steps(2);
     assert!(h.query_by_label("Theme: Dark").is_some());
 
-    // Switch to Tone tab and verify dominant tone renders
+    // Switch to Tone tab and verify dominant tone + craft::ui Progress indicator render
     h.get_by_label("Tone Profile").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("Detected Tone").is_some());
+    assert!(
+        h.query_by_role(Role::ProgressIndicator).is_some(),
+        "expected craft::ui::display::Progress AccessKit ProgressIndicator in Tone Profile tab"
+    );
 
     // Switch back to Alerts and exercise Add to Dictionary via Session::run
     h.query_by_label_contains("Alerts (")
@@ -215,6 +219,11 @@ fn citations_tab_formats_bibliography_and_inclusive_toggle_updates_alerts() {
 
     h.get_by_label("Citations & Similarity").click();
     h.run_steps(2);
+    assert!(
+        h.query_by_role_and_label(Role::MultilineTextInput, "BibTeX Input")
+            .is_some(),
+        "expected craft::ui::text::TextField multiline AccessKit node for BibTeX Input"
+    );
     h.get_by_label("Format Bibliography").click();
     h.run_steps(2);
     assert!(

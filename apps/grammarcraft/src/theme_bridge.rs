@@ -8,7 +8,7 @@ use craft::theme::{
 use craft::theme_store::{Store, StoreOptions, SuiteDir};
 use craft::ui::runtime::env::RootEnv;
 use craft::ui::runtime::frame::FrameInput;
-use egui::{Color32, CornerRadius, Stroke, Visuals};
+use egui::Color32;
 use grammarcraft_core::{IssueCategory, Severity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,6 +88,14 @@ pub struct AppColors {
     pub status_bad_bg: Color32,
     pub status_good_bg: Color32,
     pub corner_radius: f32,
+    pub radius_sm: f32,
+    pub space_tight: f32,
+    pub space_inline: f32,
+    pub space_row: f32,
+    pub space_section: f32,
+    pub stroke_thin: f32,
+    pub stroke_medium: f32,
+    pub stroke_thick: f32,
 }
 
 impl AppColors {
@@ -127,6 +135,14 @@ impl AppColors {
             status_bad_bg: to_color32(tokens.color.status.bad.bg),
             status_good_bg: to_color32(tokens.color.status.good.bg),
             corner_radius: tokens.shape.radius.surface,
+            radius_sm: tokens.shape.radius.sm,
+            space_tight: tokens.space.gap.tight,
+            space_inline: tokens.space.gap.inline,
+            space_row: tokens.space.gap.row,
+            space_section: tokens.space.gap.section,
+            stroke_thin: tokens.stroke.thin,
+            stroke_medium: tokens.stroke.medium,
+            stroke_thick: tokens.stroke.thick,
         }
     }
 }
@@ -147,8 +163,7 @@ fn select_theme() -> ThemeDef {
 }
 
 pub fn to_color32(c: Rgba) -> Color32 {
-    let [r, g, b, a] = c.0;
-    Color32::from_rgba_unmultiplied(r, g, b, a)
+    craft::ui::style::rgba_color(c)
 }
 
 pub fn with_alpha(c: Color32, alpha: u8) -> Color32 {
@@ -190,34 +205,6 @@ pub fn category_style(
         category_label,
         severity_badge,
     }
-}
-
-pub fn sync_egui_visuals(ctx: &egui::Context, colors: &AppColors) {
-    let mut visuals = match colors.mode {
-        ThemeMode::Light => Visuals::light(),
-        ThemeMode::Dark => Visuals::dark(),
-    };
-    visuals.window_fill = colors.bg_window;
-    visuals.panel_fill = colors.bg_panel;
-    visuals.extreme_bg_color = colors.bg_sunken;
-    visuals.faint_bg_color = colors.bg_chrome;
-    visuals.override_text_color = Some(colors.text_normal);
-    visuals.selection.bg_fill = colors.selection;
-    visuals.selection.stroke = Stroke::new(1.0, colors.accent);
-    visuals.widgets.noninteractive.bg_fill = colors.bg_panel;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, colors.text_normal);
-    visuals.widgets.inactive.bg_fill = colors.bg_chrome;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, colors.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, colors.text_normal);
-    visuals.widgets.hovered.bg_fill = colors.accent_soft;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, colors.accent);
-    visuals.widgets.active.bg_fill = colors.accent_soft;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, colors.accent);
-    let corner = CornerRadius::same(colors.corner_radius.round().clamp(0.0, 24.0) as u8);
-    visuals.widgets.noninteractive.corner_radius = corner;
-    visuals.widgets.inactive.corner_radius = corner;
-    ctx.set_visuals(visuals);
 }
 
 pub fn app_info() -> AppInfo {

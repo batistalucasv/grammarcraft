@@ -16,7 +16,6 @@ const SUPPORTED_LANGUAGES: [(&str, &str); 4] = [
 
 pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
         let open_btn = craft_button(ui, "Open", true);
         if app.focus_request == Some(PaneFocusTarget::Toolbar) {
             open_btn.response.request_focus();
@@ -59,12 +58,12 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     });
 
     if app.path_bar_mode.is_some() {
-        ui.add_space(4.0);
+        ui.add_space(app.colors.space_tight);
         show_path_bar(app, ui);
     }
 
     if let Some((msg, is_error)) = &app.status_notice {
-        ui.add_space(4.0);
+        ui.add_space(app.colors.space_tight);
         let color = if *is_error {
             app.colors.status_bad
         } else {

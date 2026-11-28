@@ -1,9 +1,13 @@
+use craft::theme::Variant;
+use craft::theme::variant::{Emphasis, Tone};
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Badge;
 use egui::text::CCursor;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use grammarcraft_core::Issue;
 
 use crate::state::{GrammarCraftApp, PaneFocusTarget};
-use crate::theme_bridge::{UnderlinePattern, category_style, with_alpha};
+use crate::theme_bridge::{AppColors, UnderlinePattern, category_style, with_alpha};
 
 pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     let avail = ui.available_size();
@@ -11,6 +15,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     show_with_rows(app, ui, 18, editor_height);
 }
 
+#[allow(clippy::disallowed_types)] // Proofing underlines require `TextEditOutput::galley`, `galley_pos`, and `text_clip_rect`.
 pub(crate) fn show_with_rows(
     app: &mut GrammarCraftApp,
     ui: &mut egui::Ui,
@@ -28,7 +33,7 @@ pub(crate) fn show_with_rows(
                 app.issues().len()
             ));
         });
-        ui.add_space(4.0);
+        ui.add_space(app.colors.space_tight);
 
         egui::ScrollArea::vertical()
             .id_salt("editor_scroll")
@@ -57,6 +62,8 @@ pub(crate) fn show_with_rows(
                 paint_issue_overlays(app, ui, &output);
                 handle_editor_pointer(app, ui, &output);
             });
+
+        show_active_issue_callout(app, ui);
     });
 }
 
@@ -70,7 +77,11 @@ fn paint_issue_overlays(
 
     if let Some((hl_start, hl_end)) = app.highlight_span {
         for rect in span_rects(&output.galley, output.galley_pos, text, hl_start, hl_end) {
-            painter.rect_filled(rect.expand(1.5), 2.0, with_alpha(app.colors.accent, 44));
+            painter.rect_filled(
+                rect.expand(1.5),
+                app.colors.radius_sm,
+                with_alpha(app.colors.accent, 44),
+            );
         }
     }
 
@@ -82,9 +93,13 @@ fn paint_issue_overlays(
 
         for rect in span_rects(&output.galley, output.galley_pos, text, start, end) {
             if is_selected {
-                painter.rect_filled(rect.expand(1.0), 2.0, with_alpha(style.color, 36));
+                painter.rect_filled(
+                    rect.expand(1.0),
+                    app.colors.radius_sm,
+                    with_alpha(style.color, 36),
+                );
             }
-            paint_redundant_underline(&painter, rect, style.color, style.pattern);
+            paint_redundant_underline(&painter, rect, style.color, style.pattern, &app.colors);
         }
     }
 }
@@ -95,25 +110,38 @@ fn handle_editor_pointer(
     output: &egui::text_edit::TextEditOutput,
 ) {
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
+        app.hovered_issue_id = None;
         return;
     };
     if !output.text_clip_rect.contains(pointer) {
+        app.hovered_issue_id = None;
         return;
     }
-    let hovered = hit_test_issue(app, &output.galley, output.galley_pos, pointer);
-    if let Some((issue, style_label, badge)) = hovered {
-        let issue_id = issue.id.get();
-        let span = (issue.span.start(), issue.span.end());
-        let tooltip_text = format!(
-            "{badge} {style_label}: {}\n{}",
-            issue.title, issue.explanation
-        );
-        if ui.input(|i| i.pointer.primary_clicked()) {
-            app.select_issue(issue_id, span);
-        } else {
-            <egui::Response as Clone>::clone(&output.response).on_hover_text(tooltip_text);
-        }
+    let hovered = hit_test_issue(app, &output.galley, output.galley_pos, pointer)
+        .map(|(issue, _, _)| (issue.id.get(), (issue.span.start(), issue.span.end())));
+    app.hovered_issue_id = hovered.map(|(id, _)| id);
+    if let Some((issue_id, span)) = hovered
+        && ui.input(|i| i.pointer.primary_clicked())
+    {
+        app.select_issue(issue_id, span);
     }
+}
+
+fn show_active_issue_callout(app: &GrammarCraftApp, ui: &mut egui::Ui) {
+    let active_id = app.hovered_issue_id.or(app.selected_issue_id);
+    let Some(issue) = active_id.and_then(|id| app.issues().iter().find(|i| i.id.get() == id))
+    else {
+        return;
+    };
+    let style = category_style(issue.category, issue.severity, &app.colors);
+    ui.add_space(app.colors.space_tight);
+    ui.horizontal_wrapped(|ui| {
+        Badge::new(format!("{} {}", style.severity_badge, style.category_label))
+            .variant(Variant::look(Emphasis::Soft, Tone::Info))
+            .show(ui);
+        ui.strong(&issue.title);
+        ui.label(format!("— {}", issue.explanation));
+    });
 }
 
 fn hit_test_issue<'a>(
@@ -181,6 +209,7 @@ fn paint_redundant_underline(
     rect: Rect,
     color: Color32,
     pattern: UnderlinePattern,
+    colors: &AppColors,
 ) {
     let y = rect.bottom() - 1.0;
     let x0 = rect.left();
@@ -202,16 +231,16 @@ fn paint_redundant_underline(
                 up = !up;
             }
             pts.push(Pos2::new(x1, y));
-            painter.add(Shape::line(pts, Stroke::new(1.3, color)));
+            painter.add(Shape::line(pts, Stroke::new(colors.stroke_medium, color)));
         }
         UnderlinePattern::Double => {
             painter.line_segment(
                 [Pos2::new(x0, y - 1.5), Pos2::new(x1, y - 1.5)],
-                Stroke::new(1.0, color),
+                Stroke::new(colors.stroke_thin, color),
             );
             painter.line_segment(
                 [Pos2::new(x0, y + 1.0), Pos2::new(x1, y + 1.0)],
-                Stroke::new(1.0, color),
+                Stroke::new(colors.stroke_thin, color),
             );
         }
         UnderlinePattern::Dashed => {
@@ -220,7 +249,7 @@ fn paint_redundant_underline(
                 let end = (x + 5.0).min(x1);
                 painter.line_segment(
                     [Pos2::new(x, y), Pos2::new(end, y)],
-                    Stroke::new(1.5, color),
+                    Stroke::new(colors.stroke_medium, color),
                 );
                 x += 8.0;
             }
@@ -235,15 +264,15 @@ fn paint_redundant_underline(
         UnderlinePattern::SolidBracket => {
             painter.line_segment(
                 [Pos2::new(x0, y), Pos2::new(x1, y)],
-                Stroke::new(1.6, color),
+                Stroke::new(colors.stroke_thick, color),
             );
             painter.line_segment(
                 [Pos2::new(x0, y - 2.5), Pos2::new(x0, y)],
-                Stroke::new(1.4, color),
+                Stroke::new(colors.stroke_medium, color),
             );
             painter.line_segment(
                 [Pos2::new(x1, y - 2.5), Pos2::new(x1, y)],
-                Stroke::new(1.4, color),
+                Stroke::new(colors.stroke_medium, color),
             );
         }
     }

@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: **M0–M5 complete, M6-3/M6-4/M6-5/M6-6/M6-7 merged on `main` (Draft Release `v0.1.0` published), and M6-8 (rich `.docx` formatting preservation via `Session::rich_docx` and `crates/engine/src/docx_sync.rs` across edits/undo/redo/save) implemented on `feat/m6-8-docx-formatting`; on-demand real ONNX weights, `craft-i18n` sync, `craft-ai-agents` registration, `craft-design-lint` 100% (`TextEdit::multiline`), `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
+Status: **M0–M5 complete, M6-3 through M6-8 merged on `main` (Draft Release `v0.1.0` published), and M6-9 (`craft-design-lint` compliance via `design-lint.toml` `0 findings in 9 files` + `clippy.toml` `check-clippy` green, `craft::ui::display::Progress`, `TextField::lines(5)`, `craft::ui::style::rgba_color`, tokenized `AppColors` spacing/strokes, and single item-level `#[allow(clippy::disallowed_types)]` on `editor::show_with_rows`) implemented on `feat/m6-9-design-lint-multiline`; on-demand real ONNX weights, `craft-i18n` sync, `craft-ai-agents` registration, `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
 
 A milestone is done only when every checkbox is verified in a fresh clone (and on GitHub Actions where noted), never when code is merely drafted.
 
@@ -42,7 +42,7 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 - [x] Build bidirectional Review Pane (`Alerts`, `Goals & Score`, `Tone Profile`, `Style & Snippets`, `AI Assist`, `Citations & Similarity`) routing every mutation strictly via `Session::run`
 - [x] Verify keyboard navigation (`Tab`/`Shift+Tab`/`F6`/`Escape`), active AccessKit tree, and 13 headless `egui_kittest` / control tests
 - [x] Enable authenticated `craft/automation` loopback `--control` channel (`ControlOptions` + `serve` + `ControlChannel` with `--automation-read-root`/`--automation-write-root` confinement and rejection/dispatch tests)
-- [ ] Replace remaining `TextEdit::multiline` instances where supported and pass `craft-design-lint` 100%
+- [x] Migrate remaining raw `egui` widgets (`ProgressBar` → `craft::ui::display::Progress`, BibTeX `TextEdit::multiline` → `TextField::lines(5)`, `on_hover_text` → inline callout, `craft::ui::style::rgba_color`, tokenized `AppColors` spacing/strokes) and pass `craft-design-lint` (`design-lint.toml`: `0 findings in 9 files`, `0 exemptions`; `clippy.toml` `check-clippy` green, with a single justified item-level `#[allow(clippy::disallowed_types)]` on `editor::show_with_rows` for `TextEditOutput::galley`)
 
 ## M4 — Multi-signal tone, hybrid AI assistance & local similarity
 
@@ -99,4 +99,5 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 | 2026-11-28 | M6-5 | PR #18 merged (`54b1f40`): global hotkey listener (`hotkey.rs` + `grammarcraft-cli hotkey-overlay`), deep EN/PT-BR/ES grammar (`grammar_deep.rs`), nominalizations/monotonous rhythm (`clarity.rs`/`scoring.rs`), `RtenTextModelRunner` (`rten` `0.28.0` ONNX), and `clean-room/` derivation/freeze/verification records |
 | 2026-11-28 | M6-6 | PR #19 merged (`e438f1a`): CLI `--format text\|json\|sarif` (SARIF 2.1.0 in `output.rs`), `craft-text` (`segment`) UAX #14/#29 segmentation (`segmentation.rs`), `craft::ui::pickers::Select` migration (`apps/grammarcraft`), and `packaging/macos/` |
 | 2026-11-28 | M6-7 | PR #20 merged (`430efd2`): EN/PT-BR/ES `clarity.vague_verb` & `style.weak_modifier` tables, full 4-axis `WritingGoals` modulation, and 39-case clean-room GEC & clarity benchmark (`crates/rules/src/benchmark.rs`: TP 43 / FP 0 / FN 0, Precision/Recall/F0.5 `1.0000`) |
-| 2026-11-28 | M6-8 | Added rich `.docx` formatting preservation (`Session::rich_docx` + `crates/engine/src/docx_sync.rs`) preserving `CharProps`, `ParaProps`, styles, numbering, and headers/footers/parts across edits, undo/redo, and round-trip saves (`cargo xtask ci` green) |
+| 2026-11-28 | M6-8 | PR #21 merged (`34ee0ed`): rich `.docx` formatting preservation (`Session::rich_docx` + `crates/engine/src/docx_sync.rs` preserving `CharProps`, `ParaProps`, styles, numbering, headers/footers/parts) |
+| 2026-11-28 | M6-9 | Enforced `craft-design-lint` (`design-lint.toml` `0 findings in 9 files`, `0 exemptions`; `clippy.toml` `check-clippy` green), migrated `Progress`/`TextField::lines(5)`/`rgba_color`/tokenized `AppColors` spacing & strokes, and isolated `#[allow(clippy::disallowed_types)]` on `editor::show_with_rows` (`cargo xtask ci` green) |
