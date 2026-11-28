@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: **M0–M5 complete, M6-3 through M6-8 merged on `main` (Draft Release `v0.1.0` published), and M6-9 (`craft-design-lint` compliance via `design-lint.toml` `0 findings in 9 files` + `clippy.toml` `check-clippy` green, `craft::ui::display::Progress`, `TextField::lines(5)`, `craft::ui::style::rgba_color`, tokenized `AppColors` spacing/strokes, and single item-level `#[allow(clippy::disallowed_types)]` on `editor::show_with_rows`) implemented on `feat/m6-9-design-lint-multiline`; on-demand real ONNX weights, `craft-i18n` sync, `craft-ai-agents` registration, `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
+Status: **M0–M5 complete, M6-3 through M6-9 merged on `main` (Draft Release `v0.1.0` published), and M6-10 (`onnx_manifest.rs` permissive ONNX model manifest + atomic SHA-256 installer, `ai.models`/`ai.installModel` — 44 commands total, and `os_bridge.rs` 2s bounded child timeout + `MockOsTextBridge` in `hostile_parameters_never_panic`) implemented on `feat/m6-10-onnx-manifest-os-bridge-fix`; published production ONNX weight artifacts, `craft-i18n` sync, `craft-ai-agents` registration, `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
 
 A milestone is done only when every checkbox is verified in a fresh clone (and on GitHub Actions where noted), never when code is merely drafted.
 
@@ -19,7 +19,7 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 - [x] Replace `Note` example with `grammarcraft-core` (L0): `Document`, UTF-8-safe `TextSpan`, `WritingGoals`, `LiveTranslationConfig`, `TranslationResult`, `TextStats`, `IssueId`, `IssueCategory`, `Severity`, `Confidence`, `Replacement`, `Issue`, `IssueList`, `ReadabilityMetrics`, `WritingScore`, `ToneProfile`, `PersonalDictionary`, `IgnoredIssueSet`, `CoreError`, and `MAX_*` bounds (zero I/O / zero `serde_json` / zero panics)
 - [x] Implement `grammarcraft-rules` (L1) base pipeline wrapping `craft-proof` with per-paragraph incremental caching, per-document ignore/dictionary isolation, initial clarity/style rules, open readability metrics, `WritingScore`, and span-anchored `ToneProfile`
 - [x] Implement `grammarcraft-engine` (L2): `Session`, bounded undo/redo stack (`MAX_UNDO_STEPS = 200`), versioned atomic save/open (`.grammarcraft.json` v1, `.docx` via `craft-docx` + `craft-wordmodel`, `.txt`, `.md` via `craft-atomic`), and `AutomationRoots` file confinement (`file_access.rs`)
-- [x] Register `CommandSpec` catalog (`doc.*`, `history.*`, `goals.set`, `stats.measure`, `review.*` incl. `review.apply_all`, `dict.*`, `style.*`, `snippet.*`, `ai.*`, `similarity.check`, `citations.*`, `translate.*`, `overlay.*` — 42 commands) with `hostile_parameters_never_panic` passing 100%
+- [x] Register `CommandSpec` catalog (`doc.*`, `history.*`, `goals.set`, `stats.measure`, `review.*` incl. `review.apply_all`, `dict.*`, `style.*`, `snippet.*`, `ai.*` incl. `ai.models`/`ai.installModel`, `similarity.check`, `citations.*`, `translate.*`, `overlay.*` — 44 commands) with `hostile_parameters_never_panic` passing 100%
 - [x] Ship `grammarcraft-cli` (`check`, `quick-review`, `stats`, `run`, `commands`, `-V`/`--version`, `native-messaging`) + `grammarcraft-cli mcp` refusing startup without `--automation-read-root` and `--automation-write-root`
 - [x] Integrate `craft-text` (`segment`) UAX #14/#29 line-break and extended-grapheme segmentation (`crates/rules/src/segmentation.rs`) while keeping `grammarcraft-core` + `grammarcraft-rules` `wasm32-unknown-unknown`-clean
 
@@ -52,7 +52,8 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 - [x] Ship `ai.status`, `ai.consent`, `ai.rewrite`, `ai.adjustTone`, `ai.summarize`, `ai.expand`, `ai.draft`, `ai.applyResult`, `ai.discardResult` with word-level `AiDiffHunk` preview, `AI Assist` UI tab, and atomic single-step undo
 - [x] Ship local N-gram/Jaccard `Similarity Check` (`similarity.check` confined by `AutomationRoots`) and 12-style citation validation/formatting (`BibTeX` parser + `citations.validate`/`citations.format` + `Citations & Similarity` UI tab)
 - [x] Wire pure-Rust `RtenTextModelRunner` (`rten` `0.28.0` / `rten-tensor` `0.28.0`) verified with SHA-256 and an `.onnx` `Identity` micro-graph + tamper rejection test
-- [ ] Ship on-demand permissive open ONNX weights & manifest for NLP/tone/GEC/neural translation executed through `RtenTextModelRunner`
+- [x] Ship on-demand permissive ONNX model manifest & consent-gated SHA-256 installer (`crates/engine/src/onnx_manifest.rs`, `ai.models`, `ai.installModel`) wired to `RtenTextModelRunner`
+- [ ] Publish production permissive open ONNX weight artifacts (NLP/tone/GEC/neural translation) at live release URLs in `OnnxModelManifest`
 
 ## M5 — Ecosystem integration, localization & release packaging
 
@@ -100,4 +101,5 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 | 2026-11-28 | M6-6 | PR #19 merged (`e438f1a`): CLI `--format text\|json\|sarif` (SARIF 2.1.0 in `output.rs`), `craft-text` (`segment`) UAX #14/#29 segmentation (`segmentation.rs`), `craft::ui::pickers::Select` migration (`apps/grammarcraft`), and `packaging/macos/` |
 | 2026-11-28 | M6-7 | PR #20 merged (`430efd2`): EN/PT-BR/ES `clarity.vague_verb` & `style.weak_modifier` tables, full 4-axis `WritingGoals` modulation, and 39-case clean-room GEC & clarity benchmark (`crates/rules/src/benchmark.rs`: TP 43 / FP 0 / FN 0, Precision/Recall/F0.5 `1.0000`) |
 | 2026-11-28 | M6-8 | PR #21 merged (`34ee0ed`): rich `.docx` formatting preservation (`Session::rich_docx` + `crates/engine/src/docx_sync.rs` preserving `CharProps`, `ParaProps`, styles, numbering, headers/footers/parts) |
-| 2026-11-28 | M6-9 | Enforced `craft-design-lint` (`design-lint.toml` `0 findings in 9 files`, `0 exemptions`; `clippy.toml` `check-clippy` green), migrated `Progress`/`TextField::lines(5)`/`rgba_color`/tokenized `AppColors` spacing & strokes, and isolated `#[allow(clippy::disallowed_types)]` on `editor::show_with_rows` (`cargo xtask ci` green) |
+| 2026-11-28 | M6-9 | PR #22 merged (`719822f`): enforced `craft-design-lint` (`design-lint.toml` `0 findings in 9 files`, `0 exemptions`; `clippy.toml` `check-clippy` green), migrated `Progress`/`TextField::lines(5)`/`rgba_color`/tokenized `AppColors` |
+| 2026-11-28 | M6-10 | Added permissive ONNX model manifest & consent-gated atomic SHA-256 installer (`onnx_manifest.rs`, `ai.models`/`ai.installModel` — 44 commands total) and `os_bridge.rs` 2s bounded child timeout + `MockOsTextBridge` in `hostile_parameters_never_panic` (`cargo xtask ci` green) |
