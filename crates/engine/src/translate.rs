@@ -338,18 +338,14 @@ pub(crate) fn translate_live_with(
         if let Some(span) = target_span {
             let mut candidate = session.doc.clone();
             candidate.replace_span(span, &translated_text)?;
-            session.push_undo();
-            session.doc = candidate;
-            session.invalidate_report();
+            session.commit_span_replace(candidate, span.start(), span.end(), &translated_text);
             let new_end = span.start().saturating_add(translated_text.len());
             result_span = session.doc.span(span.start(), new_end).ok();
             applied = true;
         } else if session.doc.is_empty() {
             let mut candidate = session.doc.clone();
             candidate.set_text(&translated_text)?;
-            session.push_undo();
-            session.doc = candidate;
-            session.invalidate_report();
+            session.commit_full_text(candidate);
             result_span = session.doc.span(0, translated_text.len()).ok();
             applied = true;
         } else {
@@ -363,9 +359,7 @@ pub(crate) fn translate_live_with(
             let tail = TextSpan::new(session.doc.text(), end, end)?;
             let mut candidate = session.doc.clone();
             candidate.replace_span(tail, &insertion)?;
-            session.push_undo();
-            session.doc = candidate;
-            session.invalidate_report();
+            session.commit_span_replace(candidate, end, end, &insertion);
             let start = end.saturating_add(suffix_sep.len());
             result_span = session
                 .doc

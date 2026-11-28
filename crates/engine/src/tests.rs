@@ -1232,3 +1232,328 @@ fn rten_text_model_runner_verifies_sha256_loads_onnx_and_executes_inference() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn docx_preserves_heading_runs_and_headers_through_review_undo_redo_and_save() {
+    use craft_wordmodel::{CharProps, Paragraph, PartKind, StoryRef, para_block};
+
+    let base = std::env::temp_dir().join(format!("gc-engine-rich-docx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp dir");
+    let src_path = base.join("rich-input.docx");
+    let dst_path = base.join("rich-output.docx");
+
+    let mut word_doc = craft_wordmodel::Document::new();
+    let heading = Paragraph::with_text(
+        "Project Overview",
+        CharProps {
+            bold: Some(true),
+            ..Default::default()
+        },
+    )
+    .styled("Heading1");
+
+    let mut body_para = Paragraph::new();
+    body_para.push_text("This report ships ", &CharProps::default());
+    body_para.push_text(
+        "critical",
+        &CharProps {
+            bold: Some(true),
+            ..Default::default()
+        },
+    );
+    body_para.push_text(" updates ", &CharProps::default());
+    body_para.push_text(
+        "in order to",
+        &CharProps {
+            italic: Some(true),
+            ..Default::default()
+        },
+    );
+    body_para.push_text(" finish.", &CharProps::default());
+
+    let mut third_para = Paragraph::new();
+    third_para.push_text("Please ship ", &CharProps::default());
+    third_para.push_text(
+        "at this point in time",
+        &CharProps {
+            bold: Some(true),
+            ..Default::default()
+        },
+    );
+    third_para.push_text(".", &CharProps::default());
+
+    word_doc.body = vec![
+        para_block(heading),
+        para_block(body_para),
+        para_block(third_para),
+    ];
+
+    let header_id = word_doc.add_part(
+        PartKind::Header,
+        vec![para_block(Paragraph::with_text(
+            "ACME Header",
+            CharProps::default(),
+        ))],
+    );
+    let footer_id = word_doc.add_part(
+        PartKind::Footer,
+        vec![para_block(Paragraph::with_text(
+            "Confidential Footer",
+            CharProps::default(),
+        ))],
+    );
+    word_doc.last_section.headers.default = Some(header_id);
+    word_doc.last_section.footers.default = Some(footer_id);
+
+    let raw_in = craft_docx::write(&word_doc).expect("write fixture docx");
+    std::fs::write(&src_path, raw_in).expect("persist fixture docx");
+
+    let mut session = Session::new();
+    let opened = run(
+        &mut session,
+        "doc.open",
+        json!({ "path": src_path.to_string_lossy() }),
+    )
+    .expect("open rich docx");
+    assert_eq!(opened["format"], "docx");
+    assert!(session.rich_docx().is_some());
+
+    // Apply single span fix (`in order to` -> `to`) inside an italic run via review.apply.
+    let scan = run(&mut session, "review.check", json!({})).expect("check rich docx");
+    let wordy_id = scan["issues"]
+        .as_array()
+        .expect("issues array")
+        .iter()
+        .find(|issue| {
+            issue["rule_id"] == "clarity.redundancy"
+                && issue["replacements"]
+                    .as_array()
+                    .is_some_and(|reps| reps.iter().any(|r| r["text"] == "to"))
+        })
+        .and_then(|issue| issue["id"].as_u64())
+        .expect("expected clarity.redundancy issue on `in order to`");
+
+    run(
+        &mut session,
+        "review.apply",
+        json!({ "issue_id": wordy_id, "replacement_index": 0 }),
+    )
+    .expect("apply single issue");
+    assert_eq!(
+        session.doc().text(),
+        "Project Overview\nThis report ships critical updates to finish.\nPlease ship at this point in time."
+    );
+
+    // Undo and redo must keep `rich_docx` synchronized.
+    run(&mut session, "history.undo", json!({})).expect("undo");
+    assert_eq!(
+        session.doc().text(),
+        "Project Overview\nThis report ships critical updates in order to finish.\nPlease ship at this point in time."
+    );
+    assert_eq!(
+        session
+            .rich_docx()
+            .expect("rich docx after undo")
+            .plain_text(StoryRef::Body),
+        session.doc().text()
+    );
+
+    run(&mut session, "history.redo", json!({})).expect("redo");
+    assert_eq!(
+        session.doc().text(),
+        "Project Overview\nThis report ships critical updates to finish.\nPlease ship at this point in time."
+    );
+
+    // Also apply remaining clarity issue (`at this point in time` -> `now`) via review.apply_all.
+    let applied_all = run(&mut session, "review.apply_all", json!({})).expect("apply all");
+    assert_eq!(applied_all["applied_count"], 1);
+    assert_eq!(
+        session.doc().text(),
+        "Project Overview\nThis report ships critical updates to finish.\nPlease ship now."
+    );
+
+    run(
+        &mut session,
+        "doc.save",
+        json!({ "path": dst_path.to_string_lossy() }),
+    )
+    .expect("save updated rich docx");
+
+    let saved_bytes = std::fs::read(&dst_path).expect("read saved docx bytes");
+    let reloaded = craft_docx::read(&saved_bytes).expect("parse saved docx");
+    assert_eq!(
+        reloaded.plain_text(StoryRef::Body),
+        "Project Overview\nThis report ships critical updates to finish.\nPlease ship now."
+    );
+
+    let paths = reloaded.para_paths(StoryRef::Body);
+    assert_eq!(paths.len(), 3);
+    let p0 = reloaded.para(StoryRef::Body, &paths[0]).expect("para 0");
+    assert_eq!(p0.props.style.as_deref(), Some("Heading1"));
+    assert_eq!(p0.runs[0].props.bold, Some(true));
+
+    let p1 = reloaded.para(StoryRef::Body, &paths[1]).expect("para 1");
+    let p1_text = p1.plain_text();
+    assert!(
+        p1.run_ranges().any(
+            |(range, props)| p1_text.get(range) == Some("critical") && props.bold == Some(true)
+        ),
+        "untouched bold run `critical` must stay bold"
+    );
+    assert!(
+        p1.run_ranges()
+            .any(|(range, props)| p1_text.get(range) == Some("to") && props.italic == Some(true)),
+        "replacement `to` inside italic run must inherit italic formatting"
+    );
+
+    let p2 = reloaded.para(StoryRef::Body, &paths[2]).expect("para 2");
+    let p2_text = p2.plain_text();
+    assert!(
+        p2.run_ranges()
+            .any(|(range, props)| p2_text.get(range) == Some("now") && props.bold == Some(true)),
+        "replacement `now` via apply_all must inherit bold formatting"
+    );
+
+    let hdr_id = reloaded
+        .last_section
+        .headers
+        .default
+        .expect("preserved default header id");
+    let hdr = reloaded.parts.get(&hdr_id).expect("preserved header part");
+    assert_eq!(reloaded.plain_text(StoryRef::Part(hdr_id)), "ACME Header");
+    assert!(!hdr.blocks.is_empty());
+
+    let ftr_id = reloaded
+        .last_section
+        .footers
+        .default
+        .expect("preserved default footer part");
+    assert_eq!(
+        reloaded.plain_text(StoryRef::Part(ftr_id)),
+        "Confidential Footer"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn docx_set_text_and_clear_preserve_or_reset_rich_formatting() {
+    use craft_wordmodel::{CharProps, Paragraph, PartKind, StoryRef, para_block};
+
+    let base = std::env::temp_dir().join(format!("gc-engine-rich-settext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp dir");
+    let src_path = base.join("in.docx");
+    let out_path = base.join("out.docx");
+    let txt_path = base.join("plain.txt");
+
+    let mut word_doc = craft_wordmodel::Document::new();
+    let heading = Paragraph::with_text("Title", CharProps::default()).styled("Heading1");
+    let mut middle = Paragraph::new();
+    middle.push_text("Keep ", &CharProps::default());
+    middle.push_text(
+        "bold",
+        &CharProps {
+            bold: Some(true),
+            ..Default::default()
+        },
+    );
+    middle.push_text(" word old.", &CharProps::default());
+    let tail = Paragraph::with_text(
+        "Closing italic line.",
+        CharProps {
+            italic: Some(true),
+            ..Default::default()
+        },
+    );
+    word_doc.body = vec![para_block(heading), para_block(middle), para_block(tail)];
+    let hdr_id = word_doc.add_part(
+        PartKind::Header,
+        vec![para_block(Paragraph::with_text(
+            "Doc Header",
+            CharProps::default(),
+        ))],
+    );
+    word_doc.last_section.headers.default = Some(hdr_id);
+
+    std::fs::write(
+        &src_path,
+        craft_docx::write(&word_doc).expect("write in.docx"),
+    )
+    .expect("save fixture");
+    std::fs::write(&txt_path, "Plain text note.").expect("write plain txt");
+
+    let mut session = Session::new();
+    run(
+        &mut session,
+        "doc.open",
+        json!({ "path": src_path.to_string_lossy() }),
+    )
+    .expect("open docx");
+
+    // Edit middle paragraph + insert a new middle paragraph via `doc.set_text`.
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({ "text": "Title\nKeep bold word updated.\nAdded line.\nClosing italic line." }),
+    )
+    .expect("set_text on rich docx");
+
+    run(
+        &mut session,
+        "doc.save",
+        json!({ "path": out_path.to_string_lossy() }),
+    )
+    .expect("save after set_text");
+
+    let reloaded = craft_docx::read(&std::fs::read(&out_path).expect("read out.docx"))
+        .expect("parse out.docx");
+    let paths = reloaded.para_paths(StoryRef::Body);
+    assert_eq!(paths.len(), 4);
+    assert_eq!(
+        reloaded
+            .para(StoryRef::Body, &paths[0])
+            .expect("p0")
+            .props
+            .style
+            .as_deref(),
+        Some("Heading1")
+    );
+    let p1 = reloaded.para(StoryRef::Body, &paths[1]).expect("p1");
+    let p1_text = p1.plain_text();
+    assert!(
+        p1.run_ranges()
+            .any(|(range, props)| p1_text.get(range) == Some("bold") && props.bold == Some(true)),
+        "untouched `bold` run in modified paragraph must remain bold"
+    );
+    assert_eq!(
+        reloaded.para(StoryRef::Body, &paths[3]).expect("p3").runs[0]
+            .props
+            .italic,
+        Some(true)
+    );
+    let out_hdr = reloaded
+        .last_section
+        .headers
+        .default
+        .expect("header survives set_text");
+    assert_eq!(reloaded.plain_text(StoryRef::Part(out_hdr)), "Doc Header");
+
+    // `doc.clear` clears `rich_docx`, and `history.undo` restores it.
+    run(&mut session, "doc.clear", json!({})).expect("clear");
+    assert!(session.rich_docx().is_none());
+    run(&mut session, "history.undo", json!({})).expect("undo clear");
+    assert!(session.rich_docx().is_some());
+
+    // Opening a plain text document clears stale `rich_docx`.
+    run(
+        &mut session,
+        "doc.open",
+        json!({ "path": txt_path.to_string_lossy() }),
+    )
+    .expect("open plain txt");
+    assert!(session.rich_docx().is_none());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

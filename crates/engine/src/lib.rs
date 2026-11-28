@@ -15,6 +15,7 @@
 
 pub mod ai;
 mod cmd;
+mod docx_sync;
 mod error;
 pub mod file_access;
 pub mod hotkey;
@@ -47,9 +48,10 @@ use serde_json::Value;
 
 use crate::ai::AiSessionState;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct HistorySnapshot {
     doc: Document,
+    rich_docx: Option<craft_wordmodel::Document>,
     goals: WritingGoals,
     language_tag: String,
     personal_dict: PersonalDictionary,
@@ -63,6 +65,7 @@ struct HistorySnapshot {
 #[derive(Debug)]
 pub struct Session {
     doc: Document,
+    rich_docx: Option<craft_wordmodel::Document>,
     goals: WritingGoals,
     language_tag: String,
     personal_dict: PersonalDictionary,
@@ -86,6 +89,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             doc: Document::new(),
+            rich_docx: None,
             goals: WritingGoals::default(),
             language_tag: "en-US".to_owned(),
             personal_dict: PersonalDictionary::new(),
@@ -130,6 +134,10 @@ impl Session {
 
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    pub fn rich_docx(&self) -> Option<&craft_wordmodel::Document> {
+        self.rich_docx.as_ref()
     }
 
     pub fn goals(&self) -> &WritingGoals {
@@ -282,6 +290,7 @@ impl Session {
     fn snapshot(&self) -> HistorySnapshot {
         HistorySnapshot {
             doc: self.doc.clone(),
+            rich_docx: self.rich_docx.clone(),
             goals: self.goals,
             language_tag: self.language_tag.clone(),
             personal_dict: self.personal_dict.clone(),
@@ -293,6 +302,7 @@ impl Session {
 
     fn restore(&mut self, snap: HistorySnapshot) {
         self.doc = snap.doc;
+        self.rich_docx = snap.rich_docx;
         self.goals = snap.goals;
         self.language_tag = snap.language_tag;
         self.personal_dict = snap.personal_dict;
@@ -300,6 +310,34 @@ impl Session {
         self.style_guide = snap.style_guide;
         self.snippets = snap.snippets;
         self.last_report = None;
+    }
+
+    pub(crate) fn commit_full_text(&mut self, candidate: Document) {
+        let mut next_docx = self.rich_docx.clone();
+        if let Some(ref mut word_doc) = next_docx {
+            docx_sync::sync_full_text(word_doc, candidate.text());
+        }
+        self.push_undo();
+        self.doc = candidate;
+        self.rich_docx = next_docx;
+        self.invalidate_report();
+    }
+
+    pub(crate) fn commit_span_replace(
+        &mut self,
+        candidate: Document,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) {
+        let mut next_docx = self.rich_docx.clone();
+        if let Some(ref mut word_doc) = next_docx {
+            docx_sync::sync_span_replace(word_doc, self.doc.text(), start, end, replacement);
+        }
+        self.push_undo();
+        self.doc = candidate;
+        self.rich_docx = next_docx;
+        self.invalidate_report();
     }
 
     fn push_undo(&mut self) {

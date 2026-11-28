@@ -7,7 +7,7 @@ use grammarcraft_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{CmdError, file_access};
+use crate::{CmdError, Session, file_access};
 
 /// Current version of the `.grammarcraft.json` document format.
 pub const FORMAT_VERSION: u32 = 1;
@@ -41,6 +41,7 @@ struct DocumentFileV1 {
 
 pub(crate) struct LoadedDocument {
     pub doc: Document,
+    pub rich_docx: Option<craft_wordmodel::Document>,
     pub language: String,
     pub goals: WritingGoals,
     pub personal_dict: PersonalDictionary,
@@ -49,48 +50,47 @@ pub(crate) struct LoadedDocument {
     pub format: &'static str,
 }
 
-pub(crate) fn save_document(
-    path: &str,
-    doc: &Document,
-    language: &str,
-    goals: WritingGoals,
-    personal_dict: &PersonalDictionary,
-    style_guide: &StyleGuide,
-    snippets: &SnippetCatalog,
-) -> Result<&'static str, CmdError> {
+pub(crate) fn save_document(path: &str, session: &Session) -> Result<&'static str, CmdError> {
     if path.trim().is_empty() {
         return Err(CmdError::Params("`path` must not be empty".to_owned()));
     }
     file_access::check_write(path).map_err(CmdError::Failed)?;
 
     let (format, payload) = if is_json_format(path) {
-        let exact_dictionary = personal_dict.exact_words();
-        let lower_only: Vec<String> = personal_dict
+        let exact_dictionary = session.personal_dict().exact_words();
+        let lower_only: Vec<String> = session
+            .personal_dict()
             .words()
             .into_iter()
             .filter(|w| !exact_dictionary.contains(w))
             .collect();
         let record = DocumentFileV1 {
             version: FORMAT_VERSION,
-            text: doc.text().to_owned(),
-            language: language.to_owned(),
-            goals,
+            text: session.doc().text().to_owned(),
+            language: session.language_tag().to_owned(),
+            goals: *session.goals(),
             personal_dictionary: lower_only,
             exact_dictionary,
-            style_guide: style_guide.clone(),
-            snippets: snippets.clone(),
+            style_guide: session.style_guide().clone(),
+            snippets: session.snippets().clone(),
         };
         let bytes = serde_json::to_vec_pretty(&record)
             .map_err(|e| CmdError::Failed(format!("failed to serialize document: {e}")))?;
         ("grammarcraft.json", bytes)
     } else if is_docx_format(path) {
         craft_docx::set_application_name("GrammarCraft");
-        let word_doc = craft_wordmodel::Document::from_text(doc.text());
-        let bytes = craft_docx::write(&word_doc)
+        let encoded = match session.rich_docx() {
+            Some(word_doc) => craft_docx::write(word_doc),
+            None => {
+                let fallback = craft_wordmodel::Document::from_text(session.doc().text());
+                craft_docx::write(&fallback)
+            }
+        };
+        let bytes = encoded
             .map_err(|e| CmdError::Failed(format!("failed to encode docx `{path}`: {e}")))?;
         ("docx", bytes)
     } else {
-        ("plain_text", doc.text().as_bytes().to_vec())
+        ("plain_text", session.doc().text().as_bytes().to_vec())
     };
 
     craft_atomic::atomic_write(Path::new(path), &payload)
@@ -175,6 +175,7 @@ fn load_docx_document(path: &str, raw: &[u8]) -> Result<LoadedDocument, CmdError
     }
     Ok(LoadedDocument {
         doc,
+        rich_docx: Some(word_doc),
         language: "en-US".to_owned(),
         goals: WritingGoals::default(),
         personal_dict: PersonalDictionary::new(),
@@ -211,6 +212,7 @@ fn load_json_document(path: &str, raw: &[u8]) -> Result<LoadedDocument, CmdError
     };
     Ok(LoadedDocument {
         doc,
+        rich_docx: None,
         language,
         goals: parsed.goals,
         personal_dict,
@@ -233,6 +235,7 @@ fn load_plain_document(path: &str, raw: &[u8]) -> Result<LoadedDocument, CmdErro
     }
     Ok(LoadedDocument {
         doc,
+        rich_docx: None,
         language: "en-US".to_owned(),
         goals: WritingGoals::default(),
         personal_dict: PersonalDictionary::new(),

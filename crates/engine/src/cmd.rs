@@ -253,9 +253,7 @@ fn doc_set_text(session: &mut Session, params: &Value) -> CmdResult {
     let text = p::req_str(params, "text")?;
     let mut candidate = session.doc.clone();
     let stats = candidate.set_text(text)?;
-    session.push_undo();
-    session.doc = candidate;
-    session.invalidate_report();
+    session.commit_full_text(candidate);
     Ok(stats_json(stats))
 }
 
@@ -275,21 +273,14 @@ fn doc_get(session: &mut Session, _params: &Value) -> CmdResult {
 fn doc_clear(session: &mut Session, _params: &Value) -> CmdResult {
     session.push_undo();
     let cleared = session.doc.clear();
+    session.rich_docx = None;
     session.invalidate_report();
     Ok(json!({ "cleared_bytes": cleared }))
 }
 
 fn doc_save(session: &mut Session, params: &Value) -> CmdResult {
     let path = p::req_str(params, "path")?;
-    let format = io::save_document(
-        path,
-        &session.doc,
-        &session.language_tag,
-        session.goals,
-        &session.personal_dict,
-        &session.style_guide,
-        &session.snippets,
-    )?;
+    let format = io::save_document(path, session)?;
     Ok(json!({ "path": path, "format": format, "bytes": session.doc.len_bytes() }))
 }
 
@@ -298,6 +289,7 @@ fn doc_open(session: &mut Session, params: &Value) -> CmdResult {
     let loaded = io::open_document(path)?;
     session.push_undo();
     session.doc = loaded.doc;
+    session.rich_docx = loaded.rich_docx;
     session.language_tag = loaded.language;
     session.goals = loaded.goals;
     session.personal_dict = loaded.personal_dict;
@@ -405,9 +397,12 @@ fn review_apply(session: &mut Session, params: &Value) -> CmdResult {
     let replacement = resolve_replacement(&issue, explicit_text, rep_index)?;
     let mut candidate = session.doc.clone();
     let stats = candidate.replace_span(issue.span, &replacement)?;
-    session.push_undo();
-    session.doc = candidate;
-    session.invalidate_report();
+    session.commit_span_replace(
+        candidate,
+        issue.span.start(),
+        issue.span.end(),
+        &replacement,
+    );
     Ok(json!({
         "applied_issue_id": raw_id,
         "replacement": replacement,
@@ -484,13 +479,25 @@ fn review_apply_all(session: &mut Session, params: &Value) -> CmdResult {
     let applied_ids: Vec<u64> = chosen.iter().map(|(issue, _)| issue.id.get()).collect();
     chosen.reverse();
     let mut candidate = session.doc.clone();
+    let mut next_docx = session.rich_docx.clone();
     let mut stats = candidate.stats();
     for (issue, replacement) in &chosen {
+        let before = next_docx.as_ref().map(|_| candidate.text().to_owned());
         stats = candidate.replace_span(issue.span, replacement)?;
+        if let (Some(word_doc), Some(before_text)) = (next_docx.as_mut(), before.as_deref()) {
+            crate::docx_sync::sync_span_replace(
+                word_doc,
+                before_text,
+                issue.span.start(),
+                issue.span.end(),
+                replacement,
+            );
+        }
     }
 
     session.push_undo();
     session.doc = candidate;
+    session.rich_docx = next_docx;
     session.invalidate_report();
     Ok(json!({
         "applied_count": applied_ids.len(),
@@ -832,10 +839,8 @@ fn ai_apply_result(session: &mut Session, params: &Value) -> CmdResult {
     }
     let mut candidate = session.doc.clone();
     let stats = candidate.set_text(&proposal.proposed)?;
-    session.push_undo();
-    session.doc = candidate;
+    session.commit_full_text(candidate);
     session.ai.pending_proposal = None;
-    session.invalidate_report();
     Ok(json!({
         "applied_proposal_id": proposal.id,
         "stats": stats_json(stats),
@@ -987,6 +992,7 @@ fn overlay_capture(session: &mut Session, params: &Value) -> CmdResult {
     candidate.set_text(&selection.text)?;
     session.push_undo();
     session.doc = candidate;
+    session.rich_docx = None;
     session.invalidate_report();
     session.last_overlay_anchor = selection.anchor;
     session.last_overlay_app = selection.app_name.clone();
