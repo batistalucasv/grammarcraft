@@ -1,0 +1,4 @@
+[lint]
+paths = ["apps/grammarcraft/src"]
+include-tests = false
+deny-unused = true

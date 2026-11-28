@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::control::ControlServer;
 use crate::editor;
 use crate::sidebar;
-use crate::theme_bridge::{AppColors, ThemeMode, build_host, frame_input, sync_egui_visuals};
+use crate::theme_bridge::{AppColors, ThemeMode, build_host, frame_input};
 use crate::toolbar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,6 +99,7 @@ pub struct GrammarCraftApp {
     pub active_tab: SidebarTab,
     pub category_filter: Option<IssueCategory>,
     pub selected_issue_id: Option<u64>,
+    pub hovered_issue_id: Option<u64>,
     pub highlight_span: Option<(usize, usize)>,
     pub focused_pane: PaneFocusTarget,
     pub focus_request: Option<PaneFocusTarget>,
@@ -139,6 +140,7 @@ impl GrammarCraftApp {
             active_tab: SidebarTab::Alerts,
             category_filter: None,
             selected_issue_id: None,
+            hovered_issue_id: None,
             highlight_span: None,
             focused_pane: PaneFocusTarget::Editor,
             focus_request: None,
@@ -816,7 +818,6 @@ impl GrammarCraftApp {
 
     pub fn show_root(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        sync_egui_visuals(&ctx, &self.colors);
         self.handle_escape_key(&ctx);
 
         if self.quick_review || self.overlay_mode {

@@ -1,8 +1,8 @@
 use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
-use craft::ui::display::{Badge, Divider};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
+use craft::ui::display::{Badge, Divider, Progress};
 use craft::ui::pickers::Select;
 use craft::ui::text::TextField;
 use grammarcraft_core::{
@@ -56,7 +56,6 @@ fn show_tab_strip(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         ),
     ];
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
         for (idx, (tab, label)) in tabs.into_iter().enumerate() {
             let active = app.active_tab == tab;
             let btn = if active {
@@ -77,7 +76,7 @@ fn show_tab_strip(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
 fn show_alerts_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     show_category_filters(app, ui);
-    ui.add_space(6.0);
+    ui.add_space(app.colors.space_inline);
 
     let filtered: Vec<Issue> = app
         .issues()
@@ -93,13 +92,12 @@ fn show_alerts_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
     for issue in &filtered {
         show_issue_card(app, ui, issue);
-        ui.add_space(6.0);
+        ui.add_space(app.colors.space_inline);
     }
 }
 
 fn show_category_filters(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
         for (cat, label) in CATEGORY_FILTERS {
             let selected = app.category_filter == cat;
             let btn = if selected {
@@ -131,7 +129,11 @@ pub(crate) fn show_issue_card(app: &mut GrammarCraftApp, ui: &mut egui::Ui, issu
 
     egui::Frame::group(ui.style())
         .stroke(egui::Stroke::new(
-            if selected { 1.8 } else { 1.0 },
+            if selected {
+                app.colors.stroke_thick
+            } else {
+                app.colors.stroke_thin
+            },
             stroke_color,
         ))
         .fill(if selected {
@@ -165,7 +167,6 @@ fn show_issue_actions(
 ) {
     let issue_id = issue.id.get();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
         for (idx, rep) in issue.replacements.iter().take(3).enumerate() {
             let label = if idx == 0 {
                 format!("Apply: {}", rep.text)
@@ -199,7 +200,7 @@ fn show_goals_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     let mut updated = current;
 
     show_goal_selectors(&mut updated, ui);
-    ui.add_space(6.0);
+    ui.add_space(app.colors.space_inline);
     Checkbox::new(Bind::bound(&mut updated.inclusive_language))
         .label("Inclusive language (opt-in)")
         .show(ui);
@@ -207,7 +208,7 @@ fn show_goals_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         app.set_goals(updated);
     }
 
-    ui.add_space(10.0);
+    ui.add_space(app.colors.space_section);
     Divider::horizontal().show(ui);
     ui.heading("Writing Score");
     let score = app.writing_score();
@@ -221,7 +222,7 @@ fn show_goals_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         score.breakdown.style_guide,
     ));
 
-    ui.add_space(10.0);
+    ui.add_space(app.colors.space_section);
     Divider::horizontal().show(ui);
     ui.heading("Readability & Stats");
     let r = app.readability();
@@ -298,7 +299,7 @@ fn show_tone_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
     for signal in &tone.dominant {
         show_tone_signal(app, ui, signal);
-        ui.add_space(6.0);
+        ui.add_space(app.colors.space_inline);
     }
 }
 
@@ -311,7 +312,9 @@ fn show_tone_signal(app: &mut GrammarCraftApp, ui: &mut egui::Ui, signal: &ToneS
                 ui.strong(signal.kind.as_str());
                 ui.label(format!("{}%", signal.strength));
             });
-            ui.add(egui::ProgressBar::new(f32::from(signal.strength) / 100.0));
+            Progress::new(f32::from(signal.strength) / 100.0)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
             ui.horizontal_wrapped(|ui| {
                 for (idx, span) in signal.evidence_spans.iter().enumerate() {
                     let excerpt = span.slice(app.session.doc().text()).unwrap_or("span");
@@ -327,7 +330,7 @@ fn show_tone_signal(app: &mut GrammarCraftApp, ui: &mut egui::Ui, signal: &ToneS
 fn show_style_snippets_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.heading("Style Guide Rules");
     show_style_form(app, ui);
-    ui.add_space(6.0);
+    ui.add_space(app.colors.space_inline);
     let rules = app.session.style_guide().rules().to_vec();
     if rules.is_empty() {
         ui.label("No style rules configured.");
@@ -355,11 +358,11 @@ fn show_style_snippets_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         }
     }
 
-    ui.add_space(10.0);
+    ui.add_space(app.colors.space_section);
     Divider::horizontal().show(ui);
     ui.heading("Snippets");
     show_snippet_form(app, ui);
-    ui.add_space(6.0);
+    ui.add_space(app.colors.space_inline);
     ui.horizontal(|ui| {
         ui.label("Vars (k=v, ...):");
         TextField::new(
@@ -508,7 +511,7 @@ fn show_ai_assist_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         ui.label(status_text);
     }
 
-    ui.add_space(6.0);
+    ui.add_space(app.colors.space_inline);
     ui.label("Instruction / Draft Prompt");
     TextField::new(
         "AI Instruction or Prompt",
@@ -541,7 +544,7 @@ fn show_ai_assist_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     });
 
     if let Some(proposal) = app.session.pending_ai_proposal().cloned() {
-        ui.add_space(8.0);
+        ui.add_space(app.colors.space_row);
         Divider::horizontal().show(ui);
         ui.strong(format!(
             "Staged {} Proposal ({})",
@@ -591,14 +594,10 @@ fn show_citations_similarity_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     )
     .show(ui);
 
-    let bib_resp = ui.add(
-        egui::TextEdit::multiline(&mut app.bibtex_input)
-            .desired_width(f32::INFINITY)
-            .desired_rows(5),
-    );
-    ui.ctx().accesskit_node_builder(bib_resp.id, |node| {
-        node.set_label("BibTeX Input");
-    });
+    TextField::new("BibTeX Input", Bind::bound(&mut app.bibtex_input))
+        .lines(5)
+        .sizing(Sizing::FillWidth)
+        .show(ui);
 
     ui.horizontal(|ui| {
         if craft_button(ui, "Validate Citations", true).clicked() {
@@ -619,7 +618,7 @@ fn show_citations_similarity_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         ui.label(formatted);
     }
 
-    ui.add_space(10.0);
+    ui.add_space(app.colors.space_section);
     Divider::horizontal().show(ui);
     ui.heading("Local Similarity Check");
     ui.horizontal(|ui| {
