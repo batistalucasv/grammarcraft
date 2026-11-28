@@ -1,5 +1,7 @@
 use craft_proof::ProofLang;
-use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
+use grammarcraft_core::{
+    Confidence, Context, Formality, IssueCategory, Replacement, Severity, WritingGoals,
+};
 
 use crate::RawFinding;
 use crate::clarity::word_spans;
@@ -37,7 +39,16 @@ const PT_BR_PT_PAIRS: &[(&str, &str)] = &[
     ("ônibus", "autocarro"),
 ];
 
-pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFinding> {
+pub(crate) fn check_paragraph(
+    para_text: &str,
+    lang: ProofLang,
+    goals: WritingGoals,
+) -> Vec<RawFinding> {
+    let severity = if goals.context == Context::Creative && goals.formality == Formality::Informal {
+        Severity::Suggestion
+    } else {
+        Severity::Warning
+    };
     let mut out = Vec::new();
     match lang {
         ProofLang::En => {
@@ -47,6 +58,7 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
                 false,
                 "variants.en_us",
                 "en-US",
+                severity,
                 &mut out,
             );
         }
@@ -57,6 +69,7 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
                 true,
                 "variants.en_gb",
                 "en-GB",
+                severity,
                 &mut out,
             );
         }
@@ -67,6 +80,7 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
                 false,
                 "variants.pt_br",
                 "pt-BR",
+                severity,
                 &mut out,
             );
         }
@@ -77,6 +91,7 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
                 true,
                 "variants.pt_pt",
                 "pt-PT",
+                severity,
                 &mut out,
             );
         }
@@ -91,6 +106,7 @@ fn scan_pairs(
     expect_first_as_wrong: bool,
     rule_id: &'static str,
     target_tag: &str,
+    severity: Severity,
     out: &mut Vec<RawFinding>,
 ) {
     for (start, end, word) in word_spans(para_text) {
@@ -124,7 +140,7 @@ fn scan_pairs(
         out.push(RawFinding {
             rule_id,
             category: IssueCategory::SpellingAndGrammar,
-            severity: Severity::Warning,
+            severity,
             confidence: Confidence::High,
             rel_start: start,
             rel_end: end,

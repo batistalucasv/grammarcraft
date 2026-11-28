@@ -1,6 +1,7 @@
 use craft_proof::ProofLang;
 use grammarcraft_core::{
-    Confidence, Formality, IssueCategory, Replacement, Severity, WritingGoals,
+    Audience, Confidence, Context, Formality, IssueCategory, Purpose, Replacement, Severity,
+    WritingGoals,
 };
 
 use crate::RawFinding;
@@ -111,8 +112,14 @@ pub(crate) fn check_paragraph(
     goals: WritingGoals,
 ) -> Vec<RawFinding> {
     let mut out = Vec::new();
-    if goals.formality == Formality::Formal {
-        check_formality(para_text, lang, &mut out);
+    let enforce_academic_or_corporate =
+        matches!(goals.context, Context::Academic | Context::Corporate)
+            && goals.formality == Formality::Neutral;
+    let relaxed_narrative = matches!(goals.context, Context::Creative | Context::Casual)
+        || goals.purpose == Purpose::Narrate;
+    if goals.formality == Formality::Formal || (enforce_academic_or_corporate && !relaxed_narrative)
+    {
+        check_formality(para_text, lang, goals, &mut out);
     }
     if goals.inclusive_language {
         check_inclusive(para_text, lang, &mut out);
@@ -120,11 +127,24 @@ pub(crate) fn check_paragraph(
     out
 }
 
-fn check_formality(para_text: &str, lang: ProofLang, out: &mut Vec<RawFinding>) {
+fn check_formality(
+    para_text: &str,
+    lang: ProofLang,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
     let lower = para_text.to_lowercase();
     if lower.len() != para_text.len() {
         return;
     }
+    let severity = if goals.audience == Audience::TechnicalExecutive
+        && goals.formality == Formality::Formal
+        && goals.context != Context::Creative
+    {
+        Severity::Warning
+    } else {
+        Severity::Suggestion
+    };
     let is_pt = is_portuguese(lang);
     let is_es = is_spanish(lang);
     let table = if is_pt {
@@ -140,7 +160,7 @@ fn check_formality(para_text: &str, lang: ProofLang, out: &mut Vec<RawFinding>) 
             out.push(RawFinding {
                 rule_id: "clarity.formality",
                 category: IssueCategory::ToneAndAppropriateness,
-                severity: Severity::Suggestion,
+                severity,
                 confidence: Confidence::High,
                 rel_start: start,
                 rel_end: end,

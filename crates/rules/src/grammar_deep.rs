@@ -1,5 +1,7 @@
 use craft_proof::ProofLang;
-use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
+use grammarcraft_core::{
+    Confidence, Context, Formality, IssueCategory, Purpose, Replacement, Severity, WritingGoals,
+};
 
 use crate::RawFinding;
 use crate::clarity::{is_portuguese, is_spanish, is_word_boundary, match_initial_case, word_spans};
@@ -103,7 +105,11 @@ const PT_COUNT_WORDS: &[&str] = &[
 
 const ES_DEQUEISMO_VERBS: &[&str] = &["pienso", "creo", "opino", "considero", "digo"];
 
-pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFinding> {
+pub(crate) fn check_paragraph(
+    para_text: &str,
+    lang: ProofLang,
+    goals: WritingGoals,
+) -> Vec<RawFinding> {
     let lower = para_text.to_lowercase();
     if lower.len() != para_text.len() {
         return Vec::new();
@@ -116,14 +122,26 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
         check_es_dequeismo(para_text, &lower, &mut out);
         check_es_existential(para_text, &lower, &mut out);
     } else if lang.is_english() {
-        check_en_comma_splices(para_text, &lower, &mut out);
+        check_en_comma_splices(para_text, &lower, goals, &mut out);
         check_en_agreement(para_text, &mut out);
         check_en_less_fewer(para_text, &mut out);
     }
     out
 }
 
-fn check_en_comma_splices(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_en_comma_splices(
+    para_text: &str,
+    lower: &str,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
+    let relaxed = (goals.context == Context::Creative || goals.purpose == Purpose::Narrate)
+        && goals.formality == Formality::Informal;
+    let severity = if relaxed {
+        Severity::Suggestion
+    } else {
+        Severity::Warning
+    };
     for &(adv, cap_adv) in EN_CONJUNCTIVE_ADVERBS {
         let needle = format!(", {adv}, ");
         let mut cursor = 0usize;
@@ -142,7 +160,7 @@ fn check_en_comma_splices(para_text: &str, lower: &str, out: &mut Vec<RawFinding
                 out.push(RawFinding {
                     rule_id: "grammar.comma_splice",
                     category: IssueCategory::SpellingAndGrammar,
-                    severity: Severity::Warning,
+                    severity,
                     confidence: Confidence::Medium,
                     rel_start: start,
                     rel_end: end,

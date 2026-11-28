@@ -79,6 +79,9 @@ fn check_balanced_delimiters(text: &str, group: LangGroup, out: &mut Vec<Generic
         if in_backticks || inside_url(text, idx) {
             continue;
         }
+        if matches!(ch, '(' | ')') && is_emoticon_paren(text, idx) {
+            continue;
+        }
         if matches!(ch, '(' | '[' | '“' | '«') {
             stack.push((ch, idx));
             continue;
@@ -109,6 +112,21 @@ fn check_balanced_delimiters(text: &str, group: LangGroup, out: &mut Vec<Generic
     for (unclosed, idx) in stack {
         out.push(unclosed_finding(unclosed, idx, group));
     }
+}
+
+fn is_emoticon_paren(text: &str, idx: usize) -> bool {
+    let Some(before) = text.get(..idx) else {
+        return false;
+    };
+    for prefix in [":-", ";-", ":", ";", "="] {
+        if let Some(rest) = before.strip_suffix(prefix) {
+            return rest
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '['));
+        }
+    }
+    false
 }
 
 fn is_list_marker_close(text: &str, close_idx: usize) -> bool {

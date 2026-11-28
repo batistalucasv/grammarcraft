@@ -1,14 +1,12 @@
 use craft_proof::ProofLang;
 use grammarcraft_core::{
-    Audience, Confidence, Context, IssueCategory, Replacement, Severity, WritingGoals,
+    Audience, Confidence, Context, IssueCategory, Purpose, Replacement, Severity, WritingGoals,
 };
 
 use crate::RawFinding;
-use crate::scoring::has_uniform_sentence_rhythm;
+use crate::scoring::{has_uniform_sentence_rhythm, long_sentence_limit};
 
 const REPETITION_WINDOW_WORDS: usize = 12;
-const LONG_SENTENCE_DEFAULT_WORDS: usize = 30;
-const LONG_SENTENCE_TECHNICAL_WORDS: usize = 40;
 
 const EN_REDUNDANCIES: &[(&str, &str)] = &[
     ("due to the fact that", "because"),
@@ -42,6 +40,66 @@ const PT_NOMINALIZATIONS: &[(&str, &str)] = &[
     ("realizar uma verificação", "verificar"),
     ("dar uma olhada", "verificar"),
     ("fazer uma revisão", "revisar"),
+];
+
+const EN_VAGUE_VERBS: &[(&str, &str)] = &[
+    ("do an analysis", "analyze"),
+    ("make use of", "use"),
+    ("have a discussion", "discuss"),
+    ("give assistance", "assist"),
+    ("provide support for", "support"),
+    ("take a look at", "inspect"),
+    ("reach an agreement", "agree"),
+    ("do a review of", "review"),
+];
+
+const PT_VAGUE_VERBS: &[(&str, &str)] = &[
+    ("fazer uso de", "usar"),
+    ("ter uma conversa", "conversar"),
+    ("dar suporte a", "apoiar"),
+    ("tomar nota de", "anotar"),
+    ("prestar auxílio a", "auxiliar"),
+    ("realizar um estudo", "estudar"),
+];
+
+const ES_VAGUE_VERBS: &[(&str, &str)] = &[
+    ("hacer un análisis", "analizar"),
+    ("tomar una decisión", "decidir"),
+    ("hacer uso de", "usar"),
+    ("dar una respuesta", "responder"),
+    ("realizar una revisión", "revisar"),
+    ("tener una discusión", "discutir"),
+];
+
+const EN_WEAK_MODIFIERS: &[(&str, &str)] = &[
+    ("very good", "excellent"),
+    ("very important", "crucial"),
+    ("very big", "massive"),
+    ("very small", "tiny"),
+    ("very fast", "rapid"),
+    ("very bad", "terrible"),
+    ("really good", "outstanding"),
+    ("really important", "vital"),
+];
+
+const PT_WEAK_MODIFIERS: &[(&str, &str)] = &[
+    ("muito bom", "excelente"),
+    ("muito boa", "excelente"),
+    ("muito importante", "crucial"),
+    ("muito grande", "enorme"),
+    ("muito pequeno", "minúsculo"),
+    ("muito rápido", "veloz"),
+    ("muito ruim", "péssimo"),
+];
+
+const ES_WEAK_MODIFIERS: &[(&str, &str)] = &[
+    ("muy bueno", "excelente"),
+    ("muy buena", "excelente"),
+    ("muy importante", "fundamental"),
+    ("muy grande", "enorme"),
+    ("muy pequeño", "diminuto"),
+    ("muy rápido", "veloz"),
+    ("muy malo", "pésimo"),
 ];
 
 const EN_AUXILIARIES: &[&str] = &["is", "are", "was", "were", "be", "been", "being"];
@@ -82,9 +140,10 @@ const PT_NOT_PARTICIPLES: &[&str] = &[
 
 const STOP_WORDS: &[&str] = &[
     "that", "this", "with", "from", "they", "them", "have", "were", "been", "will", "would",
-    "could", "should", "there", "their", "about", "which", "when", "where", "what", "into", "para",
-    "como", "mais", "muito", "pela", "pelo", "pelos", "pelas", "sobre", "entre", "esta", "este",
-    "isso", "isto", "esse", "essa", "aqui", "onde", "quando", "porque", "também",
+    "could", "should", "there", "their", "about", "which", "when", "where", "what", "into", "very",
+    "really", "para", "como", "mais", "muito", "fazer", "pela", "pelo", "pelos", "pelas", "sobre",
+    "entre", "esta", "este", "isso", "isto", "esse", "essa", "aqui", "onde", "quando", "porque",
+    "também", "muy",
 ];
 
 pub(crate) fn check_paragraph(
@@ -93,9 +152,12 @@ pub(crate) fn check_paragraph(
     goals: WritingGoals,
 ) -> Vec<RawFinding> {
     let is_pt = is_portuguese(lang);
+    let is_es = is_spanish(lang);
     let mut out = Vec::new();
-    check_redundancies(para_text, is_pt, &mut out);
-    check_nominalizations(para_text, is_pt, &mut out);
+    check_redundancies(para_text, is_pt, goals, &mut out);
+    check_nominalizations(para_text, is_pt, goals, &mut out);
+    check_vague_verbs(para_text, is_pt, is_es, goals, &mut out);
+    check_weak_modifiers(para_text, is_pt, is_es, goals, &mut out);
     check_passive_voice(para_text, is_pt, goals, &mut out);
     check_long_sentences(para_text, is_pt, goals, &mut out);
     check_monotonous_rhythm(para_text, is_pt, goals, &mut out);
@@ -119,12 +181,23 @@ pub(crate) fn is_spanish(lang: ProofLang) -> bool {
         .is_some_and(|locale| locale.primary() == "es")
 }
 
-fn check_redundancies(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
+fn check_redundancies(
+    para_text: &str,
+    is_pt: bool,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
     let lower = para_text.to_lowercase();
     if lower.len() != para_text.len() {
         // Skip byte-offset alignment when case folding changes byte lengths.
         return;
     }
+    let severity =
+        if goals.audience == Audience::TechnicalExecutive && goals.context != Context::Creative {
+            Severity::Warning
+        } else {
+            Severity::Suggestion
+        };
     let table = if is_pt {
         PT_REDUNDANCIES
     } else {
@@ -147,7 +220,7 @@ fn check_redundancies(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
                 out.push(RawFinding {
                     rule_id: "clarity.redundancy",
                     category: IssueCategory::ClarityAndConciseness,
-                    severity: Severity::Suggestion,
+                    severity,
                     confidence: Confidence::High,
                     rel_start: start,
                     rel_end: end,
@@ -165,11 +238,22 @@ fn check_redundancies(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
     }
 }
 
-fn check_nominalizations(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
+fn check_nominalizations(
+    para_text: &str,
+    is_pt: bool,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
     let lower = para_text.to_lowercase();
     if lower.len() != para_text.len() {
         return;
     }
+    let severity =
+        if goals.audience == Audience::TechnicalExecutive && goals.context != Context::Creative {
+            Severity::Warning
+        } else {
+            Severity::Suggestion
+        };
     let table = if is_pt {
         PT_NOMINALIZATIONS
     } else {
@@ -192,7 +276,7 @@ fn check_nominalizations(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>
                 out.push(RawFinding {
                     rule_id: "clarity.nominalization",
                     category: IssueCategory::ClarityAndConciseness,
-                    severity: Severity::Suggestion,
+                    severity,
                     confidence: Confidence::High,
                     rel_start: start,
                     rel_end: end,
@@ -210,12 +294,154 @@ fn check_nominalizations(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>
     }
 }
 
+fn check_vague_verbs(
+    para_text: &str,
+    is_pt: bool,
+    is_es: bool,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
+    let lower = para_text.to_lowercase();
+    if lower.len() != para_text.len() {
+        return;
+    }
+    let elevated = goals.context != Context::Creative
+        && (goals.purpose == Purpose::Persuade || goals.audience == Audience::TechnicalExecutive);
+    let severity = if elevated {
+        Severity::Warning
+    } else {
+        Severity::Suggestion
+    };
+    let table = if is_pt {
+        PT_VAGUE_VERBS
+    } else if is_es {
+        ES_VAGUE_VERBS
+    } else {
+        EN_VAGUE_VERBS
+    };
+    for &(phrase, replacement) in table {
+        let mut cursor = 0usize;
+        while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(phrase)) {
+            let start = cursor + rel;
+            let end = start + phrase.len();
+            if is_word_boundary(&lower, start, end)
+                && let Some(original) = para_text.get(start..end)
+            {
+                let suggested = match_initial_case(original, replacement);
+                let (title, explanation) = if is_pt {
+                    (
+                        "Verbo vago",
+                        format!("Substitua a locução genérica pelo verbo direto `{suggested}`."),
+                    )
+                } else if is_es {
+                    (
+                        "Verbo impreciso",
+                        format!(
+                            "Prefiera el verbo directo `{suggested}` en lugar de la perífrasis."
+                        ),
+                    )
+                } else {
+                    (
+                        "Direct verb",
+                        format!("Replace the weak verb phrase with direct `{suggested}`."),
+                    )
+                };
+                out.push(RawFinding {
+                    rule_id: "clarity.vague_verb",
+                    category: IssueCategory::ClarityAndConciseness,
+                    severity,
+                    confidence: Confidence::High,
+                    rel_start: start,
+                    rel_end: end,
+                    title: title.to_owned(),
+                    explanation,
+                    replacements: vec![Replacement::new(suggested)],
+                });
+            }
+            cursor = end;
+        }
+    }
+}
+
+fn check_weak_modifiers(
+    para_text: &str,
+    is_pt: bool,
+    is_es: bool,
+    goals: WritingGoals,
+    out: &mut Vec<RawFinding>,
+) {
+    if goals.context == Context::Creative || goals.purpose == Purpose::Narrate {
+        return;
+    }
+    let lower = para_text.to_lowercase();
+    if lower.len() != para_text.len() {
+        return;
+    }
+    let severity = if goals.purpose == Purpose::Persuade {
+        Severity::Warning
+    } else {
+        Severity::Suggestion
+    };
+    let table = if is_pt {
+        PT_WEAK_MODIFIERS
+    } else if is_es {
+        ES_WEAK_MODIFIERS
+    } else {
+        EN_WEAK_MODIFIERS
+    };
+    for &(phrase, replacement) in table {
+        let mut cursor = 0usize;
+        while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(phrase)) {
+            let start = cursor + rel;
+            let end = start + phrase.len();
+            if is_word_boundary(&lower, start, end)
+                && let Some(original) = para_text.get(start..end)
+            {
+                let suggested = match_initial_case(original, replacement);
+                let (title, explanation) = if is_pt {
+                    (
+                        "Adjetivo mais preciso",
+                        format!("Substitua o intensificador fraco `{original}` por `{suggested}`."),
+                    )
+                } else if is_es {
+                    (
+                        "Adjetivo preciso",
+                        format!(
+                            "Sustituya el intensificador débil `{original}` por `{suggested}`."
+                        ),
+                    )
+                } else {
+                    (
+                        "Stronger adjective",
+                        format!("Replace the weak modifier `{original}` with `{suggested}`."),
+                    )
+                };
+                out.push(RawFinding {
+                    rule_id: "style.weak_modifier",
+                    category: IssueCategory::StyleAndVocabulary,
+                    severity,
+                    confidence: Confidence::Medium,
+                    rel_start: start,
+                    rel_end: end,
+                    title: title.to_owned(),
+                    explanation,
+                    replacements: vec![Replacement::new(suggested)],
+                });
+            }
+            cursor = end;
+        }
+    }
+}
+
 fn check_monotonous_rhythm(
     para_text: &str,
     is_pt: bool,
     goals: WritingGoals,
     out: &mut Vec<RawFinding>,
 ) {
+    if goals.context == Context::Creative || goals.purpose == Purpose::Narrate {
+        return;
+    }
     let sentences = sentence_spans(para_text);
     let min_run = if matches!(goals.context, Context::Technical | Context::Academic)
         && goals.audience == Audience::Specialized
@@ -291,9 +517,17 @@ fn check_passive_voice(
     goals: WritingGoals,
     out: &mut Vec<RawFinding>,
 ) {
-    if goals.context == Context::Academic && goals.audience == Audience::Specialized {
+    if goals.context == Context::Academic
+        && goals.audience == Audience::Specialized
+        && goals.purpose != Purpose::Persuade
+    {
         return;
     }
+    let severity = if goals.purpose == Purpose::Persuade && goals.context != Context::Creative {
+        Severity::Warning
+    } else {
+        Severity::Suggestion
+    };
     let spans = word_spans(para_text);
     for pair in spans.windows(2) {
         let (a_start, a_end, aux) = pair[0];
@@ -312,7 +546,7 @@ fn check_passive_voice(
             out.push(RawFinding {
                 rule_id: "clarity.passive_voice",
                 category: IssueCategory::ClarityAndConciseness,
-                severity: Severity::Suggestion,
+                severity,
                 confidence: Confidence::Medium,
                 rel_start: a_start,
                 rel_end: p_end,
@@ -340,10 +574,7 @@ fn check_long_sentences(
     goals: WritingGoals,
     out: &mut Vec<RawFinding>,
 ) {
-    let limit = match goals.context {
-        Context::Academic | Context::Technical => LONG_SENTENCE_TECHNICAL_WORDS,
-        _ => LONG_SENTENCE_DEFAULT_WORDS,
-    };
+    let limit = long_sentence_limit(goals);
     for (start, end, sentence) in sentence_spans(para_text) {
         let word_count = word_spans(sentence).len();
         if word_count > limit {
@@ -376,7 +607,7 @@ fn check_long_sentences(
 
 fn check_repetition(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
     let spans = word_spans(para_text);
-    let mut recent: Vec<(usize, String)> = Vec::new();
+    let mut recent: Vec<(usize, usize, String)> = Vec::new();
     for (idx, (start, end, word)) in spans.into_iter().enumerate() {
         if word.chars().count() < 4 {
             continue;
@@ -385,8 +616,11 @@ fn check_repetition(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
         if STOP_WORDS.contains(&lower.as_str()) {
             continue;
         }
-        let repeated = recent.iter().any(|(prev_idx, prev_word)| {
-            idx - *prev_idx <= REPETITION_WINDOW_WORDS && prev_word == &lower
+        let repeated = recent.iter().any(|(prev_idx, prev_end, prev_word)| {
+            let idiomatic_pair = para_text
+                .get(*prev_end..start)
+                .is_some_and(|gap| gap == " a ");
+            !idiomatic_pair && idx - *prev_idx <= REPETITION_WINDOW_WORDS && prev_word == &lower
         });
         if repeated {
             out.push(RawFinding {
@@ -409,7 +643,7 @@ fn check_repetition(para_text: &str, is_pt: bool, out: &mut Vec<RawFinding>) {
                 replacements: Vec::new(),
             });
         }
-        recent.push((idx, lower));
+        recent.push((idx, end, lower));
         if recent.len() > REPETITION_WINDOW_WORDS {
             recent.remove(0);
         }

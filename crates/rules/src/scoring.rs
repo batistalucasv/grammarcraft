@@ -1,11 +1,31 @@
 use craft_proof::ProofLang;
 use craft_proof::hyphen::{Limits, hyphen_points_in};
-use grammarcraft_core::{ReadabilityLevel, ReadabilityMetrics, TextStats};
+use grammarcraft_core::{
+    Audience, Context, Purpose, ReadabilityLevel, ReadabilityMetrics, TextStats, WritingGoals,
+};
 
 use crate::clarity::word_spans;
 
 const READING_WPM: f64 = 200.0;
 const SPEAKING_WPM: f64 = 130.0;
+const LONG_SENTENCE_DEFAULT_WORDS: usize = 30;
+const LONG_SENTENCE_EXECUTIVE_WORDS: usize = 25;
+const LONG_SENTENCE_TECHNICAL_WORDS: usize = 40;
+const LONG_SENTENCE_CREATIVE_WORDS: usize = 45;
+
+/// Goal-aware sentence word-count threshold for clarity pacing alerts.
+pub(crate) const fn long_sentence_limit(goals: WritingGoals) -> usize {
+    if matches!(goals.audience, Audience::TechnicalExecutive) {
+        return LONG_SENTENCE_EXECUTIVE_WORDS;
+    }
+    if matches!(goals.context, Context::Academic | Context::Technical) {
+        return LONG_SENTENCE_TECHNICAL_WORDS;
+    }
+    if matches!(goals.context, Context::Creative) || matches!(goals.purpose, Purpose::Narrate) {
+        return LONG_SENTENCE_CREATIVE_WORDS;
+    }
+    LONG_SENTENCE_DEFAULT_WORDS
+}
 
 pub(crate) fn compute_readability(
     text: &str,
