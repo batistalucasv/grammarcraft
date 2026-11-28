@@ -20,3 +20,15 @@
 | `hotkey_binding_validates_and_mock_listener_triggers_overlay_once` | Validates `HotkeyBinding::parse` (rejecting missing modifiers/keys) and `run_hotkey_overlay_once` with `MockHotkeyListener` + `MockOsTextBridge` |
 | `hotkey_overlay_validates_binding_and_triggers_overlay_with_mock_once` | Drives built `grammarcraft-cli hotkey-overlay --hotkey Ctrl+Shift+G --once --mock-trigger --mock-text ...` binary and rejects invalid bindings with exit code `2` |
 | `hostile_parameters_never_panic` | Sweeps all **42** `CommandSpec` entries against malformed/oversized/missing JSON inputs without panicking |
+
+## 3. Clean-Room GEC & Clarity Precision/Recall Benchmarks (`crates/rules/src/benchmark.rs`)
+
+> **Reproducible command:** `cargo-timed test -p grammarcraft-rules --lib benchmark -- --nocapture`  
+> **Dataset provenance:** 39 original clean-room positive error cases and negative anti-false-positive cases across English (`en-US`), Portuguese (`pt-BR`), and Spanish (`es-ES`), covering grammar, contextual spelling, punctuation/spacing, clarity (`clarity.vague_verb`, `clarity.nominalization`, `clarity.redundancy`), weak modifiers (`style.weak_modifier`), and formality (`clarity.formality`). Zero `GPL`/`LGPL`/`NC` data.
+
+| Language | Cases | TP | FP | FN | Precision | Recall | F0.5 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `en-US` | 19 | 18 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 |
+| `pt-BR` | 11 | 13 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 |
+| `es-ES` | 9 | 12 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 |
+| **Overall** | **39** | **43** | **0** | **0** | **1.0000** | **1.0000** | **1.0000** |
