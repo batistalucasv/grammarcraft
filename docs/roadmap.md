@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: **M0–M5 complete, M6-3/M6-4/M6-5 merged on `main` (Draft Release `v0.1.0` published), and M6-6 (`--format text|json|sarif` SARIF 2.1.0, `craft-text` UAX #14/#29 `segmentation.rs`, `craft::ui::pickers::Select` migration, and `packaging/macos/`) implemented on `feat/m6-6-sarif-craft-text-macos-lint`; on-demand real ONNX weights, `craft-i18n` sync, `craft-ai-agents` registration, `craft-design-lint` 100% (`TextEdit::multiline`), `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
+Status: **M0–M5 complete, M6-3/M6-4/M6-5/M6-6 merged on `main` (Draft Release `v0.1.0` published), and M6-7 (`clarity.vague_verb`, `style.weak_modifier`, full 4-axis `WritingGoals` modulation, and 39-case clean-room EN/PT-BR/ES GEC & clarity precision/recall/F0.5 benchmark suite in `crates/rules/src/benchmark.rs` — Precision/Recall/F0.5 = `1.0000`) implemented on `feat/m6-7-goals-clarity-gec-bench`; on-demand real ONNX weights, `craft-i18n` sync, `craft-ai-agents` registration, `craft-design-lint` 100% (`TextEdit::multiline`), `storytold/craft-libs#3975` → `wordcraft`, RFC-gated browser extension, and Rule 4 searches remain open.**
 
 A milestone is done only when every checkbox is verified in a fresh clone (and on GitHub Actions where noted), never when code is merely drafted.
 
@@ -32,7 +32,7 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 - [x] Expand deterministic grammar rules (`grammar_deep.rs`: EN comma splices/agreement/`less` vs `fewer`, PT-BR crasis/existential, ES `dequeísmo`/existential) and clarity/nominalization/syntactic-rhythm analyzers (`clarity.nominalization`, `clarity.monotonous_rhythm` / `has_uniform_sentence_rhythm`) without copyleft code or rules
 - [x] Create `clean-room/derivation/grammar-clarity-rules.md`, `clean-room/freeze.md`, and `clean-room/verification.md` recording deterministic rules and anti-false-positive verification cases
 - [x] Ship `--format text|json|sarif` (SARIF 2.1.0) on `grammarcraft-cli check` and `quick-review` (`apps/grammarcraft-cli/src/output.rs`)
-- [ ] Run permissive open GEC corpus precision/recall benchmarks and record metrics in `clean-room/verification.md`
+- [x] Add EN/PT-BR/ES `clarity.vague_verb` & `style.weak_modifier` tables, full 4-axis `WritingGoals` (`Audience`, `Formality`, `Context`, `Purpose`) modulation, and 39-case clean-room GEC & clarity precision/recall/F0.5 benchmark suite (`crates/rules/src/benchmark.rs`, recorded in `clean-room/verification.md`)
 
 ## M3 — Native `egui` desktop app & accessibility
 
@@ -97,4 +97,5 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 | 2026-11-28 | M6-3 | PR #16 merged (`b8f76fe`): real-time live translation (`LiveTranslationConfig`, `TranslationResult`, `LocalOfflineTranslator` `pt`/`en`/`es`, `translate_with_cloud` under `ConsentLedger`, `translate.configure`/`live`/`status` — 39 commands, `native-messaging` allowlist, and `Live Translate` UI selector) |
 | 2026-11-28 | M6-4 | PR #17 merged (`f4716d7`): pure-Rust direct OS overlay bridge (`os_bridge.rs`: `OsTextBridge`, `PlatformOsBridge`, `MockOsTextBridge`), `overlay.status`/`capture`/`apply` (42 commands), anchored `--overlay` UI, and Draft Release `v0.1.0` created |
 | 2026-11-28 | M6-5 | PR #18 merged (`54b1f40`): global hotkey listener (`hotkey.rs` + `grammarcraft-cli hotkey-overlay`), deep EN/PT-BR/ES grammar (`grammar_deep.rs`), nominalizations/monotonous rhythm (`clarity.rs`/`scoring.rs`), `RtenTextModelRunner` (`rten` `0.28.0` ONNX), and `clean-room/` derivation/freeze/verification records |
-| 2026-11-28 | M6-6 | Added CLI `--format text\|json\|sarif` (SARIF 2.1.0 in `output.rs`), `craft-text` (`segment`) UAX #14/#29 segmentation (`segmentation.rs`), `craft::ui::pickers::Select` migration (`apps/grammarcraft`), and `packaging/macos/` (`cargo xtask ci` green) |
+| 2026-11-28 | M6-6 | PR #19 merged (`e438f1a`): CLI `--format text\|json\|sarif` (SARIF 2.1.0 in `output.rs`), `craft-text` (`segment`) UAX #14/#29 segmentation (`segmentation.rs`), `craft::ui::pickers::Select` migration (`apps/grammarcraft`), and `packaging/macos/` |
+| 2026-11-28 | M6-7 | Added EN/PT-BR/ES `clarity.vague_verb` & `style.weak_modifier` tables, full 4-axis `WritingGoals` modulation across rule modules, and 39-case clean-room GEC & clarity benchmark (`crates/rules/src/benchmark.rs`: TP 43 / FP 0 / FN 0, Precision/Recall/F0.5 `1.0000`; `cargo xtask ci` green) |

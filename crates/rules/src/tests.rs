@@ -864,3 +864,191 @@ fn craft_text_uax14_and_uax29_preserve_emoji_graphemes_and_unicode_breaks() {
             .any(|i| i.rule_id == "proof.spelling" && i.span.slice(doc.text()).ok() == Some("Teh"))
     );
 }
+
+#[test]
+fn vague_verbs_weak_modifiers_and_four_axis_goals_modulate_rules() {
+    use grammarcraft_core::{Formality, Purpose, Severity};
+
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    // Expanded clarity.vague_verb & style.weak_modifier across EN / PT-BR / ES.
+    for (lang, text, expected_rules) in [
+        (
+            "en-US",
+            "We must do an analysis and make use of a very good model.",
+            vec!["clarity.vague_verb", "style.weak_modifier"],
+        ),
+        (
+            "pt-BR",
+            "Devemos fazer uso de um método muito bom.",
+            vec!["clarity.vague_verb", "style.weak_modifier"],
+        ),
+        (
+            "es-ES",
+            "Podemos hacer un análisis de un cambio muy bueno.",
+            vec!["clarity.vague_verb", "style.weak_modifier"],
+        ),
+    ] {
+        let mut doc = Document::new();
+        doc.set_text(text).expect("valid");
+        let rep = engine
+            .analyze(
+                &doc,
+                Some(lang),
+                WritingGoals::default(),
+                &dict,
+                &ignored,
+                &guide,
+            )
+            .expect("analysis succeeds");
+        for rule in expected_rules {
+            assert!(
+                rep.issues.iter().any(|i| i.rule_id == rule),
+                "expected `{rule}` for `{lang}` in {:?}",
+                rep.issues
+            );
+        }
+    }
+
+    // 1. Audience::TechnicalExecutive tightens long sentence threshold to 25 words and elevates conciseness severity.
+    let mut long_doc = Document::new();
+    long_doc
+        .set_text(
+            "We should do an analysis across all twenty-seven plain ordinary English words carefully written in one clear executive status update for busy engineering leadership today without stopping.",
+        )
+        .expect("valid");
+    let general_long = engine
+        .analyze(
+            &long_doc,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("general");
+    assert!(
+        !general_long
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.long_sentence"),
+        "26 words should pass default 30-word limit"
+    );
+    let exec_goals = WritingGoals {
+        audience: Audience::TechnicalExecutive,
+        ..WritingGoals::default()
+    };
+    let exec_long = engine
+        .analyze(
+            &long_doc,
+            Some("en-US"),
+            exec_goals,
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("exec");
+    assert!(
+        exec_long
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.long_sentence"),
+        "TechnicalExecutive tightens threshold to 25 words"
+    );
+    assert!(
+        exec_long
+            .issues
+            .iter()
+            .any(|i| { i.rule_id == "clarity.vague_verb" && i.severity == Severity::Warning })
+    );
+
+    // 2. Context::Creative + Purpose::Narrate suppress weak_modifier & monotonous_rhythm and relax informalities.
+    let mut narrative = Document::new();
+    narrative
+        .set_text("We don't stop. We keep moving. We tell very good stories.")
+        .expect("valid");
+    let creative_goals = WritingGoals {
+        context: Context::Creative,
+        purpose: Purpose::Narrate,
+        formality: Formality::Informal,
+        ..WritingGoals::default()
+    };
+    let creative_rep = engine
+        .analyze(
+            &narrative,
+            Some("en-US"),
+            creative_goals,
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("creative");
+    assert!(!creative_rep.issues.iter().any(|i| {
+        matches!(
+            i.rule_id.as_str(),
+            "style.weak_modifier" | "clarity.monotonous_rhythm" | "clarity.formality"
+        )
+    }));
+
+    // 3. Context::Academic / Corporate enforces formality even at Formality::Neutral.
+    let mut corp_doc = Document::new();
+    corp_doc.set_text("We don't ship yet.").expect("valid");
+    let corp_rep = engine
+        .analyze(
+            &corp_doc,
+            Some("en-US"),
+            WritingGoals {
+                context: Context::Corporate,
+                ..WritingGoals::default()
+            },
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("corporate");
+    assert!(
+        corp_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.formality")
+    );
+
+    // 4. Purpose::Persuade elevates vague_verb, weak_modifier, and passive_voice to Severity::Warning
+    //    and enables passive-voice alerts even under Academic + Specialized.
+    let mut persuade_doc = Document::new();
+    persuade_doc
+        .set_text("The product was tested before we do an analysis of a very good offer.")
+        .expect("valid");
+    let persuade_rep = engine
+        .analyze(
+            &persuade_doc,
+            Some("en-US"),
+            WritingGoals {
+                audience: Audience::Specialized,
+                context: Context::Academic,
+                purpose: Purpose::Persuade,
+                ..WritingGoals::default()
+            },
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("persuade");
+    for rule in [
+        "clarity.passive_voice",
+        "clarity.vague_verb",
+        "style.weak_modifier",
+    ] {
+        assert!(
+            persuade_rep
+                .issues
+                .iter()
+                .any(|i| i.rule_id == rule && i.severity == Severity::Warning),
+            "expected `{rule}` at Warning for Purpose::Persuade in {:?}",
+            persuade_rep.issues
+        );
+    }
+}

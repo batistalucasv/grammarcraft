@@ -188,8 +188,8 @@ fn compute_paragraph_findings(
     let mut findings = proof_adapter::check_paragraph(para_text, proof_lang);
     findings.extend(upstream_ready::check_paragraph(para_text, proof_lang));
     findings.extend(contextual::check_paragraph(para_text, proof_lang));
-    findings.extend(grammar_deep::check_paragraph(para_text, proof_lang));
-    findings.extend(variants::check_paragraph(para_text, proof_lang));
+    findings.extend(grammar_deep::check_paragraph(para_text, proof_lang, goals));
+    findings.extend(variants::check_paragraph(para_text, proof_lang, goals));
     findings.extend(clarity::check_paragraph(para_text, proof_lang, goals));
     findings.extend(inclusive_formality::check_paragraph(
         para_text, proof_lang, goals,
@@ -248,5 +248,7 @@ fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+#[cfg(test)]
+mod benchmark;
 #[cfg(test)]
 mod tests;
