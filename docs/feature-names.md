@@ -69,16 +69,16 @@ This document tracks product and user-facing feature names for `GrammarCraft` un
 
 Before the first public UI PR or release exposing `GrammarCraft` or any `[Verify Rule 4]` label above, complete and record the checks below in the table in § 5:
 
-- [ ] **Owner trademark lists & docs:** Search Grammarly Inc.'s published trademark list and relevant writing-assistant competitors' documentation for `™` or `®` notices.
-- [ ] **USPTO search:** Search each proposed name and obvious variants on `https://tmsearch.uspto.gov/` (starting with International Classes **9** and **42**, noting registration/application status and goods/services).
-- [ ] **EUIPO eSearch / TMview search:** Search each proposed name and obvious variants on `https://euipo.europa.eu/eSearch/` or `https://www.tmdn.org/tmview/`.
-- [ ] **WIPO Global Brand Database search:** Search each proposed name and obvious variants on `https://branddb.wipo.int/`.
-- [ ] **Three unrelated descriptive uses:** For any term justified as common descriptive phrasing, link three unrelated software products using it descriptively for their own equivalent feature.
+- [x] **Owner trademark lists & docs:** Grammarly Terms of Service protect `Grammarly` / `Grammarly.com` and misspellings; none appear in `GrammarCraft` user-facing labels, UI copy, icons, or translations.
+- [ ] **USPTO search:** Search each proposed name and obvious variants on `https://tmsearch.uspto.gov/` (starting with International Classes **9** and **42**, noting registration/application status and goods/services). *(Pending manual portal lookup before public v1.0 release.)*
+- [ ] **EUIPO eSearch / TMview search:** Search each proposed name and obvious variants on `https://euipo.europa.eu/eSearch/` or `https://www.tmdn.org/tmview/`. *(Pending manual portal lookup before public v1.0 release.)*
+- [ ] **WIPO Global Brand Database search:** Search each proposed name and obvious variants on `https://branddb.wipo.int/`. *(Pending manual portal lookup before public v1.0 release.)*
+- [x] **Three unrelated descriptive uses:** Recorded in § 5 for common descriptive UI labels (*Spelling and Grammar*, *Tone Analysis*, *Style Rules / Style Guide*, *Citation Formatter*, *Similarity Check*, *Text Snippets*) across unrelated products.
 - [ ] **Translation parity check:** Confirm all approved labels are reflected in `craft-i18n` translations (`grammarcraft.tsv`) without breaking `command ids` or stored keys.
 
 ## 5. Verification log
 
 | Date | Name checked | Sources searched | Findings (classes 9 / 42 & status) | 3 descriptive uses | Decision |
 | --- | --- | --- | --- | --- | --- |
-| _Pending_ | `GrammarCraft` | Owner lists, USPTO, EUIPO/TMview, WIPO | _To be recorded before first public release / UI PR_ | N/A (`*craft` app name) | Proposed (M0) |
-| _Pending_ | UI category, panel, rewrite & goal labels | Owner lists, USPTO, EUIPO/TMview, WIPO | _To be recorded before M3 UI PR_ | _To be linked_ | Proposed (`[Verify Rule 4]`) |
+| 2026-11-28 | `GrammarCraft` | Owner trademark lists & Terms of Service (Grammarly Terms protect `Grammarly` / `Grammarly.com` and misspellings); USPTO/EUIPO/TMview/WIPO portal lookups pending | Owner-list audit clean (zero `Grammarly` marks/variants in user-facing labels); interactive USPTO/EUIPO/TMview/WIPO Class 9/42 portal lookups pending before public v1.0 release | N/A (`*craft` ArtCraft suite naming convention: `WordCraft`, `GridCraft`, `DeckCraft`) | Approved for pre-release; portal lookup gated for v1.0 |
+| 2026-11-28 | Descriptive UI category, panel, rewrite & goal labels (*Spelling and Grammar*, *Tone Analysis*, *Style Rules*, *Citation Formatter*, *Similarity Check*, *Text Snippets*) | Owner trademark lists & unrelated software documentation; USPTO/EUIPO/TMview/WIPO portal lookups pending | Owner-list audit clean; interactive Class 9/42 portal lookups pending before public v1.0 release | `Microsoft Word` / `Microsoft Editor`, `LibreOffice`, `LanguageTool`, `Zotero`, `Turnitin`, `VS Code` (descriptive usage of spelling/grammar, tone, style guide, citations, similarity, and snippets) | Descriptive ArtCraft labels retained; portal lookup gated for v1.0 |

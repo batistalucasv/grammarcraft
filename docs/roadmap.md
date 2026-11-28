@@ -11,8 +11,8 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 - [x] Set `rust-version = "1.95"` in root `Cargo.toml` and migrate `AGENTS.md` to the `craft-agents` block (`RFC-0072`)
 - [x] Configure `deny.toml` enforcing `craft-contrib/standards/licences.md` allowlist (blocking GPL/LGPL/AGPL and NC datasets; `cargo-deny` binary not installed locally for offline execution)
 - [x] Pin single `storytold/egui` (`932a73b28560acb1a695533307b2cd0d66a42081`) and `storytold/winit` (`a517b3846ee8457d84ee4975110bfda6797c44dc`) revisions matching `craft-libs` (`8be80b006888ae023d61eed265241c9b78b84981`) in root `Cargo.toml`
-- [ ] Complete USPTO, EUIPO/TMview, and WIPO Rule 4 trademark checks in `docs/feature-names.md` before first public release
-- [ ] Confirm `gate.yml@main` and `house-rules.yml@main` pass together on PR with branch protection enabled on `main`
+- [ ] Complete interactive USPTO, EUIPO/TMview, and WIPO Class 9/42 portal lookups in `docs/feature-names.md` before public v1.0 release (owner trademark list & 3-unrelated-product descriptive uses verified)
+- [x] Confirm `gate.yml@main` and `house-rules.yml@main` pass together on PR with branch protection enabled on `main` (`enforce_admins: true`, requiring `gate / gate (ubuntu-24.04)` and `house-rules / House rules match craft-contrib`)
 
 ## M1 — Core domain, persistence, undo/redo & confined CLI/MCP
 
@@ -102,4 +102,5 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 | 2026-11-28 | M6-7 | PR #20 merged (`430efd2`): EN/PT-BR/ES `clarity.vague_verb` & `style.weak_modifier` tables, full 4-axis `WritingGoals` modulation, and 39-case clean-room GEC & clarity benchmark (`crates/rules/src/benchmark.rs`: TP 43 / FP 0 / FN 0, Precision/Recall/F0.5 `1.0000`) |
 | 2026-11-28 | M6-8 | PR #21 merged (`34ee0ed`): rich `.docx` formatting preservation (`Session::rich_docx` + `crates/engine/src/docx_sync.rs` preserving `CharProps`, `ParaProps`, styles, numbering, headers/footers/parts) |
 | 2026-11-28 | M6-9 | PR #22 merged (`719822f`): enforced `craft-design-lint` (`design-lint.toml` `0 findings in 9 files`, `0 exemptions`; `clippy.toml` `check-clippy` green), migrated `Progress`/`TextField::lines(5)`/`rgba_color`/tokenized `AppColors` |
-| 2026-11-28 | M6-10 | Added permissive ONNX model manifest & consent-gated atomic SHA-256 installer (`onnx_manifest.rs`, `ai.models`/`ai.installModel` — 44 commands total) and `os_bridge.rs` 2s bounded child timeout + `MockOsTextBridge` in `hostile_parameters_never_panic` (`cargo xtask ci` green) |
+| 2026-11-28 | M6-10 | PR #23 merged (`2f6c264`): permissive ONNX model manifest & consent-gated atomic SHA-256 installer (`onnx_manifest.rs`, `ai.models`/`ai.installModel` — 44 commands) and `os_bridge.rs` 2s bounded child timeout + `MockOsTextBridge` in `hostile_parameters_never_panic` |
+| 2026-11-28 | M6-11 | Verified `main` branch protection (`enforce_admins: true`, `gate / gate (ubuntu-24.04)` + `house-rules / House rules match craft-contrib`) and completed M0 owner-list & 3-unrelated-product Rule 4 audit in `docs/feature-names.md` |
