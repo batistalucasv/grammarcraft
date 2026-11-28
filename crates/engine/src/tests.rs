@@ -65,10 +65,12 @@ fn the_registry_reports_every_command() {
         "overlay.status",
         "overlay.capture",
         "overlay.apply",
+        "ai.models",
+        "ai.installModel",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 42);
+    assert_eq!(ids.len(), 44);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -344,9 +346,13 @@ fn hostile_parameters_never_panic() {
         json!({"prefix": "/greet", "values": 123}),
         json!({"unknown": {"nested": [true, null]}}),
     ];
+    let mock_bridge = std::sync::Arc::new(crate::MockOsTextBridge::new(None));
     for spec in registry().all() {
         for params in &junk {
             let mut session = Session::new();
+            session.set_os_bridge(
+                std::sync::Arc::clone(&mock_bridge) as std::sync::Arc<dyn crate::OsTextBridge>
+            );
             let _ = session.run(spec.id, params);
         }
     }
@@ -1554,6 +1560,213 @@ fn docx_set_text_and_clear_preserve_or_reset_rich_formatting() {
     )
     .expect("open plain txt");
     assert!(session.rich_docx().is_none());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+
+    use sha2::{Digest, Sha256};
+
+    use crate::{MockModelTransport, OnnxModelManifest, OnnxModelSpec};
+
+    fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+        loop {
+            let mut byte = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+
+    fn write_field_bytes(buf: &mut Vec<u8>, field: u64, payload: &[u8]) {
+        write_varint(buf, (field << 3) | 2);
+        write_varint(buf, payload.len() as u64);
+        buf.extend_from_slice(payload);
+    }
+
+    fn write_field_varint(buf: &mut Vec<u8>, field: u64, val: u64) {
+        write_varint(buf, field << 3);
+        write_varint(buf, val);
+    }
+
+    fn encode_value_info(name: &str) -> Vec<u8> {
+        let mut tensor_type = Vec::new();
+        write_field_varint(&mut tensor_type, 1, 1);
+        let mut type_proto = Vec::new();
+        write_field_bytes(&mut type_proto, 1, &tensor_type);
+        let mut vi = Vec::new();
+        write_field_bytes(&mut vi, 1, name.as_bytes());
+        write_field_bytes(&mut vi, 2, &type_proto);
+        vi
+    }
+
+    fn encode_minimal_identity_onnx() -> Vec<u8> {
+        let mut node = Vec::new();
+        write_field_bytes(&mut node, 1, b"x");
+        write_field_bytes(&mut node, 2, b"y");
+        write_field_bytes(&mut node, 4, b"Identity");
+
+        let mut graph = Vec::new();
+        write_field_bytes(&mut graph, 1, &node);
+        write_field_bytes(&mut graph, 11, &encode_value_info("x"));
+        write_field_bytes(&mut graph, 12, &encode_value_info("y"));
+
+        let mut opset = Vec::new();
+        write_field_varint(&mut opset, 2, 17);
+
+        let mut model = Vec::new();
+        write_field_varint(&mut model, 1, 8);
+        write_field_bytes(&mut model, 7, &graph);
+        write_field_bytes(&mut model, 8, &opset);
+        model
+    }
+
+    let onnx_bytes = encode_minimal_identity_onnx();
+    let mut hex_sha = String::with_capacity(64);
+    for b in Sha256::digest(&onnx_bytes) {
+        let _ = write!(hex_sha, "{b:02x}");
+    }
+
+    // Reject non-permissive SPDX licenses.
+    for bad_license in [
+        "GPL-3.0",
+        "LGPL-2.1",
+        "AGPL-3.0",
+        "CC-BY-NC-4.0",
+        "Proprietary",
+    ] {
+        let bad_spec = OnnxModelSpec {
+            id: "bad-model".to_owned(),
+            label: "Bad".to_owned(),
+            task: "text.complete".to_owned(),
+            version: "0.1.0".to_owned(),
+            spdx_license: bad_license.to_owned(),
+            source_url: "https://example.org/model.onnx".to_owned(),
+            sha256: hex_sha.clone(),
+            size_bytes: onnx_bytes.len() as u64,
+            filename: "bad.onnx".to_owned(),
+            rten_compat: "0.28".to_owned(),
+        };
+        assert!(
+            bad_spec.validate().is_err(),
+            "license `{bad_license}` must be rejected"
+        );
+    }
+
+    let base = std::env::temp_dir().join(format!("gc-onnx-manifest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp cache");
+
+    let spec = OnnxModelSpec {
+        id: "grammar-rten-test".to_owned(),
+        label: "GrammarCraft Test ONNX".to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.1.0".to_owned(),
+        spdx_license: "Apache-2.0".to_owned(),
+        source_url: "https://models.storytold.org/test/micro.onnx".to_owned(),
+        sha256: hex_sha.clone(),
+        size_bytes: onnx_bytes.len() as u64,
+        filename: "micro.onnx".to_owned(),
+        rten_compat: "0.28".to_owned(),
+    };
+    let manifest = OnnxModelManifest {
+        schema_version: 1,
+        models: vec![spec.clone()],
+    };
+
+    let transport = Arc::new(MockModelTransport::new());
+    let mut session = Session::new();
+    session.set_model_cache_dir(base.clone());
+    session
+        .set_onnx_manifest(manifest)
+        .expect("valid permissive manifest");
+    session.set_model_transport(Arc::clone(&transport) as Arc<dyn crate::ModelTransport>);
+
+    // `ai.models` reports uninstalled status without hitting network.
+    let listed = run(&mut session, "ai.models", json!({})).expect("list models");
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["models"][0]["installed"], false);
+    assert_eq!(listed["models"][0]["verified"], false);
+    assert_eq!(transport.fetch_count(), 0);
+
+    // Zero-network default: `ai.installModel` must fail closed before AI consent is granted.
+    let denied = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "grammar-rten-test" }),
+    )
+    .expect_err("install without consent must be refused");
+    assert!(matches!(denied, CmdError::Disabled(_)));
+    assert_eq!(transport.fetch_count(), 0);
+
+    // Grant consent, then supply tampered bytes -> must fail SHA-256 and leave no poisoned cache file.
+    run(&mut session, "ai.consent", json!({ "granted": true })).expect("grant consent");
+    let mut tampered = onnx_bytes.clone();
+    tampered[0] ^= 0xff;
+    transport.insert_bytes("grammar-rten-test", tampered);
+    let err = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "grammar-rten-test" }),
+    )
+    .expect_err("tampered payload must fail SHA-256");
+    assert!(err.to_string().contains("SHA-256 mismatch"));
+    assert!(!base.join("micro.onnx").exists());
+    assert_eq!(
+        std::fs::read_dir(&base).expect("read dir").count(),
+        0,
+        "no leftover .part or poisoned cache file allowed"
+    );
+
+    // Supply valid ONNX bytes -> installs, verifies SHA-256, registers `rten`, and executes `ai.rewrite`.
+    transport.insert_bytes("grammar-rten-test", onnx_bytes.clone());
+    let installed = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "grammar-rten-test" }),
+    )
+    .expect("install valid onnx");
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["model"]["cached"], false);
+    assert_eq!(installed["model"]["engine"], "rten");
+    assert_eq!(transport.fetch_count(), 2);
+
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({ "text": "We shipped in order to learn." }),
+    )
+    .expect("set text");
+    let rewrite = run(&mut session, "ai.rewrite", json!({})).expect("execute installed onnx");
+    assert_eq!(rewrite["proposal"]["proposed"], "We shipped to learn.");
+    assert_eq!(
+        rewrite["proposal"]["provider_label"],
+        "local-engine:rten/grammar-rten-test"
+    );
+
+    // Second install hits verified cache without invoking transport again.
+    let cached = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "grammar-rten-test" }),
+    )
+    .expect("install from verified cache");
+    assert_eq!(cached["model"]["cached"], true);
+    assert_eq!(transport.fetch_count(), 2);
+
+    let after_list = run(&mut session, "ai.models", json!({})).expect("list after install");
+    assert_eq!(after_list["models"][0]["installed"], true);
+    assert_eq!(after_list["models"][0]["verified"], true);
+    assert_eq!(after_list["models"][0]["active"], true);
 
     let _ = std::fs::remove_dir_all(&base);
 }

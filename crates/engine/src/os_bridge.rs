@@ -1,9 +1,15 @@
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use grammarcraft_core::MAX_DOCUMENT_BYTES;
 use serde::{Deserialize, Serialize};
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+const OS_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+const OS_COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 /// Screen-space bounding rectangle of an external text selection or caret, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -218,8 +224,18 @@ fn run_command_bounded(
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
 ) -> Result<String, String> {
+    run_command_with_timeout(program, args, stdin_bytes, OS_COMMAND_TIMEOUT)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -238,31 +254,64 @@ fn run_command_bounded(
             .map_err(|err| format!("failed writing stdin to `{program}`: {err}"))?;
     }
 
-    let mut out_buf = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let limit = u64::try_from(MAX_DOCUMENT_BYTES)
-            .map_err(|_| "document byte limit exceeds u64".to_owned())?;
-        stdout
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut out_buf)
-            .map_err(|err| format!("failed reading stdout from `{program}`: {err}"))?;
-    }
+    let limit = u64::try_from(MAX_DOCUMENT_BYTES)
+        .map_err(|_| "document byte limit exceeds u64".to_owned())?;
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || -> Result<Vec<u8>, String> {
+            let mut buf = Vec::new();
+            stdout
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|err| err.to_string())?;
+            Ok(buf)
+        })
+    });
+
+    let status = wait_child_with_timeout(&mut child, program, timeout)?;
+    let out_buf = match stdout_handle {
+        Some(handle) => handle
+            .join()
+            .map_err(|_| format!("stdout reader thread panicked for `{program}`"))?
+            .map_err(|err| format!("failed reading stdout from `{program}`: {err}"))?,
+        None => Vec::new(),
+    };
+
     if out_buf.len() > MAX_DOCUMENT_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
         return Err(format!(
             "`{program}` output exceeds maximum size of {MAX_DOCUMENT_BYTES} bytes"
         ));
     }
-
-    let status = child
-        .wait()
-        .map_err(|err| format!("failed waiting for `{program}`: {err}"))?;
     if !status.success() {
         return Err(format!("`{program}` exited with status {status}"));
     }
 
     String::from_utf8(out_buf).map_err(|err| format!("`{program}` emitted invalid UTF-8: {err}"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn wait_child_with_timeout(
+    child: &mut std::process::Child,
+    program: &str,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "`{program}` timed out after {} ms",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(OS_COMMAND_POLL_INTERVAL);
+            }
+            Err(err) => return Err(format!("failed waiting for `{program}`: {err}")),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -438,4 +487,24 @@ fn capture_macos() -> Result<Option<OsSelection>, String> {
 fn replace_macos(text: &str) -> Result<(), String> {
     run_command_bounded("pbcopy", &[], Some(text.as_bytes()))?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_command_with_timeout_kills_stalled_child() {
+        let start = Instant::now();
+        let err = run_command_with_timeout("sleep", &["5"], None, Duration::from_millis(50))
+            .expect_err("sleeping child must time out");
+        assert!(
+            err.contains("timed out"),
+            "expected timeout message, got: {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "timeout should abort quickly without waiting for child exit"
+        );
+    }
 }
