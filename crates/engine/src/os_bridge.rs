@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use grammarcraft_core::MAX_DOCUMENT_BYTES;
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-const OS_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::wordcraft_bridge::WordCraftControlBridge;
+
+pub(crate) const OS_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 const OS_COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
@@ -88,22 +89,12 @@ impl OsTextBridge for PlatformOsBridge {
     }
 
     fn capture_selection(&self) -> Result<Option<OsSelection>, String> {
-        #[cfg(target_os = "linux")]
+        if WordCraftControlBridge::is_active_hint()
+            && let Ok(Some(selection)) = WordCraftControlBridge::new().capture_from_wordcraft()
         {
-            capture_linux()
+            return Ok(Some(selection));
         }
-        #[cfg(target_os = "windows")]
-        {
-            capture_windows()
-        }
-        #[cfg(target_os = "macos")]
-        {
-            capture_macos()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-        {
-            Err("OS overlay bridge is unsupported on this platform".to_owned())
-        }
+        capture_platform()
     }
 
     fn replace_selection(&self, text: &str) -> Result<(), String> {
@@ -112,23 +103,53 @@ impl OsTextBridge for PlatformOsBridge {
                 "replacement text exceeds maximum size of {MAX_DOCUMENT_BYTES} bytes"
             ));
         }
-        #[cfg(target_os = "linux")]
+        if WordCraftControlBridge::is_active_hint()
+            && WordCraftControlBridge::new()
+                .replace_in_wordcraft(text)
+                .is_ok()
         {
-            replace_linux(text)
+            return Ok(());
         }
-        #[cfg(target_os = "windows")]
-        {
-            replace_windows(text)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            replace_macos(text)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-        {
-            let _ = text;
-            Err("OS overlay bridge is unsupported on this platform".to_owned())
-        }
+        replace_platform(text)
+    }
+}
+
+fn capture_platform() -> Result<Option<OsSelection>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        capture_linux()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        capture_windows()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        capture_macos()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        Err("OS overlay bridge is unsupported on this platform".to_owned())
+    }
+}
+
+fn replace_platform(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        replace_linux(text)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        replace_windows(text)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        replace_macos(text)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = text;
+        Err("OS overlay bridge is unsupported on this platform".to_owned())
     }
 }
 
