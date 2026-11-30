@@ -46,6 +46,8 @@ pub fn check_text(text: &str, lang: ProofLang) -> Vec<GenericFinding> {
     check_balanced_straight_double_quotes(text, group, &mut findings);
     check_bracket_spacing(text, group, &mut findings);
     check_missing_space_after_comma_semicolon(text, group, &mut findings);
+    check_double_spaces(text, group, &mut findings);
+    check_space_before_comma_semicolon(text, group, &mut findings);
     findings.sort_by_key(|f| (f.start, f.end, f.rule_id));
     findings
 }
@@ -82,13 +84,14 @@ fn check_balanced_delimiters(text: &str, group: LangGroup, out: &mut Vec<Generic
         if matches!(ch, '(' | ')') && is_emoticon_paren(text, idx) {
             continue;
         }
-        if matches!(ch, '(' | '[' | '“' | '«') {
+        if matches!(ch, '(' | '[' | '{' | '“' | '«') {
             stack.push((ch, idx));
             continue;
         }
         let expected_open = match ch {
             ')' => Some('('),
             ']' => Some('['),
+            '}' => Some('{'),
             '”' => Some('“'),
             '»' => Some('«'),
             _ => None,
@@ -136,9 +139,10 @@ fn is_list_marker_close(text: &str, close_idx: usize) -> bool {
     let line_start = before.rfind('\n').map_or(0, |n| n + 1);
     let prefix = before.get(line_start..).unwrap_or("").trim_start();
     let len = prefix.len();
-    (1..=3).contains(&len)
+    (1..=4).contains(&len)
         && (prefix.chars().all(|c| c.is_ascii_digit())
-            || len == 1 && prefix.chars().all(|c| c.is_ascii_alphabetic()))
+            || (len == 1 && prefix.chars().all(|c| c.is_ascii_alphabetic()))
+            || matches!(prefix, "ii" | "iii" | "iv" | "vi" | "vii" | "viii" | "ix"))
 }
 
 fn unclosed_finding(ch: char, idx: usize, group: LangGroup) -> GenericFinding {
@@ -366,13 +370,176 @@ fn check_missing_space_after_comma_semicolon(
     }
 }
 
+fn check_double_spaces(text: &str, group: LangGroup, out: &mut Vec<GenericFinding>) {
+    let mut in_backticks = false;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0usize;
+    while let Some(&(run_start, ch)) = chars.get(i) {
+        if ch == '`' {
+            in_backticks = !in_backticks;
+            i += 1;
+            continue;
+        }
+        if in_backticks || ch != ' ' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while chars.get(j).is_some_and(|&(_, next_ch)| next_ch == ' ') {
+            j += 1;
+        }
+        if j - i >= 2
+            && i > 0
+            && let Some(&(_, prev_ch)) = chars.get(i - 1)
+            && let Some(&(_, next_ch)) = chars.get(j)
+            && let Some(&(last_sp_idx, _)) = chars.get(j - 1)
+        {
+            let run_end = last_sp_idx.saturating_add(1);
+            let boundary_ok = !prev_ch.is_whitespace()
+                && !next_ch.is_whitespace()
+                && prev_ch != '|'
+                && next_ch != '|'
+                && !matches!(next_ch, ',' | ';');
+            if boundary_ok
+                && !inside_url(text, run_start)
+                && !is_markdown_table_line(text, run_start)
+                && !is_after_list_marker(text, run_start)
+            {
+                let (title, explanation) = match group {
+                    LangGroup::Pt => (
+                        "Espaço duplo entre palavras",
+                        "Substitua os espaços extras entre palavras por um único espaço."
+                            .to_owned(),
+                    ),
+                    LangGroup::Es => (
+                        "Doble espacio entre palabras",
+                        "Reemplace los espacios extra entre palabras por un solo espacio."
+                            .to_owned(),
+                    ),
+                    LangGroup::En => (
+                        "Double space between words",
+                        "Replace multiple consecutive spaces between words with a single space."
+                            .to_owned(),
+                    ),
+                };
+                out.push(GenericFinding {
+                    rule_id: "proof.double_space",
+                    start: run_start,
+                    end: run_end,
+                    title: title.to_owned(),
+                    explanation,
+                    suggestion: Some(" ".to_owned()),
+                });
+            }
+        }
+        i = j;
+    }
+}
+
+fn check_space_before_comma_semicolon(text: &str, group: LangGroup, out: &mut Vec<GenericFinding>) {
+    let mut in_backticks = false;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (i, &(idx, ch)) in chars.iter().enumerate() {
+        if ch == '`' {
+            in_backticks = !in_backticks;
+            continue;
+        }
+        if in_backticks || !matches!(ch, ',' | ';') || inside_url(text, idx) {
+            continue;
+        }
+        let mut sp_start_i = i;
+        while sp_start_i > 0
+            && chars
+                .get(sp_start_i - 1)
+                .is_some_and(|&(_, prev)| prev == ' ')
+        {
+            sp_start_i -= 1;
+        }
+        if sp_start_i == i || sp_start_i == 0 {
+            continue;
+        }
+        let Some(&(_, prev_ch)) = chars.get(sp_start_i - 1) else {
+            continue;
+        };
+        let prev_ok = prev_ch.is_alphanumeric()
+            || matches!(prev_ch, ')' | ']' | '}' | '"' | '”' | '»' | '\'');
+        if !prev_ok {
+            continue;
+        }
+        let next_ch = chars.get(i + 1).map(|&(_, c)| c);
+        if next_ch == Some(ch) || next_ch == Some('|') {
+            continue;
+        }
+        if ch == ',' && next_ch.is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some(&(sp_start_idx, _)) = chars.get(sp_start_i) else {
+            continue;
+        };
+        if is_markdown_table_line(text, sp_start_idx) {
+            continue;
+        }
+        let (title, explanation) = match group {
+            LangGroup::Pt => (
+                "Espaço antes de pontuação",
+                format!("Remova o espaço extra antes de `{ch}`."),
+            ),
+            LangGroup::Es => (
+                "Espacio antes de puntuación",
+                format!("Elimine el espacio extra antes de `{ch}`."),
+            ),
+            LangGroup::En => (
+                "Space before punctuation",
+                format!("Remove the extra space before `{ch}`."),
+            ),
+        };
+        out.push(GenericFinding {
+            rule_id: "proof.space_before_punctuation",
+            start: sp_start_idx,
+            end: idx.saturating_add(ch.len_utf8()),
+            title: title.to_owned(),
+            explanation,
+            suggestion: Some(ch.to_string()),
+        });
+    }
+}
+
+fn is_after_list_marker(text: &str, space_start: usize) -> bool {
+    let Some(before) = text.get(..space_start) else {
+        return false;
+    };
+    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+    let prefix = before.get(line_start..).unwrap_or("").trim_start();
+    if matches!(prefix, "-" | "*" | "+") {
+        return true;
+    }
+    if let Some(num) = prefix.strip_suffix('.') {
+        return !num.is_empty() && num.len() <= 3 && num.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some(marker) = prefix.strip_suffix(')') {
+        return (1..=3).contains(&marker.len())
+            && (marker.chars().all(|c| c.is_ascii_digit())
+                || (marker.len() == 1 && marker.chars().all(|c| c.is_ascii_alphabetic())));
+    }
+    false
+}
+
+fn is_markdown_table_line(text: &str, idx: usize) -> bool {
+    let before = text.get(..idx).unwrap_or("");
+    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+    text.get(line_start..)
+        .is_some_and(|rest| rest.trim_start().starts_with('|'))
+}
+
 fn inside_url(text: &str, idx: usize) -> bool {
     let Some(before) = text.get(..idx) else {
         return false;
     };
     let token_start = before
-        .rfind(|c: char| c.is_whitespace())
-        .map_or(0, |p| p + 1);
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(p, c)| p + c.len_utf8());
     let after = text.get(idx..).unwrap_or("");
     let token_end = after
         .find(|c: char| c.is_whitespace())
