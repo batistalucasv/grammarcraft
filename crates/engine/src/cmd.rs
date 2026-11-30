@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 
 use grammarcraft_core::{
     AiLocalityMode, AiMode, Audience, CitationStyle, Context, CoreError, Formality,
-    IgnoredIssueKey, Issue, IssueCategory, IssueId, MAX_DOCUMENT_BYTES, Purpose, StyleRule,
-    StyleRuleKind, TextStats, WritingGoals, format_bibliography, parse_bibtex_entries,
+    IgnoredIssueKey, Issue, IssueCategory, IssueId, MAX_DOCUMENT_BYTES, Purpose, StyleGuide,
+    StyleRule, StyleRuleKind, TextStats, WritingGoals, format_bibliography, parse_bibtex_entries,
     validate_citations, validate_lang_tag,
 };
 use grammarcraft_rules::{AnalysisReport, check_local_similarity, validate_style_rule};
@@ -182,6 +182,13 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("style.list", "List Style Rules", "Style Guide › Rules", style_list)
             .params("{}")
             .pure(),
+        CommandSpec::new("style.export", "Export Style Guide", "Style Guide › I/O", style_export)
+            .params(r#"{"path"?: string}"#)
+            .pure(),
+        CommandSpec::new("style.import", "Import Style Guide", "Style Guide › I/O", style_import)
+            .params(r#"{"path"?: string, "json"?: string}"#),
+        CommandSpec::new("style.preset", "Apply Style Guide Preset", "Style Guide › Presets", style_preset)
+            .params(r#"{"preset": "academic"|"technical"|"marketing"|"concise"}"#),
         CommandSpec::new("snippet.add", "Add Snippet", "Snippets › Library", snippet_add)
             .params(r#"{"prefix": string, "title": string, "body": string}"#),
         CommandSpec::new("snippet.remove", "Remove Snippet", "Snippets › Library", snippet_remove)
@@ -669,6 +676,296 @@ fn style_list(session: &mut Session, _params: &Value) -> CmdResult {
         "rules": rules,
         "count": session.style_guide().len(),
     }))
+}
+
+fn style_export(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let path = p::opt_str(params, "path")?;
+    let count = session.style_guide().len();
+    match path {
+        Some(path) => {
+            let (json_text, bytes) = io::export_style_guide_file(path, session.style_guide())?;
+            Ok(json!({
+                "path": path,
+                "bytes": bytes,
+                "count": count,
+                "json": json_text,
+            }))
+        }
+        None => {
+            let json_text = io::serialize_style_guide_json(session.style_guide())?;
+            let bytes = json_text.len();
+            Ok(json!({
+                "bytes": bytes,
+                "count": count,
+                "json": json_text,
+            }))
+        }
+    }
+}
+
+fn style_import(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object(params)?;
+    let path = p::opt_str(params, "path")?;
+    let raw_json = p::opt_str(params, "json")?;
+    let (imported, source, imported_path) = match (path, raw_json) {
+        (Some(path), None) => (io::import_style_guide_file(path)?, "path", Some(path)),
+        (None, Some(raw)) => (io::parse_style_guide_json(raw)?, "json", None),
+        (Some(_), Some(_)) => {
+            return Err(CmdError::Params(
+                "provide either `path` or `json`, not both".to_owned(),
+            ));
+        }
+        (None, None) => {
+            return Err(CmdError::Params(
+                "either `path` or `json` is required".to_owned(),
+            ));
+        }
+    };
+    let imported_count = imported.len();
+    session.push_undo();
+    session.style_guide = imported;
+    session.invalidate_report();
+
+    let mut result = json!({
+        "imported": imported_count,
+        "count": session.style_guide.len(),
+        "source": source,
+    });
+    if let Some(p) = imported_path
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert("path".to_owned(), Value::String(p.to_owned()));
+    }
+    Ok(result)
+}
+
+fn style_preset(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object(params)?;
+    let raw_preset = p::req_str(params, "preset")?;
+    let (preset_name, guide) = build_preset_style_guide(raw_preset)?;
+    session.push_undo();
+    session.style_guide = guide;
+    session.invalidate_report();
+    let rules = serde_json::to_value(session.style_guide.rules())
+        .map_err(|e| CmdError::Failed(format!("failed to serialize style rules: {e}")))?;
+    Ok(json!({
+        "preset": preset_name,
+        "count": session.style_guide.len(),
+        "rules": rules,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum PresetRuleSpec {
+    Preferred {
+        id: &'static str,
+        discouraged: &'static str,
+        preferred: &'static str,
+        rationale: &'static str,
+    },
+    Brand {
+        id: &'static str,
+        exact: &'static str,
+        rationale: &'static str,
+    },
+}
+
+const ACADEMIC_PRESET_RULES: &[PresetRuleSpec] = &[
+    PresetRuleSpec::Preferred {
+        id: "academic-no-contraction-dont",
+        discouraged: "don't",
+        preferred: "do not",
+        rationale: "Academic style prefers uncontracted verb forms.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "academic-no-contraction-cant",
+        discouraged: "can't",
+        preferred: "cannot",
+        rationale: "Academic style prefers uncontracted verb forms.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "academic-no-contraction-wont",
+        discouraged: "won't",
+        preferred: "will not",
+        rationale: "Academic style prefers uncontracted verb forms.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "academic-prefer-numerous",
+        discouraged: "a lot of",
+        preferred: "numerous",
+        rationale: "Use precise academic quantifiers instead of informal phrasing.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "academic-prefer-demonstrates",
+        discouraged: "shows that",
+        preferred: "demonstrates that",
+        rationale: "Use formal scholarly verbs when presenting evidence.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "academic-prefer-children",
+        discouraged: "kids",
+        preferred: "children",
+        rationale: "Prefer formal terminology in academic writing.",
+    },
+];
+
+const TECHNICAL_PRESET_RULES: &[PresetRuleSpec] = &[
+    PresetRuleSpec::Preferred {
+        id: "tech-prefer-use",
+        discouraged: "utilize",
+        preferred: "use",
+        rationale: "Technical documentation prefers plain, direct verbs.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "tech-prefer-before",
+        discouraged: "prior to",
+        preferred: "before",
+        rationale: "Prefer simple prepositions in technical instructions.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "tech-prefer-to",
+        discouraged: "in order to",
+        preferred: "to",
+        rationale: "Keep procedural steps concise.",
+    },
+    PresetRuleSpec::Brand {
+        id: "tech-casing-json",
+        exact: "JSON",
+        rationale: "Use uppercase for the JSON format acronym.",
+    },
+    PresetRuleSpec::Brand {
+        id: "tech-casing-api",
+        exact: "API",
+        rationale: "Use uppercase for the API acronym.",
+    },
+    PresetRuleSpec::Brand {
+        id: "tech-casing-http",
+        exact: "HTTP",
+        rationale: "Use uppercase for the HTTP protocol acronym.",
+    },
+];
+
+const MARKETING_PRESET_RULES: &[PresetRuleSpec] = &[
+    PresetRuleSpec::Preferred {
+        id: "mkt-prefer-help",
+        discouraged: "assist",
+        preferred: "help",
+        rationale: "Use warm, customer-friendly verbs in marketing copy.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "mkt-prefer-buy",
+        discouraged: "purchase",
+        preferred: "buy",
+        rationale: "Prefer conversational action verbs for readers.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "mkt-prefer-get",
+        discouraged: "obtain",
+        preferred: "get",
+        rationale: "Keep calls to action direct and approachable.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "mkt-prefer-start",
+        discouraged: "commence",
+        preferred: "start",
+        rationale: "Use energetic, everyday language.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "mkt-prefer-free",
+        discouraged: "complimentary",
+        preferred: "free",
+        rationale: "Communicate value clearly without formal jargon.",
+    },
+];
+
+const CONCISE_PRESET_RULES: &[PresetRuleSpec] = &[
+    PresetRuleSpec::Preferred {
+        id: "concise-because",
+        discouraged: "due to the fact that",
+        preferred: "because",
+        rationale: "Replace wordy connective phrases with a single word.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "concise-if",
+        discouraged: "in the event that",
+        preferred: "if",
+        rationale: "Replace conditional filler with `if`.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "concise-now",
+        discouraged: "at this point in time",
+        preferred: "now",
+        rationale: "Replace temporal filler with `now`.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "concise-about",
+        discouraged: "with regard to",
+        preferred: "about",
+        rationale: "Use direct prepositions.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "concise-can",
+        discouraged: "has the ability to",
+        preferred: "can",
+        rationale: "Use active modal verbs instead of noun phrases.",
+    },
+    PresetRuleSpec::Preferred {
+        id: "concise-to",
+        discouraged: "in order to",
+        preferred: "to",
+        rationale: "Remove redundant infinitive lead-ins.",
+    },
+];
+
+fn build_preset_style_guide(raw_preset: &str) -> Result<(&'static str, StyleGuide), CmdError> {
+    let canonical = raw_preset.trim().to_ascii_lowercase();
+    let (name, specs): (&'static str, &[PresetRuleSpec]) = match canonical.as_str() {
+        "academic" => ("academic", ACADEMIC_PRESET_RULES),
+        "technical" => ("technical", TECHNICAL_PRESET_RULES),
+        "marketing" => ("marketing", MARKETING_PRESET_RULES),
+        "concise" => ("concise", CONCISE_PRESET_RULES),
+        _ => {
+            return Err(CmdError::Params(format!(
+                "unsupported `preset` `{}` (expected `academic`, `technical`, `marketing`, or `concise`)",
+                raw_preset.trim()
+            )));
+        }
+    };
+
+    let mut guide = StyleGuide::new();
+    for spec in specs {
+        let (id, kind) = match *spec {
+            PresetRuleSpec::Preferred {
+                id,
+                discouraged,
+                preferred,
+                rationale,
+            } => (
+                id,
+                StyleRuleKind::PreferredTerm {
+                    discouraged: discouraged.to_owned(),
+                    preferred: preferred.to_owned(),
+                    rationale: rationale.to_owned(),
+                },
+            ),
+            PresetRuleSpec::Brand {
+                id,
+                exact,
+                rationale,
+            } => (
+                id,
+                StyleRuleKind::BrandCasing {
+                    exact: exact.to_owned(),
+                    rationale: rationale.to_owned(),
+                },
+            ),
+        };
+        let rule = StyleRule::new(id, kind)?;
+        validate_style_rule(&rule)?;
+        let _ = guide.add_rule(rule)?;
+    }
+    Ok((name, guide))
 }
 
 fn snippet_add(session: &mut Session, params: &Value) -> CmdResult {

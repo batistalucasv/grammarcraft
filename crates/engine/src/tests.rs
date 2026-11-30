@@ -70,7 +70,7 @@ fn the_registry_reports_every_command() {
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 44);
+    assert_eq!(ids.len(), 47);
     assert_eq!(ids.len(), registry().all().len());
 }
 

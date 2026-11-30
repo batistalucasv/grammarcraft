@@ -2,9 +2,10 @@ use std::io::Read;
 use std::path::Path;
 
 use grammarcraft_core::{
-    Document, MAX_CUSTOM_FILE_BYTES, MAX_DOCUMENT_BYTES, PersonalDictionary, SnippetCatalog,
-    StyleGuide, WritingGoals,
+    Document, MAX_CUSTOM_FILE_BYTES, MAX_DOCUMENT_BYTES, MAX_STYLE_RULES, PersonalDictionary,
+    SnippetCatalog, StyleGuide, StyleRule, WritingGoals,
 };
+use grammarcraft_rules::validate_style_rule;
 use serde::{Deserialize, Serialize};
 
 use crate::{CmdError, Session, file_access};
@@ -17,6 +18,9 @@ const MAX_OPEN_FILE_BYTES: u64 = (MAX_DOCUMENT_BYTES as u64) * 2;
 
 /// Maximum `.docx` package size read from disk (16 MiB).
 const MAX_DOCX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum JSON bytes accepted when importing or exporting a [`StyleGuide`] (2 MiB).
+pub(crate) const MAX_STYLE_GUIDE_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum local corpus files read in one `similarity.check` invocation.
 const MAX_CORPUS_FILES: usize = 64;
@@ -143,6 +147,109 @@ pub(crate) fn export_custom_dictionary(
     craft_atomic::atomic_write(Path::new(path), &bytes)
         .map_err(|e| CmdError::Failed(format!("failed to write `{path}`: {e}")))?;
     Ok(len)
+}
+
+const fn default_style_guide_version() -> u32 {
+    FORMAT_VERSION
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StyleGuideFileV1 {
+    #[serde(default = "default_style_guide_version")]
+    version: u32,
+    rules: Vec<StyleRule>,
+}
+
+/// Serializes `guide` into bounded, versioned pretty JSON.
+pub(crate) fn serialize_style_guide_json(guide: &StyleGuide) -> Result<String, CmdError> {
+    let record = StyleGuideFileV1 {
+        version: FORMAT_VERSION,
+        rules: guide.rules().to_vec(),
+    };
+    let json = serde_json::to_string_pretty(&record)
+        .map_err(|e| CmdError::Failed(format!("failed to serialize style guide: {e}")))?;
+    if json.len() > MAX_STYLE_GUIDE_JSON_BYTES {
+        return Err(CmdError::Failed(format!(
+            "serialized style guide exceeds maximum size of {MAX_STYLE_GUIDE_JSON_BYTES} bytes"
+        )));
+    }
+    Ok(json)
+}
+
+/// Parses and validates a [`StyleGuide`] from a raw JSON string within strict byte and rule bounds.
+pub(crate) fn parse_style_guide_json(raw: &str) -> Result<StyleGuide, CmdError> {
+    if raw.len() > MAX_STYLE_GUIDE_JSON_BYTES {
+        return Err(CmdError::Params(format!(
+            "style guide JSON exceeds maximum size of {MAX_STYLE_GUIDE_JSON_BYTES} bytes"
+        )));
+    }
+    if raw.trim().is_empty() {
+        return Err(CmdError::Params(
+            "style guide JSON must not be empty".to_owned(),
+        ));
+    }
+    parse_style_guide_bytes(raw.as_bytes(), "JSON input")
+}
+
+/// Atomically writes `guide` as JSON to `path` after checking write confinement.
+pub(crate) fn export_style_guide_file(
+    path: &str,
+    guide: &StyleGuide,
+) -> Result<(String, usize), CmdError> {
+    if path.trim().is_empty() {
+        return Err(CmdError::Params("`path` must not be empty".to_owned()));
+    }
+    file_access::check_write(path).map_err(CmdError::Failed)?;
+    let json = serialize_style_guide_json(guide)?;
+    let bytes = json.len();
+    craft_atomic::atomic_write(Path::new(path), json.as_bytes())
+        .map_err(|e| CmdError::Failed(format!("failed to write `{path}`: {e}")))?;
+    Ok((json, bytes))
+}
+
+/// Reads and validates a [`StyleGuide`] JSON file at `path` under read confinement.
+pub(crate) fn import_style_guide_file(path: &str) -> Result<StyleGuide, CmdError> {
+    if path.trim().is_empty() {
+        return Err(CmdError::Params("`path` must not be empty".to_owned()));
+    }
+    file_access::check_read(path).map_err(CmdError::Failed)?;
+    let raw = read_bounded(path, MAX_STYLE_GUIDE_JSON_BYTES as u64)?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|e| CmdError::Params(format!("`{path}` is not valid UTF-8: {e}")))?;
+    parse_style_guide_bytes(text.as_bytes(), &format!("`{path}`"))
+}
+
+fn parse_style_guide_bytes(raw: &[u8], source: &str) -> Result<StyleGuide, CmdError> {
+    if raw.len() > MAX_STYLE_GUIDE_JSON_BYTES {
+        return Err(CmdError::Params(format!(
+            "style guide JSON in {source} exceeds maximum size of {MAX_STYLE_GUIDE_JSON_BYTES} bytes"
+        )));
+    }
+    let parsed: StyleGuideFileV1 = serde_json::from_slice(raw)
+        .map_err(|e| CmdError::Params(format!("invalid style guide JSON in {source}: {e}")))?;
+    if parsed.version != FORMAT_VERSION {
+        return Err(CmdError::Params(format!(
+            "unsupported style guide format version {} in {source}",
+            parsed.version
+        )));
+    }
+    if parsed.rules.len() > MAX_STYLE_RULES {
+        return Err(CmdError::Params(format!(
+            "style guide in {source} exceeds maximum of {MAX_STYLE_RULES} rules"
+        )));
+    }
+    let mut guide = StyleGuide::new();
+    for rule in parsed.rules {
+        let validated = StyleRule::new(&rule.id, rule.kind)?;
+        validate_style_rule(&validated)?;
+        if !guide.add_rule(validated)? {
+            return Err(CmdError::Params(format!(
+                "duplicate style rule id `{}` in {source}",
+                rule.id.trim()
+            )));
+        }
+    }
+    Ok(guide)
 }
 
 fn read_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, CmdError> {
