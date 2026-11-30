@@ -122,26 +122,19 @@ impl AnalysisEngine {
             let key = paragraph_cache_key(para_text, &canonical_tag, goals, dict_gen, guide_hash);
             let findings = self.cached_or_compute(key, para_text, proof_lang, goals, style_guide);
             for finding in findings {
-                let abs_start = para_start.saturating_add(finding.rel_start);
-                let abs_end = para_start.saturating_add(finding.rel_end);
-                let Ok(span) = TextSpan::new(text, abs_start, abs_end) else {
-                    continue;
-                };
-                let snippet = span.slice(text).unwrap_or("");
-                if is_suppressed(&finding, snippet, abs_start, personal_dict, ignored)? {
-                    continue;
-                }
-                issue_list.push(
-                    finding.rule_id,
-                    finding.category,
-                    finding.severity,
-                    finding.confidence,
-                    span,
-                    finding.title.clone(),
-                    finding.explanation.clone(),
-                    finding.replacements.clone(),
+                push_raw_finding(
+                    &mut issue_list,
+                    text,
+                    para_start,
+                    finding,
+                    personal_dict,
+                    ignored,
                 )?;
             }
+        }
+
+        for finding in tone::check_document_tone_shifts(text, proof_lang, goals) {
+            push_raw_finding(&mut issue_list, text, 0, finding, personal_dict, ignored)?;
         }
 
         let issues = issue_list.into_vec();
@@ -197,6 +190,36 @@ fn compute_paragraph_findings(
     findings.extend(style_guide_eval::check_paragraph(para_text, style_guide));
     findings.sort_by_key(|f| (f.rel_start, f.rel_end, f.rule_id));
     findings
+}
+
+fn push_raw_finding(
+    issue_list: &mut IssueList,
+    text: &str,
+    base_offset: usize,
+    finding: RawFinding,
+    personal_dict: &PersonalDictionary,
+    ignored: &IgnoredIssueSet,
+) -> CoreResult<()> {
+    let abs_start = base_offset.saturating_add(finding.rel_start);
+    let abs_end = base_offset.saturating_add(finding.rel_end);
+    let Ok(span) = TextSpan::new(text, abs_start, abs_end) else {
+        return Ok(());
+    };
+    let snippet = span.slice(text).unwrap_or("");
+    if is_suppressed(&finding, snippet, abs_start, personal_dict, ignored)? {
+        return Ok(());
+    }
+    issue_list.push(
+        finding.rule_id,
+        finding.category,
+        finding.severity,
+        finding.confidence,
+        span,
+        finding.title,
+        finding.explanation,
+        finding.replacements,
+    )?;
+    Ok(())
 }
 
 fn is_suppressed(
