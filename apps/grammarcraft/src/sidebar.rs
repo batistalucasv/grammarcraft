@@ -9,6 +9,7 @@ use grammarcraft_core::{
     AiConsentStatus, AiDiffOp, AiLocalityMode, AiMode, CitationStyle, Issue, IssueCategory,
     ReadabilityLevel, StyleRuleKind, ToneSignal, WritingGoals,
 };
+use serde_json::{Value, json};
 
 use crate::state::{
     GrammarCraftApp, PaneFocusTarget, SidebarTab, StyleRuleDraftKind, craft_button, primary_button,
@@ -329,6 +330,8 @@ fn show_tone_signal(app: &mut GrammarCraftApp, ui: &mut egui::Ui, signal: &ToneS
 
 fn show_style_snippets_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.heading("Style Guide Rules");
+    show_style_presets_and_io(app, ui);
+    ui.add_space(app.colors.space_inline);
     show_style_form(app, ui);
     ui.add_space(app.colors.space_inline);
     let rules = app.session.style_guide().rules().to_vec();
@@ -434,6 +437,143 @@ fn show_style_form(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         });
     if primary_button(ui, "Add Style Rule", true).clicked() {
         app.add_draft_style_rule();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum StylePresetChoice {
+    #[default]
+    Academic,
+    Technical,
+    Marketing,
+    Concise,
+}
+
+impl StylePresetChoice {
+    const ALL: [Self; 4] = [
+        Self::Academic,
+        Self::Technical,
+        Self::Marketing,
+        Self::Concise,
+    ];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Academic => "academic",
+            Self::Technical => "technical",
+            Self::Marketing => "marketing",
+            Self::Concise => "concise",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Academic => "Academic",
+            Self::Technical => "Technical",
+            Self::Marketing => "Marketing",
+            Self::Concise => "Concise",
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct StyleGuidePanelState {
+    preset: StylePresetChoice,
+    json_buffer: String,
+}
+
+fn show_style_presets_and_io(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
+    let state_id = ui.scope_id().with("style_guide_panel_state");
+    let mut panel_state = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<StyleGuidePanelState>(state_id))
+        .unwrap_or_default();
+
+    let preset_entries: Vec<_> = StylePresetChoice::ALL
+        .iter()
+        .map(|&preset| Entry::new(preset, preset.label()))
+        .collect();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Preset");
+        Select::new(
+            "Style Guide Preset",
+            Bind::bound(&mut panel_state.preset),
+            &preset_entries,
+        )
+        .show(ui);
+        if craft_button(ui, "Apply Preset", true).clicked() {
+            apply_style_preset(app, panel_state.preset);
+        }
+    });
+
+    ui.add_space(app.colors.space_tight);
+    ui.label("Style Guide JSON");
+    TextField::new(
+        "Style Guide JSON",
+        Bind::bound(&mut panel_state.json_buffer),
+    )
+    .lines(4)
+    .sizing(Sizing::FillWidth)
+    .placeholder("Export or paste style guide JSON...")
+    .show(ui);
+
+    ui.horizontal_wrapped(|ui| {
+        if craft_button(ui, "Export JSON", true).clicked() {
+            export_style_guide_json(app, &mut panel_state.json_buffer);
+        }
+        let can_import = !panel_state.json_buffer.trim().is_empty();
+        if craft_button(ui, "Import JSON", can_import).clicked() {
+            import_style_guide_json(app, &panel_state.json_buffer);
+        }
+    });
+
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, panel_state));
+}
+
+fn apply_style_preset(app: &mut GrammarCraftApp, preset: StylePresetChoice) {
+    match app.dispatch("style.preset", json!({ "preset": preset.as_str() })) {
+        Ok(result) => {
+            let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
+            app.refresh_check();
+            app.status_notice = Some((
+                format!("Applied {} preset ({count} rule(s))", preset.label()),
+                false,
+            ));
+        }
+        Err(err) => {
+            app.status_notice = Some((err.to_string(), true));
+        }
+    }
+}
+
+fn export_style_guide_json(app: &mut GrammarCraftApp, buffer: &mut String) {
+    match app.dispatch("style.export", json!({})) {
+        Ok(result) => {
+            if let Some(exported) = result.get("json").and_then(Value::as_str) {
+                *buffer = exported.to_owned();
+            }
+            let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
+            app.status_notice = Some((format!("Exported {count} style rule(s) to JSON"), false));
+        }
+        Err(err) => {
+            app.status_notice = Some((err.to_string(), true));
+        }
+    }
+}
+
+fn import_style_guide_json(app: &mut GrammarCraftApp, raw_json: &str) {
+    match app.dispatch("style.import", json!({ "json": raw_json })) {
+        Ok(result) => {
+            let imported = result.get("imported").and_then(Value::as_u64).unwrap_or(0);
+            app.refresh_check();
+            app.status_notice = Some((
+                format!("Imported {imported} style rule(s) from JSON"),
+                false,
+            ));
+        }
+        Err(err) => {
+            app.status_notice = Some((err.to_string(), true));
+        }
     }
 }
 
