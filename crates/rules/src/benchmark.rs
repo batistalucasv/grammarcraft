@@ -281,6 +281,28 @@ fn clean_room_gec_and_clarity_precision_recall_f05_benchmark() {
             text: "The code was reviewed carefully.",
             expected: &[],
         },
+        BenchmarkCase {
+            lang: "en-US",
+            goals: default_goals(),
+            text: "The report was written by Alice.",
+            expected: &[("clarity.passive_voice", "The report was written by Alice")],
+        },
+        BenchmarkCase {
+            lang: "en-US",
+            goals: default_goals(),
+            text: "We dont know why. However the tests passed.",
+            expected: &[
+                ("proof.spelling", "dont"),
+                ("grammar.missing_apostrophe", "dont"),
+                ("grammar.conjunctive_adverb_comma", "However"),
+            ],
+        },
+        BenchmarkCase {
+            lang: "en-US",
+            goals: default_goals(),
+            text: "However fast we run, the thieves cant stays harmless.",
+            expected: &[],
+        },
         // ---- Portuguese (PT-BR): positive ----
         BenchmarkCase {
             lang: "pt-BR",
@@ -365,6 +387,30 @@ fn clean_room_gec_and_clarity_precision_recall_f05_benchmark() {
             text: "Conversamos pra alinhar um texto muito bom.",
             expected: &[],
         },
+        BenchmarkCase {
+            lang: "pt-BR",
+            goals: default_goals(),
+            text: "O relatório foi escrito pela equipe.",
+            expected: &[(
+                "clarity.passive_voice",
+                "O relatório foi escrito pela equipe",
+            )],
+        },
+        BenchmarkCase {
+            lang: "pt-BR",
+            goals: default_goals(),
+            text: "Deixe para mim fazer isso. Onde vai o arquivo?",
+            expected: &[
+                ("grammar.pt_pronoun_subject", "mim"),
+                ("grammar.pt_onde_aonde", "Onde"),
+            ],
+        },
+        BenchmarkCase {
+            lang: "pt-BR",
+            goals: default_goals(),
+            text: "A gente vai trabalhar com bom humor a partir de hoje.",
+            expected: &[],
+        },
         // ---- Spanish (ES): positive ----
         BenchmarkCase {
             lang: "es-ES",
@@ -433,6 +479,21 @@ fn clean_room_gec_and_clarity_precision_recall_f05_benchmark() {
             lang: "es-ES",
             goals: creative_informal_goals(),
             text: "Quiero hablar pa revisar un relato muy bueno.",
+            expected: &[],
+        },
+        BenchmarkCase {
+            lang: "es-ES",
+            goals: default_goals(),
+            text: "Contra más leo detrás mío, más dudas surgen.",
+            expected: &[
+                ("grammar.es_correlative", "Contra más"),
+                ("grammar.es_possessive_adverb", "detrás mío"),
+            ],
+        },
+        BenchmarkCase {
+            lang: "es-ES",
+            goals: default_goals(),
+            text: "No hay nadie ahí fuera; no solo lee sino también escribe.",
             expected: &[],
         },
     ];
