@@ -3,7 +3,7 @@
 (() => {
   const isFirefox = typeof browser !== "undefined";
   const api = isFirefox ? browser : chrome;
-  const DEBOUNCE_MS = 350;
+  const DEBOUNCE_MS = 300;
 
   let activeElement = null;
   let debounceTimer = null;
@@ -11,13 +11,6 @@
   let popoverEl = null;
   let underlineLayerEl = null;
   let currentIssues = [];
-  let currentEngine = "wasm";
-  let currentLang = "en-US";
-  let currentTranslateTarget = "off";
-  let currentAutoFix = false;
-  let userClosedPopover = false;
-  let lastAutoFixedText = "";
-  let lastTranslatedText = "";
   let dismissedKeys = new Set();
 
   function sendMsg(msg) {
@@ -60,13 +53,6 @@
     const decoder = new TextDecoder("utf-8");
     const bytes = encoder.encode(text);
     return decoder.decode(bytes.slice(0, byteIndex)).length;
-  }
-
-  function sliceUtf8Bytes(text, byteStart, byteEnd) {
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder("utf-8");
-    const bytes = encoder.encode(text);
-    return decoder.decode(bytes.slice(byteStart, byteEnd));
   }
 
   function applyUtf8ByteReplacement(text, byteStart, byteEnd, replacement) {
@@ -121,13 +107,15 @@
       pillEl.type = "button";
       pillEl.className = "gc-ext-pill";
       pillEl.hidden = true;
-      pillEl.addEventListener("click", () => {
+      pillEl.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         if (!popoverEl) {
           return;
         }
         popoverEl.hidden = !popoverEl.hidden;
-        userClosedPopover = popoverEl.hidden;
-        renderPopover();
+        if (!popoverEl.hidden) {
+          renderPopover(currentIssues);
+        }
       });
       document.documentElement.appendChild(pillEl);
     }
@@ -144,8 +132,8 @@
       return;
     }
     const rect = el.getBoundingClientRect();
-    pillEl.style.top = `${Math.max(8, rect.bottom + window.scrollY - 30)}px`;
-    pillEl.style.left = `${Math.max(8, rect.right + window.scrollX - 150)}px`;
+    pillEl.style.top = `${Math.max(8, rect.bottom + window.scrollY - 34)}px`;
+    pillEl.style.left = `${Math.max(8, rect.right + window.scrollX - 38)}px`;
     if (popoverEl && !popoverEl.hidden) {
       const target = anchorRect || rect;
       popoverEl.style.top = `${Math.max(8, target.bottom + window.scrollY + 6)}px`;
@@ -164,26 +152,67 @@
     return "gc-ext-underline";
   }
 
+  function addMark(rect, r, issue) {
+    if (r.width <= 0 || r.height <= 0) {
+      return;
+    }
+    const mark = document.createElement("span");
+    mark.className = underlineClass(issue.category);
+    mark.style.left = `${r.left - rect.left}px`;
+    mark.style.top = `${r.top - rect.top}px`;
+    mark.style.width = `${r.width}px`;
+    mark.style.height = `${r.height}px`;
+    const showCard = (ev) => {
+      ev.stopPropagation();
+      popoverEl.hidden = false;
+      renderPopover([issue], r);
+    };
+    mark.addEventListener("mouseenter", showCard);
+    mark.addEventListener("click", showCard);
+    underlineLayerEl.appendChild(mark);
+  }
+
   function renderUnderlines() {
     ensureUi();
     underlineLayerEl.innerHTML = "";
-    if (
-      !activeElement ||
-      currentIssues.length === 0 ||
-      (activeElement.tagName !== "TEXTAREA" && activeElement.tagName !== "INPUT")
-    ) {
+    if (!activeElement || currentIssues.length === 0) {
       underlineLayerEl.hidden = true;
       return;
     }
 
     const rect = activeElement.getBoundingClientRect();
-    const style = window.getComputedStyle(activeElement);
     underlineLayerEl.style.top = `${rect.top + window.scrollY}px`;
     underlineLayerEl.style.left = `${rect.left + window.scrollX}px`;
     underlineLayerEl.style.width = `${rect.width}px`;
     underlineLayerEl.style.height = `${rect.height}px`;
     underlineLayerEl.hidden = false;
 
+    const text = getElementText(activeElement);
+    if (activeElement.isContentEditable) {
+      const walker = document.createTreeWalker(activeElement, NodeFilter.SHOW_TEXT);
+      const firstText = walker.nextNode();
+      if (firstText) {
+        for (const issue of currentIssues.slice(0, 12)) {
+          const cStart = utf8ByteToCharIndex(text, issue.start);
+          const cEnd = utf8ByteToCharIndex(text, issue.end);
+          if (cStart >= cEnd || cEnd > firstText.length) {
+            continue;
+          }
+          const range = document.createRange();
+          range.setStart(firstText, cStart);
+          range.setEnd(firstText, cEnd);
+          for (const r of range.getClientRects()) {
+            addMark(rect, r, issue);
+          }
+        }
+      }
+      return;
+    }
+
+    if (activeElement.tagName !== "TEXTAREA" && activeElement.tagName !== "INPUT") {
+      return;
+    }
+    const style = window.getComputedStyle(activeElement);
     const mirror = document.createElement("div");
     for (const prop of [
       "boxSizing",
@@ -203,7 +232,6 @@
       "borderLeftWidth",
       "textAlign",
       "textTransform",
-      "whiteSpace",
       "wordBreak",
       "overflowWrap",
     ]) {
@@ -220,7 +248,6 @@
     mirror.style.whiteSpace =
       activeElement.tagName === "INPUT" ? "pre" : "pre-wrap";
 
-    const text = getElementText(activeElement);
     mirror.textContent = text;
     document.body.appendChild(mirror);
     mirror.scrollTop = activeElement.scrollTop;
@@ -238,23 +265,7 @@
         range.setStart(textNode, cStart);
         range.setEnd(textNode, cEnd);
         for (const r of range.getClientRects()) {
-          if (r.width <= 0 || r.height <= 0) {
-            continue;
-          }
-          const mark = document.createElement("span");
-          mark.className = underlineClass(issue.category);
-          mark.style.left = `${r.left - rect.left}px`;
-          mark.style.top = `${r.top - rect.top}px`;
-          mark.style.width = `${r.width}px`;
-          mark.style.height = `${r.height}px`;
-          mark.title = `${issue.title}: ${issue.explanation}`;
-          mark.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            userClosedPopover = false;
-            popoverEl.hidden = false;
-            renderPopover([issue], r);
-          });
-          underlineLayerEl.appendChild(mark);
+          addMark(rect, r, issue);
         }
       }
     }
@@ -270,120 +281,53 @@
       }
       return;
     }
-    pillEl.classList.remove("gc-ext-pill-clean", "gc-ext-pill-issues");
-    if (currentIssues.length > 0) {
-      pillEl.classList.add("gc-ext-pill-issues");
-      pillEl.textContent = `GrammarCraft · ${currentIssues.length} (${currentLang})`;
-    } else if (currentTranslateTarget !== "off") {
-      pillEl.textContent = `GrammarCraft · ${currentTranslateTarget.toUpperCase()}`;
-    } else {
-      pillEl.classList.add("gc-ext-pill-clean");
-      pillEl.textContent = `GrammarCraft ✓ (${currentLang})`;
-    }
+    pillEl.classList.toggle("gc-ext-pill-issues", currentIssues.length > 0);
+    pillEl.textContent = currentIssues.length > 0 ? String(currentIssues.length) : "✓";
+    pillEl.title =
+      currentIssues.length > 0
+        ? `GrammarCraft: ${currentIssues.length} sugestões`
+        : "GrammarCraft: nenhum erro";
     pillEl.hidden = false;
     positionUi(activeElement);
   }
 
-  async function triggerFieldTranslation() {
-    if (!activeElement || currentTranslateTarget === "off") {
-      return;
-    }
-    const text = getElementText(activeElement);
-    if (!text.trim() || text === lastTranslatedText) {
-      return;
-    }
-    const reply = await sendMsg({
-      type: "translate",
-      text,
-      targetLang: currentTranslateTarget,
-    });
-    if (!reply || !reply.ok || !reply.translated_text || !activeElement) {
-      return;
-    }
-    const trailingSpace = /\s$/.test(text) ? text.slice(-1) : "";
-    const nextText = `${reply.translated_text}${trailingSpace}`;
-    lastTranslatedText = nextText;
-    setElementText(activeElement, nextText);
-    scheduleAnalyze();
-  }
-
-  function renderPopover(focusedIssues = null, anchorRect = null) {
+  function renderPopover(list = currentIssues, anchorRect = null) {
     ensureUi();
     if (!popoverEl || popoverEl.hidden) {
       return;
     }
-    const list = focusedIssues || currentIssues;
     popoverEl.innerHTML = "";
 
     const header = document.createElement("div");
     header.className = "gc-ext-popover-header";
-    header.style.display = "flex";
-    header.style.justifyContent = "space-between";
-    header.style.alignItems = "center";
-    const headerLabel = document.createElement("span");
-    headerLabel.textContent = `GrammarCraft (${currentIssues.length} · ${currentLang})`;
-    header.appendChild(headerLabel);
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent =
+      currentIssues.length > 0
+        ? `GrammarCraft · ${currentIssues.length} sugestões`
+        : "GrammarCraft · Tudo certo";
+    header.appendChild(titleSpan);
 
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "gc-ext-btn-secondary";
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", () => {
-      userClosedPopover = true;
-      popoverEl.hidden = true;
-    });
-    header.appendChild(closeBtn);
-    popoverEl.appendChild(header);
-
-    const topActions = document.createElement("div");
-    topActions.className = "gc-ext-issue-actions";
-    topActions.style.marginBottom = "8px";
-    if (currentIssues.length > 0) {
-      const applyAllBtn = document.createElement("button");
-      applyAllBtn.type = "button";
-      applyAllBtn.className = "gc-ext-btn-primary";
-      applyAllBtn.textContent =
-        currentIssues.length > 1 ? "Corrigir Tudo" : "Corrigir";
-      applyAllBtn.addEventListener("click", () => {
+    if (currentIssues.length > 1) {
+      const fixAll = document.createElement("button");
+      fixAll.type = "button";
+      fixAll.className = "gc-ext-btn-primary";
+      fixAll.textContent = "Corrigir tudo";
+      fixAll.addEventListener("click", () => {
         if (!activeElement) {
           return;
         }
-        const nextText = applyAllFixes(
-          getElementText(activeElement),
-          currentIssues
+        setElementText(
+          activeElement,
+          applyAllFixes(getElementText(activeElement), currentIssues)
         );
-        lastAutoFixedText = nextText;
-        setElementText(activeElement, nextText);
+        popoverEl.hidden = true;
         scheduleAnalyze();
       });
-      topActions.appendChild(applyAllBtn);
+      header.appendChild(fixAll);
     }
-    const autoBtn = document.createElement("button");
-    autoBtn.type = "button";
-    autoBtn.className = currentAutoFix
-      ? "gc-ext-btn-primary"
-      : "gc-ext-btn-secondary";
-    autoBtn.textContent = currentAutoFix ? "Auto: ON" : "Auto: OFF";
-    autoBtn.addEventListener("click", async () => {
-      currentAutoFix = !currentAutoFix;
-      await sendMsg({
-        type: "updateSettings",
-        settings: { autoFix: currentAutoFix },
-      });
-      scheduleAnalyze();
-    });
-    topActions.appendChild(autoBtn);
-    if (currentTranslateTarget !== "off") {
-      const translateBtn = document.createElement("button");
-      translateBtn.type = "button";
-      translateBtn.className = "gc-ext-btn-secondary";
-      translateBtn.textContent = `Translate → ${currentTranslateTarget.toUpperCase()}`;
-      translateBtn.addEventListener("click", triggerFieldTranslation);
-      topActions.appendChild(translateBtn);
-    }
-    popoverEl.appendChild(topActions);
+    popoverEl.appendChild(header);
 
-    for (const issue of list.slice(0, 6)) {
+    for (const issue of list.slice(0, 5)) {
       const card = document.createElement("div");
       card.className = "gc-ext-issue";
 
@@ -391,18 +335,6 @@
       title.className = "gc-ext-issue-title";
       title.textContent = issue.title;
       card.appendChild(title);
-
-      if (activeElement && issue.replacements && issue.replacements.length > 0) {
-        const bad = sliceUtf8Bytes(
-          getElementText(activeElement),
-          issue.start,
-          issue.end
-        );
-        const snippet = document.createElement("div");
-        snippet.className = "gc-ext-snippet";
-        snippet.textContent = `"${bad}" → "${issue.replacements[0]}"`;
-        card.appendChild(snippet);
-      }
 
       const desc = document.createElement("div");
       desc.className = "gc-ext-issue-desc";
@@ -428,6 +360,7 @@
             issue.replacements[0]
           );
           setElementText(activeElement, updated);
+          popoverEl.hidden = true;
           scheduleAnalyze();
         });
         actions.appendChild(fixBtn);
@@ -436,7 +369,7 @@
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.className = "gc-ext-btn-secondary";
-      dismissBtn.textContent = "Dismiss";
+      dismissBtn.textContent = "Ignorar";
       dismissBtn.addEventListener("click", () => {
         dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
         currentIssues = currentIssues.filter(
@@ -444,9 +377,9 @@
             `${item.rule_id}:${item.start}:${item.end}` !==
             `${issue.rule_id}:${issue.start}:${issue.end}`
         );
+        popoverEl.hidden = true;
         renderUnderlines();
         renderPill();
-        renderPopover();
       });
       actions.appendChild(dismissBtn);
 
@@ -476,51 +409,20 @@
         renderPill();
         return;
       }
-      currentEngine = report.engine || "wasm";
-      currentLang = report.language_tag || "en-US";
-      currentTranslateTarget = report.translateTarget || "off";
-      currentAutoFix = Boolean(report.autoFix);
       currentIssues = (report.issues || []).filter(
         (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
       );
-      if (
-        currentAutoFix &&
-        currentIssues.length > 0 &&
-        /[.!?,;\s]\s*$/.test(text) &&
-        text !== lastAutoFixedText &&
-        activeElement
-      ) {
-        const fixed = applyAllFixes(text, currentIssues);
-        if (fixed !== text) {
-          lastAutoFixedText = fixed;
-          setElementText(activeElement, fixed);
-          scheduleAnalyze();
-          return;
-        }
-      }
-      if (currentIssues.length > 0 && !userClosedPopover && popoverEl) {
-        popoverEl.hidden = false;
-      } else if (currentIssues.length === 0 && popoverEl) {
+      if (currentIssues.length === 0 && popoverEl) {
         popoverEl.hidden = true;
       }
       renderUnderlines();
       renderPill();
-      renderPopover();
-      if (
-        currentEngine === "native" &&
-        currentTranslateTarget !== "off" &&
-        /[.!?]\s$|\n$/.test(text) &&
-        text !== lastTranslatedText
-      ) {
-        triggerFieldTranslation();
-      }
     }, DEBOUNCE_MS);
   }
 
   document.addEventListener("focusin", (event) => {
     if (isEditableTarget(event.target)) {
       activeElement = event.target;
-      userClosedPopover = false;
       dismissedKeys.clear();
       scheduleAnalyze();
     }
@@ -529,6 +431,17 @@
   document.addEventListener("input", (event) => {
     if (event.target === activeElement) {
       scheduleAnalyze();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (
+      popoverEl &&
+      !popoverEl.hidden &&
+      !popoverEl.contains(event.target) &&
+      event.target !== pillEl
+    ) {
+      popoverEl.hidden = true;
     }
   });
 

@@ -1,33 +1,96 @@
 .gc-ext-pill {
   position: absolute;
   z-index: 2147483646;
-  padding: 5px 12px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid #1f6feb;
-  background: #0d1117;
-  color: #f0f6fc;
-  font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  border: none;
+  background: #15803d;
+  color: #ffffff;
+  font: 700 12px/26px system-ui, -apple-system, sans-serif;
+  text-align: center;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
-.gc-ext-pill-clean {
-  border-color: #238636;
-  background: #0f2918;
-  color: #aff5b4;
-}
-
 .gc-ext-pill-issues {
-  border-color: #d29922;
-  background: #2b1d07;
-  color: #ffd88a;
+  background: #dc2626;
 }
 
-.gc-ext-snippet {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
-  margin-bottom: 6px;
-  color: #ffa198;
+.gc-ext-popover {
+  position: absolute;
+  z-index: 2147483647;
+  width: 280px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font: 400 13px/1.4 system-ui, -apple-system, sans-serif;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+}
+
+.gc-ext-popover-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  font-size: 12px;
+  color: #6b7280;
+  margin-bottom: 8px;
+}
+
+.gc-ext-issue {
+  padding: 8px 0;
+  border-top: 1px solid #f3f4f6;
+}
+
+.gc-ext-issue:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.gc-ext-issue-title {
+  font-weight: 600;
+  font-size: 12px;
+  color: #dc2626;
+  margin-bottom: 4px;
+}
+
+.gc-ext-issue-desc {
+  font-size: 12px;
+  color: #4b5563;
+  margin-bottom: 8px;
+}
+
+.gc-ext-issue-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.gc-ext-btn-primary {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: none;
+  background: #15803d;
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.gc-ext-btn-secondary {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #374151;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .gc-ext-underline-layer {
@@ -40,80 +103,14 @@
 .gc-ext-underline {
   position: absolute;
   pointer-events: auto;
-  border-bottom: 2px solid #f85149;
-  background: rgba(248, 81, 73, 0.12);
+  border-bottom: 2px solid #dc2626;
   cursor: pointer;
-  border-radius: 2px;
 }
 
 .gc-ext-underline-clarity {
-  border-bottom-color: #58a6ff;
-  background: rgba(88, 166, 255, 0.12);
+  border-bottom-color: #2563eb;
 }
 
 .gc-ext-underline-style {
-  border-bottom-color: #bc8cff;
-  background: rgba(188, 140, 255, 0.12);
-}
-
-.gc-ext-popover {
-  position: absolute;
-  z-index: 2147483647;
-  width: 320px;
-  max-height: 360px;
-  overflow-y: auto;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid #30363d;
-  background: #161b22;
-  color: #f0f6fc;
-  font: 400 12px/1.4 system-ui, -apple-system, sans-serif;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-
-.gc-ext-popover-header {
-  font-weight: 700;
-  margin-bottom: 8px;
-}
-
-.gc-ext-issue {
-  padding: 8px;
-  border-radius: 6px;
-  background: #0d1117;
-  border: 1px solid #30363d;
-  margin-bottom: 8px;
-}
-
-.gc-ext-issue-title {
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.gc-ext-issue-desc {
-  color: #8b949e;
-  margin-bottom: 6px;
-}
-
-.gc-ext-issue-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.gc-ext-btn-primary {
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: none;
-  background: #238636;
-  color: #ffffff;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.gc-ext-btn-secondary {
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid #30363d;
-  background: transparent;
-  color: #c9d1d9;
-  cursor: pointer;
+  border-bottom-color: #7c3aed;
 }
