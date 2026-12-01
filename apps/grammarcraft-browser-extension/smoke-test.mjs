@@ -39,6 +39,19 @@ const pt = analyze({ text: "Ficou cada vez mas claro a anos.", lang: "pt-BR" });
 assert.equal(pt.ok, true);
 assert.equal(pt.issues.length, 2, "expected 2 deduped PT-BR issues");
 
+// Verify reverse-order UTF-8 byte replacement across multiple non-overlapping issues.
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8");
+let ptText = "Ficou cada vez mas claro a anos.";
+for (const issue of [...pt.issues].sort((a, b) => b.start - a.start)) {
+  const bytes = encoder.encode(ptText);
+  ptText =
+    decoder.decode(bytes.slice(0, issue.start)) +
+    issue.replacements[0] +
+    decoder.decode(bytes.slice(issue.end));
+}
+assert.equal(ptText, "Ficou cada vez mais claro há anos.");
+
 console.log(
-  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues).`
+  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues -> "${ptText}").`
 );
