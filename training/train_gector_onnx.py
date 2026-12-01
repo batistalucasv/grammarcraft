@@ -272,9 +272,40 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     (out_dir / "onnx-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Exported ONNX artifact: {final_onnx} (sha256={manifest['models'][0]['sha256']})")
 
+    if args.benchmark_onnx:
+        benchmark_onnx_cpu_latency(final_onnx, iterations=args.benchmark_iterations, budget_ms=args.budget_ms)
+
+
+def benchmark_onnx_cpu_latency(onnx_path: Path, iterations: int = 30, budget_ms: float = 300.0) -> None:
+    """Measures CPU p50/p95 ONNX Runtime inference latency for exported two-head models (Phase 4)."""
+    import time
+
+    try:
+        import numpy as np
+        import onnxruntime as ort
+    except ImportError as exc:
+        print(f"warning: onnxruntime/numpy unavailable for ONNX CPU benchmark ({exc})")
+        return
+
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    input_ids = np.ones((1, 32), dtype=np.int64)
+    attention_mask = np.ones((1, 32), dtype=np.int64)
+    # Warmup
+    sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})
+    samples_ms: list[float] = []
+    for _ in range(max(5, iterations)):
+        t0 = time.perf_counter()
+        sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})
+        samples_ms.append((time.perf_counter() - t0) * 1000.0)
+    samples_ms.sort()
+    p50 = samples_ms[len(samples_ms) // 2]
+    p95 = samples_ms[min(len(samples_ms) - 1, int(len(samples_ms) * 0.95))]
+    status = "PASS" if p95 < budget_ms else "OVER_BUDGET"
+    print(f"ONNX CPU latency ({onnx_path.name}, n={len(samples_ms)}): p50={p50:.2f}ms p95={p95:.2f}ms budget={budget_ms:.1f}ms [{status}]")
+
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="GrammarCraft Phase 3 GECToR Transformer -> ONNX trainer")
+    parser = argparse.ArgumentParser(description="GrammarCraft Phase 3 & 4 GECToR Transformer -> ONNX INT8 trainer")
     parser.add_argument("--dataset", required=True, help="Path to Phase 2 JSONL dataset")
     parser.add_argument(
         "--encoder",
@@ -290,6 +321,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=3e-5)
     parser.add_argument("--max-length", type=int, default=128)
     parser.add_argument("--quantize-int8", action="store_true")
+    parser.add_argument("--benchmark-onnx", action="store_true")
+    parser.add_argument("--benchmark-iterations", type=int, default=30)
+    parser.add_argument("--budget-ms", type=float, default=300.0)
     parser.add_argument("--cpu", action="store_true")
     return parser.parse_args()
 

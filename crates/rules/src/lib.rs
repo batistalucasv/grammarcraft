@@ -67,13 +67,51 @@ pub(crate) struct RawFinding {
     pub replacements: Vec<Replacement>,
 }
 
-/// Incremental deterministic rule engine with per-sentence caching and optional local GECToR tagger.
+/// Active local GECToR tagger attached to [`AnalysisEngine`] (FP32 or INT8 sparse quantized).
+#[derive(Debug)]
+enum ActiveGectorTagger {
+    Fp32(gector_model::CompactGectorTagger),
+    Int8(gector_model::QuantizedGectorTagger),
+}
+
+impl ActiveGectorTagger {
+    const fn model_digest(&self) -> u64 {
+        match self {
+            Self::Fp32(t) => t.model_digest,
+            Self::Int8(t) => t.model_digest,
+        }
+    }
+
+    const fn is_quantized(&self) -> bool {
+        matches!(self, Self::Int8(_))
+    }
+
+    fn estimated_memory_bytes(&self) -> usize {
+        match self {
+            Self::Fp32(t) => t.estimated_memory_bytes(),
+            Self::Int8(t) => t.estimated_memory_bytes(),
+        }
+    }
+
+    fn findings_for_sentence(&self, sent_text: &str, lang: &str) -> Vec<RawFinding> {
+        match self {
+            Self::Fp32(t) => t.findings_for_sentence(sent_text, lang),
+            Self::Int8(t) => t.findings_for_sentence(sent_text, lang),
+        }
+    }
+}
+
+/// Incremental deterministic rule engine with per-sentence caching, dedicated GECToR
+/// sentence cache, and optional local GECToR tagger (FP32 or INT8 quantized).
 #[derive(Debug, Default)]
 pub struct AnalysisEngine {
     sentence_cache: HashMap<u64, Vec<RawFinding>>,
+    gector_sentence_cache: HashMap<u64, Vec<RawFinding>>,
     cache_hits: u64,
     cache_misses: u64,
-    gector_tagger: Option<gector_model::CompactGectorTagger>,
+    gector_cache_hits: u64,
+    gector_cache_misses: u64,
+    gector_tagger: Option<ActiveGectorTagger>,
 }
 
 impl AnalysisEngine {
@@ -82,12 +120,41 @@ impl AnalysisEngine {
     }
 
     pub fn set_gector_tagger(&mut self, tagger: Option<gector_model::CompactGectorTagger>) {
-        self.gector_tagger = tagger;
-        self.sentence_cache.clear();
+        self.gector_tagger = tagger.map(ActiveGectorTagger::Fp32);
+        self.clear_cache();
+    }
+
+    pub fn set_quantized_gector_tagger(
+        &mut self,
+        tagger: Option<gector_model::QuantizedGectorTagger>,
+    ) {
+        self.gector_tagger = tagger.map(ActiveGectorTagger::Int8);
+        self.clear_cache();
     }
 
     pub fn gector_tagger(&self) -> Option<&gector_model::CompactGectorTagger> {
-        self.gector_tagger.as_ref()
+        match self.gector_tagger.as_ref() {
+            Some(ActiveGectorTagger::Fp32(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn quantized_gector_tagger(&self) -> Option<&gector_model::QuantizedGectorTagger> {
+        match self.gector_tagger.as_ref() {
+            Some(ActiveGectorTagger::Int8(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub const fn has_gector_tagger(&self) -> bool {
+        self.gector_tagger.is_some()
+    }
+
+    pub const fn gector_is_quantized(&self) -> bool {
+        match self.gector_tagger.as_ref() {
+            Some(t) => t.is_quantized(),
+            None => false,
+        }
     }
 
     pub const fn cache_hits(&self) -> u64 {
@@ -98,8 +165,41 @@ impl AnalysisEngine {
         self.cache_misses
     }
 
+    pub const fn gector_cache_hits(&self) -> u64 {
+        self.gector_cache_hits
+    }
+
+    pub const fn gector_cache_misses(&self) -> u64 {
+        self.gector_cache_misses
+    }
+
+    pub fn sentence_cache_len(&self) -> usize {
+        self.sentence_cache.len()
+    }
+
+    pub fn gector_cache_len(&self) -> usize {
+        self.gector_sentence_cache.len()
+    }
+
+    pub fn gector_memory_bytes(&self) -> usize {
+        self.gector_tagger
+            .as_ref()
+            .map_or(0, ActiveGectorTagger::estimated_memory_bytes)
+    }
+
+    /// Estimates resident heap footprint of the active tagger plus sentence/GECToR caches.
+    pub fn estimated_memory_bytes(&self) -> usize {
+        let sent_cache_bytes = estimate_cache_bytes(&self.sentence_cache);
+        let gector_cache_bytes = estimate_cache_bytes(&self.gector_sentence_cache);
+        std::mem::size_of::<Self>()
+            + self.gector_memory_bytes()
+            + sent_cache_bytes
+            + gector_cache_bytes
+    }
+
     pub fn clear_cache(&mut self) {
         self.sentence_cache.clear();
+        self.gector_sentence_cache.clear();
     }
 
     /// Runs the full deterministic pipeline (critical proofing + clarity + tone).
@@ -179,7 +279,10 @@ impl AnalysisEngine {
 
         let dict_gen = craft_proof::dictionary_generation();
         let guide_hash = hash_style_guide(style_guide);
-        let model_digest = self.gector_tagger.as_ref().map_or(0, |t| t.model_digest);
+        let model_digest = self
+            .gector_tagger
+            .as_ref()
+            .map_or(0, ActiveGectorTagger::model_digest);
         let mut issue_list = IssueList::new();
 
         for (para_start, para_text) in segmentation::paragraph_slices(text) {
@@ -260,18 +363,35 @@ impl AnalysisEngine {
             return cached.clone();
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
-        let computed = compute_sentence_findings(
-            sent_text,
-            proof_lang,
-            canonical_tag,
-            goals,
-            style_guide,
-            self.gector_tagger.as_ref(),
-        );
+        let mut findings =
+            compute_deterministic_findings(sent_text, proof_lang, goals, style_guide);
+        if self.gector_tagger.is_some() {
+            findings.extend(self.cached_gector_findings(sent_text, canonical_tag));
+        }
+        let computed = fusion::fuse_findings(findings);
         if self.sentence_cache.len() >= MAX_CACHE_ENTRIES {
             self.sentence_cache.clear();
         }
         self.sentence_cache.insert(key, computed.clone());
+        computed
+    }
+
+    fn cached_gector_findings(&mut self, sent_text: &str, canonical_tag: &str) -> Vec<RawFinding> {
+        let Some(tagger) = self.gector_tagger.as_ref() else {
+            return Vec::new();
+        };
+        let gector_key = gector_cache_key(sent_text, canonical_tag, tagger.model_digest());
+        if let Some(cached) = self.gector_sentence_cache.get(&gector_key) {
+            self.gector_cache_hits = self.gector_cache_hits.saturating_add(1);
+            return cached.clone();
+        }
+        self.gector_cache_misses = self.gector_cache_misses.saturating_add(1);
+        let computed = tagger.findings_for_sentence(sent_text, canonical_tag);
+        if self.gector_sentence_cache.len() >= MAX_CACHE_ENTRIES {
+            self.gector_sentence_cache.clear();
+        }
+        self.gector_sentence_cache
+            .insert(gector_key, computed.clone());
         computed
     }
 }
@@ -310,13 +430,11 @@ fn sentence_slices(para_text: &str) -> Vec<(usize, &str)> {
     out
 }
 
-fn compute_sentence_findings(
+fn compute_deterministic_findings(
     sent_text: &str,
     proof_lang: ProofLang,
-    canonical_tag: &str,
     goals: WritingGoals,
     style_guide: &StyleGuide,
-    gector_tagger: Option<&gector_model::CompactGectorTagger>,
 ) -> Vec<RawFinding> {
     let mut findings = proof_adapter::check_paragraph(sent_text, proof_lang);
     for f in spellcheck::check_paragraph(sent_text, proof_lang) {
@@ -332,10 +450,42 @@ fn compute_sentence_findings(
     findings.extend(grammar_deep::check_paragraph(sent_text, proof_lang, goals));
     findings.extend(declarative_rules::check_paragraph(sent_text, proof_lang));
     findings.extend(style_guide_eval::check_paragraph(sent_text, style_guide));
-    if let Some(tagger) = gector_tagger {
-        findings.extend(tagger.findings_for_sentence(sent_text, canonical_tag));
-    }
-    fusion::fuse_findings(findings)
+    findings
+}
+
+fn gector_cache_key(sent_text: &str, lang_tag: &str, model_digest: u64) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv_mix(&mut hash, sent_text.as_bytes());
+    fnv_mix(&mut hash, &[0xfe]);
+    fnv_mix(&mut hash, lang_tag.as_bytes());
+    fnv_mix(&mut hash, &model_digest.to_le_bytes());
+    hash
+}
+
+fn estimate_cache_bytes(cache: &HashMap<u64, Vec<RawFinding>>) -> usize {
+    let entries: usize = cache
+        .values()
+        .map(|list| {
+            let inner: usize = list
+                .iter()
+                .map(|f| {
+                    std::mem::size_of::<RawFinding>()
+                        + f.title.capacity()
+                        + f.explanation.capacity()
+                        + f.replacements
+                            .iter()
+                            .map(|r| {
+                                std::mem::size_of::<Replacement>()
+                                    + r.text.capacity()
+                                    + r.label.as_ref().map_or(0, String::capacity)
+                            })
+                            .sum::<usize>()
+                })
+                .sum();
+            std::mem::size_of::<u64>() + std::mem::size_of::<Vec<RawFinding>>() + inner
+        })
+        .sum();
+    cache.capacity() * std::mem::size_of::<(u64, Vec<RawFinding>)>() + entries
 }
 
 fn push_raw_finding(

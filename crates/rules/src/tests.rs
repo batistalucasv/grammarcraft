@@ -2109,3 +2109,81 @@ fn gector_two_head_decoder_calibration_and_hybrid_fusion_work_end_to_end() {
         baseline.overall.f05
     );
 }
+
+#[test]
+fn gector_distillation_int8_quantization_and_sentence_cache_work() {
+    use crate::gector_model::{CompactGectorTagger, DistillationConfig, StagedTrainConfig};
+    use crate::synthetic::{
+        CorruptionConfig, DatasetSplit, builtin_seed_sentences, generate_synthetic_dataset,
+    };
+
+    let dataset =
+        generate_synthetic_dataset(&builtin_seed_sentences(), &CorruptionConfig::default());
+    let bundle = CompactGectorTagger::train_and_calibrate(&dataset, StagedTrainConfig::default());
+    let fp32_mem = bundle.tagger.estimated_memory_bytes();
+
+    // 1. Distill into a feature-pruned student and quantize to sparse symmetric INT8.
+    let (student, distill_report) = bundle.tagger.distill_student(
+        &dataset,
+        DistillationConfig {
+            max_features: 420,
+            ..DistillationConfig::default()
+        },
+    );
+    assert!(distill_report.student_features <= 420);
+    assert!(distill_report.student_features < distill_report.teacher_features);
+
+    let quantized = student.quantize_int8(0.01);
+    let int8_mem = quantized.estimated_memory_bytes();
+    assert!(
+        int8_mem < fp32_mem,
+        "quantized INT8 memory ({int8_mem} B) must be smaller than FP32 teacher ({fp32_mem} B)"
+    );
+    assert!(quantized.non_zero_edit_entries() > 0);
+
+    let dev_samples: Vec<_> = dataset
+        .samples
+        .iter()
+        .filter(|s| s.split == DatasetSplit::Dev)
+        .collect();
+    let q_dev = quantized.evaluate_samples(&dev_samples, quantized.calibration);
+    assert!(q_dev.precision >= 0.5 || q_dev.tp == 0);
+
+    // 2. Engine activates quantized tagger and hits dedicated GECToR sentence cache when goals change.
+    let mut engine = AnalysisEngine::new();
+    engine.set_quantized_gector_tagger(Some(quantized));
+    assert!(engine.has_gector_tagger());
+    assert!(engine.gector_is_quantized());
+
+    let mut doc = Document::new();
+    doc.set_text("Voce nao pode revisar o relatorio hoje.")
+        .expect("valid text");
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    let _ = engine
+        .analyze_fast(
+            &doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("cold run");
+    assert_eq!(engine.gector_cache_misses(), 1);
+    assert_eq!(engine.gector_cache_hits(), 0);
+
+    // Changing WritingGoals misses sentence_cache, but MUST hit gector_sentence_cache.
+    let formal = WritingGoals {
+        formality: grammarcraft_core::Formality::Formal,
+        ..WritingGoals::default()
+    };
+    let _ = engine
+        .analyze_fast(&doc, Some("pt-BR"), formal, &dict, &ignored, &guide)
+        .expect("goals-changed run");
+    assert_eq!(engine.gector_cache_misses(), 1);
+    assert_eq!(engine.gector_cache_hits(), 1);
+    assert!(engine.estimated_memory_bytes() >= engine.gector_memory_bytes());
+}
