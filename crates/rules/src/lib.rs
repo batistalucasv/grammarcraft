@@ -8,6 +8,7 @@
 )]
 
 mod clarity;
+pub mod clarity_tone;
 mod contextual;
 pub mod declarative_rules;
 pub mod edit_tags;
@@ -312,10 +313,11 @@ impl AnalysisEngine {
                 para_findings.extend(sent_findings);
             }
             if !fast_only {
-                para_findings.extend(variants::check_paragraph(para_text, proof_lang, goals));
-                para_findings.extend(clarity::check_paragraph(para_text, proof_lang, goals));
-                para_findings.extend(inclusive_formality::check_paragraph(
-                    para_text, proof_lang, goals,
+                para_findings.extend(clarity_tone::collect_paragraph_findings(
+                    para_text,
+                    proof_lang,
+                    goals,
+                    clarity_tone::ClarityToneOptions::default(),
                 ));
             }
             for finding in fusion::fuse_findings(para_findings) {
@@ -488,7 +490,7 @@ fn estimate_cache_bytes(cache: &HashMap<u64, Vec<RawFinding>>) -> usize {
     cache.capacity() * std::mem::size_of::<(u64, Vec<RawFinding>)>() + entries
 }
 
-fn push_raw_finding(
+pub(crate) fn push_raw_finding(
     issue_list: &mut IssueList,
     text: &str,
     base_offset: usize,
@@ -568,7 +570,7 @@ fn sentence_cache_key(
     hash
 }
 
-fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
+pub(crate) fn fnv_mix(hash: &mut u64, bytes: &[u8]) {
     for &byte in bytes {
         *hash ^= u64::from(byte);
         *hash = hash.wrapping_mul(0x0100_0000_01b3);

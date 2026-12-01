@@ -275,6 +275,9 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("model.infer", "Run Iterative Local GECToR Inference", "AI › Local GECToR", model_infer)
             .params(r#"{"text": string, "lang"?: string, "keep_bias"?: number, "min_error_prob"?: number, "max_iterations"?: number}"#)
             .pure(),
+        CommandSpec::new("review.clarity_tone", "Analyze Clarity & Tone (Optional Off-Hot-Path)", "Review › Clarity & Tone", review_clarity_tone)
+            .params(r#"{"text"?: string, "lang"?: string, "include_clarity"?: boolean, "include_tone"?: boolean, "include_inclusive_formality"?: boolean, "include_regional_variants"?: boolean, "offset"?: number, "char_offset"?: number}"#)
+            .pure(),
     ]
 }
 
@@ -1611,6 +1614,87 @@ fn model_infer(session: &mut Session, params: &Value) -> CmdResult {
         "no local GECToR model active; run `model.train_calibrate` or `model.quantize` with `activate: true` first"
             .to_owned(),
     ))
+}
+
+fn review_clarity_tone(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let text = p::opt_str(params, "text")?;
+    let lang = p::opt_str(params, "lang")?.or(p::opt_str(params, "language")?);
+    let defaults = crate::ClarityToneOptions::default();
+    let options = crate::ClarityToneOptions {
+        include_clarity: p::opt_bool(params, "include_clarity")?
+            .unwrap_or(defaults.include_clarity),
+        include_tone: p::opt_bool(params, "include_tone")?.unwrap_or(defaults.include_tone),
+        include_inclusive_formality: p::opt_bool(params, "include_inclusive_formality")?
+            .unwrap_or(defaults.include_inclusive_formality),
+        include_regional_variants: p::opt_bool(params, "include_regional_variants")?
+            .unwrap_or(defaults.include_regional_variants),
+    };
+    let byte_offset = p::opt_u64(params, "offset")?
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
+    let char_offset = p::opt_u64(params, "char_offset")?
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
+    session.analyze_clarity_tone_json(text, lang, options, byte_offset, char_offset)
+}
+
+pub(crate) fn clarity_tone_report_json(
+    report: &crate::ClarityToneReport,
+    doc_text: &str,
+    options: crate::ClarityToneOptions,
+    byte_offset: usize,
+    char_offset: usize,
+    cache_hits: u64,
+    cache_misses: u64,
+) -> Value {
+    let issues: Vec<Value> = report
+        .issues
+        .iter()
+        .map(|issue| {
+            let excerpt = issue.span.slice(doc_text).unwrap_or("");
+            let (rel_char_start, rel_char_end) =
+                grammarcraft_core::byte_span_to_char_offsets(doc_text, issue.span);
+            let replacements: Vec<Value> = issue
+                .replacements
+                .iter()
+                .map(|r| json!({ "text": r.text, "label": r.label }))
+                .collect();
+            json!({
+                "id": issue.id.get(),
+                "rule_id": issue.rule_id,
+                "category": issue.category.as_str(),
+                "severity": issue.severity.as_str(),
+                "confidence": issue.confidence.as_str(),
+                "confidence_score": issue.confidence_score(),
+                "source": issue.source().as_str(),
+                "start": issue.span.start().saturating_add(byte_offset),
+                "end": issue.span.end().saturating_add(byte_offset),
+                "char_start": rel_char_start.saturating_add(char_offset),
+                "char_end": rel_char_end.saturating_add(char_offset),
+                "excerpt": excerpt,
+                "title": issue.title,
+                "explanation": issue.explanation,
+                "replacements": replacements,
+            })
+        })
+        .collect();
+    json!({
+        "module": "clarity_tone",
+        "off_hot_path": true,
+        "language": report.language_tag,
+        "readability": report.readability,
+        "tone": report.tone,
+        "issues": issues,
+        "options": {
+            "include_clarity": options.include_clarity,
+            "include_tone": options.include_tone,
+            "include_inclusive_formality": options.include_inclusive_formality,
+            "include_regional_variants": options.include_regional_variants,
+        },
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
+    })
 }
 
 pub(crate) fn report_json_with_options(

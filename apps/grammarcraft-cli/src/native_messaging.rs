@@ -14,6 +14,7 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "review.apply",
     "review.apply_all",
     "review.check",
+    "review.clarity_tone",
     "review.dismiss",
     "stats.measure",
     "translate.configure",

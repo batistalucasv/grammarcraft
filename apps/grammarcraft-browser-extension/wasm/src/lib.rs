@@ -12,6 +12,7 @@ use grammarcraft_core::{
     PersonalDictionary, Purpose, StyleGuide, WritingGoals, byte_span_to_char_offsets,
 };
 use grammarcraft_rules::AnalysisEngine;
+use grammarcraft_rules::clarity_tone::{ClarityToneAnalyzer, ClarityToneOptions};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -123,8 +124,8 @@ fn detect_language(text: &str) -> &'static str {
             "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
             | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
             | "projeto" | "documento" | "reunião" | "como" | "nós" | "estamos" | "aqui"
-            | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também"
-            | "então" | "quando" => pt_score += 2,
+            | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também" | "então"
+            | "quando" => pt_score += 2,
             "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
             | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
             _ => {}
@@ -219,12 +220,165 @@ pub fn analyze_request_json(input: &str) -> String {
         .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
 }
 
+#[derive(Debug, Deserialize)]
+struct ClarityToneRequest {
+    text: String,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    formality: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    inclusive_language: bool,
+    #[serde(default = "default_true")]
+    include_clarity: bool,
+    #[serde(default = "default_true")]
+    include_tone: bool,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    char_offset: usize,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+struct ClarityToneResponse {
+    ok: bool,
+    module: &'static str,
+    off_hot_path: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flesch_reading_ease: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dominant_tones: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<Vec<IssueDto>>,
+}
+
+fn clarity_tone_error(msg: impl Into<String>) -> String {
+    let resp = ClarityToneResponse {
+        ok: false,
+        module: "clarity_tone",
+        off_hot_path: true,
+        error: Some(msg.into()),
+        language_tag: None,
+        flesch_reading_ease: None,
+        dominant_tones: None,
+        issues: None,
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
+/// Pure-Rust off-hot-path Clarity & Tone JSON analyzer (Phase 5).
+pub fn analyze_clarity_tone_json(input: &str) -> String {
+    if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
+        return clarity_tone_error("request exceeds maximum document bounds");
+    }
+    let req: ClarityToneRequest = match serde_json::from_str(input) {
+        Ok(r) => r,
+        Err(e) => return clarity_tone_error(format!("invalid JSON request: {e}")),
+    };
+    let mut doc = Document::new();
+    if let Err(e) = doc.set_text(&req.text) {
+        return clarity_tone_error(format!("document error: {e}"));
+    }
+    let resolved_lang = match req.lang.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => detect_language(&req.text),
+        Some(explicit) => explicit,
+    };
+    let goals = parse_goals(&AnalyzeRequest {
+        text: String::new(),
+        lang: None,
+        audience: req.audience,
+        formality: req.formality,
+        context: req.context,
+        purpose: req.purpose,
+        inclusive_language: req.inclusive_language,
+        fast_only: false,
+        offset: req.offset,
+        char_offset: req.char_offset,
+    });
+    let options = ClarityToneOptions {
+        include_clarity: req.include_clarity,
+        include_tone: req.include_tone,
+        include_inclusive_formality: req.include_clarity,
+        include_regional_variants: req.include_clarity,
+    };
+    let mut analyzer = ClarityToneAnalyzer::new();
+    let report = match analyzer.analyze(
+        &doc,
+        Some(resolved_lang),
+        goals,
+        &PersonalDictionary::new(),
+        &IgnoredIssueSet::new(),
+        options,
+    ) {
+        Ok(r) => r,
+        Err(e) => return clarity_tone_error(format!("clarity_tone error: {e}")),
+    };
+
+    let issues = report
+        .issues
+        .into_iter()
+        .map(|issue| {
+            let source = issue.source().as_str().to_owned();
+            let confidence_score = issue.confidence_score();
+            let (rel_c_start, rel_c_end) = byte_span_to_char_offsets(doc.text(), issue.span);
+            IssueDto {
+                rule_id: issue.rule_id,
+                category: format!("{:?}", issue.category),
+                severity: format!("{:?}", issue.severity),
+                source,
+                confidence_score,
+                start: issue.span.start().saturating_add(req.offset),
+                end: issue.span.end().saturating_add(req.offset),
+                char_start: rel_c_start.saturating_add(req.char_offset),
+                char_end: rel_c_end.saturating_add(req.char_offset),
+                title: issue.title,
+                explanation: issue.explanation,
+                replacements: issue.replacements.into_iter().map(|r| r.text).collect(),
+            }
+        })
+        .collect();
+    let dominant_tones = report
+        .tone
+        .dominant
+        .into_iter()
+        .map(|sig| format!("{:?}", sig.kind))
+        .collect();
+
+    let resp = ClarityToneResponse {
+        ok: true,
+        module: "clarity_tone",
+        off_hot_path: true,
+        error: None,
+        language_tag: Some(report.language_tag),
+        flesch_reading_ease: Some(report.readability.flesch_reading_ease),
+        dominant_tones: Some(dominant_tones),
+        issues: Some(issues),
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm_abi {
     use core::slice;
     use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 
-    use super::analyze_request_json;
+    use super::{analyze_clarity_tone_json, analyze_request_json};
 
     const MAX_WASM_ALLOC: usize = 2 * 1024 * 1024;
 
@@ -276,11 +430,36 @@ mod wasm_abi {
         }
         ((out_ptr as u64) << 32) | (bytes.len() as u64)
     }
+
+    /// Runs the decoupled Phase 5 Clarity & Tone module off the real-time keystroke hot path.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn gc_clarity_tone_json(ptr: *const u8, len: usize) -> u64 {
+        let out = if ptr.is_null() || len == 0 || len > MAX_WASM_ALLOC {
+            super::clarity_tone_error("invalid WASM input pointer or length")
+        } else {
+            // SAFETY: caller provides a valid readable buffer of `len` bytes allocated via `gc_alloc`.
+            let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+            match core::str::from_utf8(bytes) {
+                Ok(text) => analyze_clarity_tone_json(text),
+                Err(_) => super::clarity_tone_error("input is not valid UTF-8"),
+            }
+        };
+        let bytes = out.as_bytes();
+        let out_ptr = gc_alloc(bytes.len());
+        if out_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: `out_ptr` was just allocated with `bytes.len()` bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+        }
+        ((out_ptr as u64) << 32) | (bytes.len() as u64)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::analyze_request_json;
+    use super::{analyze_clarity_tone_json, analyze_request_json};
     use serde_json::Value;
 
     #[test]
@@ -309,5 +488,37 @@ mod tests {
         let parsed: Value = serde_json::from_str(&out).expect("valid json");
         assert_eq!(parsed["ok"], false);
         assert!(parsed["error"].as_str().is_some());
+    }
+
+    #[test]
+    fn decoupled_clarity_tone_endpoint_runs_off_hot_path() {
+        let sample = "Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!";
+        let fast = analyze_request_json(&format!(
+            r#"{{"text":"{sample}","lang":"en-US","fast_only":true}}"#
+        ));
+        let fast_parsed: Value = serde_json::from_str(&fast).expect("valid fast json");
+        assert_eq!(fast_parsed["ok"], true);
+        assert!(
+            !fast_parsed["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|i| i["rule_id"]
+                    .as_str()
+                    .is_some_and(|r| r.starts_with("clarity.") || r.starts_with("tone.")))
+        );
+
+        let ct = analyze_clarity_tone_json(&format!(r#"{{"text":"{sample}","lang":"en-US"}}"#));
+        let ct_parsed: Value = serde_json::from_str(&ct).expect("valid ct json");
+        assert_eq!(ct_parsed["ok"], true);
+        assert_eq!(ct_parsed["module"], "clarity_tone");
+        assert_eq!(ct_parsed["off_hot_path"], true);
+        assert!(!ct_parsed["issues"].as_array().expect("issues").is_empty());
+        assert!(
+            !ct_parsed["dominant_tones"]
+                .as_array()
+                .expect("tones")
+                .is_empty()
+        );
     }
 }

@@ -75,10 +75,11 @@ fn the_registry_reports_every_command() {
         "model.quantize",
         "model.benchmark_latency",
         "model.infer",
+        "review.clarity_tone",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 55);
+    assert_eq!(ids.len(), 56);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2602,5 +2603,86 @@ fn phase4_model_quantize_artifact_roundtrip_and_cpu_latency_budget() {
             .as_u64()
             .expect("goals_change_gector_hits")
             > 0
+    );
+}
+
+#[test]
+fn phase5_review_clarity_tone_is_optional_and_independent_of_hot_path() {
+    let mut session = Session::new();
+    let sample = "Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!";
+
+    // 1. Hot-path delta check (`fast_only = true`) never touches clarity_tone cache or emits clarity/tone issues.
+    let fast = session
+        .check_delta_json(Some(sample), Some("en-US"), true, 0, 0, None)
+        .expect("fast check succeeds");
+    assert_eq!(session.clarity_tone_cache_stats(), (0, 0));
+    let (hot_hits_before, hot_misses_before) = session.cache_stats();
+    assert!(hot_misses_before > 0);
+    assert!(
+        !fast["issues"]
+            .as_array()
+            .expect("issues array")
+            .iter()
+            .any(|i| i["rule_id"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("clarity.") || r.starts_with("tone."))),
+        "fast_only emitted clarity/tone issues: {fast}"
+    );
+
+    // 2. Opt-in `review.clarity_tone` runs off-hot-path with its own cache and never disturbs hot-path cache.
+    let ct1 = run(
+        &mut session,
+        "review.clarity_tone",
+        json!({"text": sample, "lang": "en-US"}),
+    )
+    .expect("review.clarity_tone succeeds");
+    assert_eq!(ct1["module"], json!("clarity_tone"));
+    assert_eq!(ct1["off_hot_path"], json!(true));
+    assert!(
+        !ct1["issues"].as_array().expect("issues").is_empty(),
+        "expected clarity issues"
+    );
+    assert!(
+        !ct1["tone"]["dominant"]
+            .as_array()
+            .expect("dominant tones")
+            .is_empty(),
+        "expected tone signals"
+    );
+    assert_eq!(session.cache_stats(), (hot_hits_before, hot_misses_before));
+    assert_eq!(session.clarity_tone_cache_stats(), (0, 1));
+
+    // Second identical call hits clarity_tone cache.
+    let ct2 = run(
+        &mut session,
+        "review.clarity_tone",
+        json!({"text": sample, "lang": "en-US"}),
+    )
+    .expect("cached review.clarity_tone succeeds");
+    assert_eq!(ct2["cache_hits"], json!(1));
+    assert_eq!(session.clarity_tone_cache_stats(), (1, 1));
+
+    // Disabling clarity keeps tone only.
+    let tone_only = run(
+        &mut session,
+        "review.clarity_tone",
+        json!({
+            "text": sample,
+            "lang": "en-US",
+            "include_clarity": false,
+            "include_tone": true,
+            "include_inclusive_formality": false,
+            "include_regional_variants": false
+        }),
+    )
+    .expect("tone-only succeeds");
+    assert!(
+        !tone_only["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|i| i["rule_id"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("clarity.")))
     );
 }

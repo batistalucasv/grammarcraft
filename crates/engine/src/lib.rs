@@ -36,6 +36,7 @@ pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
 pub use grammarcraft_core::{IssueCategory, MAX_DOCUMENT_BYTES};
 pub use grammarcraft_rules::AnalysisReport;
+pub use grammarcraft_rules::clarity_tone::{ClarityToneOptions, ClarityToneReport};
 pub use hotkey::{
     GlobalHotkeyListener, HotkeyBinding, MAX_HOTKEY_BYTES, MockHotkeyListener,
     PlatformHotkeyListener, run_hotkey_overlay_once,
@@ -82,6 +83,7 @@ pub struct Session {
     style_guide: StyleGuide,
     snippets: SnippetCatalog,
     engine: AnalysisEngine,
+    clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer,
     undo_stack: VecDeque<HistorySnapshot>,
     redo_stack: VecDeque<HistorySnapshot>,
     last_report: Option<AnalysisReport>,
@@ -106,6 +108,7 @@ impl Default for Session {
             style_guide: StyleGuide::new(),
             snippets: SnippetCatalog::new(),
             engine: AnalysisEngine::new(),
+            clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer::new(),
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
             last_report: None,
@@ -572,6 +575,70 @@ impl Session {
 
     pub fn estimated_memory_bytes(&self) -> usize {
         self.engine.estimated_memory_bytes()
+    }
+
+    pub fn clarity_tone_cache_stats(&self) -> (u64, u64) {
+        (
+            self.clarity_tone.cache_hits(),
+            self.clarity_tone.cache_misses(),
+        )
+    }
+
+    /// Runs the decoupled, optional Clarity & Tone module without touching the real-time
+    /// proofing cache or mutating session state.
+    pub fn analyze_clarity_tone_json(
+        &mut self,
+        text_override: Option<&str>,
+        language_override: Option<&str>,
+        options: ClarityToneOptions,
+        byte_offset: usize,
+        char_offset: usize,
+    ) -> Result<Value, CmdError> {
+        let lang = match language_override {
+            Some(tag) => {
+                let trimmed = tag.trim();
+                if trimmed.is_empty() {
+                    return Err(CmdError::Params("`language` must not be empty".to_owned()));
+                }
+                trimmed.to_owned()
+            }
+            None => self.language_tag.clone(),
+        };
+        let (report, owned_text) = match text_override {
+            Some(text) => {
+                let mut doc = Document::new();
+                doc.set_text(text)?;
+                let rep = self.clarity_tone.analyze(
+                    &doc,
+                    Some(&lang),
+                    self.goals,
+                    &self.personal_dict,
+                    &self.ignored,
+                    options,
+                )?;
+                (rep, text.to_owned())
+            }
+            None => {
+                let rep = self.clarity_tone.analyze(
+                    &self.doc,
+                    Some(&lang),
+                    self.goals,
+                    &self.personal_dict,
+                    &self.ignored,
+                    options,
+                )?;
+                (rep, self.doc.text().to_owned())
+            }
+        };
+        Ok(cmd::clarity_tone_report_json(
+            &report,
+            &owned_text,
+            options,
+            byte_offset,
+            char_offset,
+            self.clarity_tone.cache_hits(),
+            self.clarity_tone.cache_misses(),
+        ))
     }
 }
 

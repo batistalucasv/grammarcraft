@@ -26,6 +26,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "review.apply",
     "review.apply_all",
     "review.check",
+    "review.clarity_tone",
     "review.dismiss",
     "dict.add",
     "dict.remove",
@@ -228,7 +229,7 @@ fn handle_http_check(
             .map_err(|e| format!("failed to clone http stream: {e}"))?,
     );
     let head = read_http_head(&mut reader)?;
-    if head.path != "/v1/check" {
+    if head.path != "/v1/check" && head.path != "/v1/clarity-tone" {
         return write_http_response(
             &mut stream,
             "404 Not Found",
@@ -268,7 +269,11 @@ fn handle_http_check(
             &json!({ "ok": false, "error": "session lock poisoned" }),
         );
     };
-    let reply = run_v1_check(&mut guard, Value::Null, &params);
+    let reply = if head.path == "/v1/clarity-tone" {
+        run_v1_clarity_tone(&mut guard, Value::Null, &params)
+    } else {
+        run_v1_check(&mut guard, Value::Null, &params)
+    };
     let status = if reply.get("ok") == Some(&Value::Bool(true)) {
         "200 OK"
     } else {
@@ -434,6 +439,10 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
         return run_v1_check(session, id, &params);
     }
+    if method == "clarity_tone" {
+        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        return run_v1_clarity_tone(session, id, &params);
+    }
     if !ALLOWED_METHODS.contains(&method) {
         return err_reply(id, format!("method `{raw_method}` is not allowed in api"));
     }
@@ -505,6 +514,22 @@ fn run_v1_check(session: &mut Session, id: Value, params: &Value) -> Value {
                 obj.insert(
                     "estimated_memory_bytes".to_owned(),
                     json!(session.estimated_memory_bytes()),
+                );
+            }
+            ok_reply(id, result)
+        }
+        Err(err) => err_reply(id, err.to_string()),
+    }
+}
+
+fn run_v1_clarity_tone(session: &mut Session, id: Value, params: &Value) -> Value {
+    let started = Instant::now();
+    match session.run("review.clarity_tone", params) {
+        Ok(mut result) => {
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert(
+                    "latency_ms".to_owned(),
+                    json!(started.elapsed().as_secs_f64() * 1000.0),
                 );
             }
             ok_reply(id, result)
