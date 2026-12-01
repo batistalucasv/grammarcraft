@@ -107,6 +107,62 @@ PT_PHRASE_CORRUPTIONS: list[tuple[str, str, str]] = [
 
 PT_PREPOSITIONS = {"de", "do", "da", "dos", "das", "em", "no", "na", "para", "por", "com", "a", "ao", "à"}
 
+# Productive PT-BR morphological/syntactic tables (v2)
+PT_PLURAL_DETS: dict[str, str] = {
+    "os": "o", "as": "a", "uns": "um", "umas": "uma",
+    "estes": "este", "estas": "esta", "esses": "esse", "essas": "essa",
+    "aqueles": "aquele", "aquelas": "aquela",
+    "meus": "meu", "minhas": "minha", "seus": "seu", "suas": "sua",
+    "nossos": "nosso", "nossas": "nossa",
+    "muitos": "muito", "muitas": "muita", "alguns": "algum", "algumas": "alguma",
+    "todos": "todo", "todas": "toda", "vários": "vário", "várias": "vária",
+    "outros": "outro", "outras": "outra", "diversos": "diverso", "diversas": "diversa",
+    "dois": "dois", "três": "três", "quatro": "quatro", "cinco": "cinco",
+}
+
+PT_VERBAL_AGREEMENT_MAP: dict[str, str] = {
+    "são": "é", "estão": "está", "foram": "foi", "têm": "tem", "vêm": "vem",
+    "fazem": "faz", "podem": "pode", "devem": "deve", "dizem": "diz",
+    "querem": "quer", "sabem": "sabe", "vão": "vai", "eram": "era",
+    "tinham": "tinha", "estavam": "estava", "haviam": "havia",
+    "seriam": "seria", "poderiam": "poderia", "deveriam": "deveria",
+    "fizeram": "fez", "disseram": "disse", "tiveram": "teve",
+    "estiveram": "esteve", "puderam": "pôde", "deram": "deu",
+    "possuem": "possui", "incluem": "inclui", "permitem": "permite",
+    "existem": "existe", "ocorrem": "ocorre", "apresentam": "apresenta",
+    "representam": "representa", "mostram": "mostra", "indicam": "indica",
+    "utilizam": "utiliza", "mantêm": "mantém", "contêm": "contém",
+    # Existential / impersonal singular -> common plural error
+    "houve": "houveram", "havia": "haviam",
+}
+
+PT_CRASIS_REMOVE: dict[str, str] = {
+    "à": "a", "às": "as", "àquele": "aquele", "àquela": "aquela",
+    "àqueles": "aqueles", "àquelas": "aquelas", "àquilo": "aquilo",
+}
+
+PT_FORBIDDEN_CRASIS_NEXT = {
+    "partir", "fazer", "ser", "ter", "ir", "ver", "dar", "dizer", "falar",
+    "ele", "eles", "ela", "elas", "este", "esse", "isto", "isso", "um", "uma",
+    "todo", "todos", "cada", "qualquer", "prazo", "pé", "cavalo", "bordo",
+    "respeito", "favor", "fim", "ponto", "tempo", "cabo", "rigor", "nível",
+}
+
+PT_CONTRACTION_SPLITS: dict[str, list[str]] = {
+    "ao": ["no", "o"],
+    "aos": ["nos", "os"],
+    "pelo": ["por"],
+    "pela": ["por"],
+    "pelos": ["por"],
+    "pelas": ["por"],
+    "nesse": ["neste"],
+    "nessa": ["nesta"],
+    "neste": ["nesse"],
+    "nesta": ["nessa"],
+    "naquele": ["nesse"],
+    "naquela": ["nessa"],
+}
+
 # EN clean-room grammatical corruption maps (clean -> corrupted)
 EN_HOMOPHONES: dict[str, list[str]] = {
     "their": ["there", "they're"],
@@ -283,6 +339,104 @@ def corrupt_typo(word: str, rng: random.Random) -> str | None:
     return None
 
 
+def singularize_pt_noun(word: str) -> str | None:
+    low = word.lower()
+    if len(low) < 4 or not low.isalpha() or not low.endswith("s"):
+        return None
+    if low in {"mais", "pais", "país", "após", "atrás", "lápis", "ônibus", "vírus", "tênis", "meses"}:
+        return None
+    if low.endswith("ões") and len(low) > 4:
+        return match_case(word, low[:-3] + "ão")
+    if low.endswith("ães") and len(low) > 4:
+        return match_case(word, low[:-3] + "ão")
+    if low.endswith("ais") and len(low) > 4:
+        return match_case(word, low[:-2] + "l")
+    if low.endswith("eis") and len(low) > 4:
+        return match_case(word, low[:-2] + "l")
+    if low.endswith(("res", "zes")) and len(low) > 4:
+        return match_case(word, low[:-2])
+    if low.endswith("s") and not low.endswith("ss"):
+        return match_case(word, low[:-1])
+    return None
+
+
+def corrupt_pt_nominal_agreement(tokens: list[str], rng: random.Random) -> bool:
+    candidates: list[tuple[int, str]] = []
+    for i in range(len(tokens) - 1):
+        det_low = tokens[i].lower()
+        if det_low not in PT_PLURAL_DETS:
+            continue
+        nxt = tokens[i + 1]
+        sing = singularize_pt_noun(nxt)
+        if sing and sing != nxt:
+            candidates.append((i + 1, sing))
+        if PT_PLURAL_DETS[det_low] != det_low and nxt.lower().endswith("s") and len(nxt) >= 4:
+            candidates.append((i, match_case(tokens[i], PT_PLURAL_DETS[det_low])))
+    if not candidates:
+        return False
+    idx, rep = rng.choice(candidates)
+    tokens[idx] = rep
+    return True
+
+
+def corrupt_pt_verbal_agreement(tokens: list[str], rng: random.Random) -> bool:
+    candidates: list[tuple[int, str]] = []
+    for i, tok in enumerate(tokens):
+        low = tok.lower()
+        if low in PT_VERBAL_AGREEMENT_MAP:
+            candidates.append((i, match_case(tok, PT_VERBAL_AGREEMENT_MAP[low])))
+            continue
+        if len(low) >= 6 and low.isalpha():
+            if low.endswith("aram"):
+                candidates.append((i, match_case(tok, low[:-4] + "ou")))
+            elif low.endswith("eram"):
+                candidates.append((i, match_case(tok, low[:-4] + "eu")))
+            elif low.endswith("iram"):
+                candidates.append((i, match_case(tok, low[:-4] + "iu")))
+            elif low.endswith("avam"):
+                candidates.append((i, match_case(tok, low[:-1])))
+            elif low.endswith("iam"):
+                candidates.append((i, match_case(tok, low[:-1])))
+            elif i > 0 and tokens[i - 1].lower() == "nós" and low.endswith("amos"):
+                candidates.append((i, match_case(tok, low[:-3])))
+    if not candidates:
+        return False
+    idx, rep = rng.choice(candidates)
+    tokens[idx] = rep
+    return True
+
+
+def corrupt_pt_crasis(tokens: list[str], rng: random.Random) -> bool:
+    # 1. Remove legitimate crasis (à -> a, às -> as, àquele -> aquele).
+    remove_cands = [i for i, t in enumerate(tokens) if t.lower() in PT_CRASIS_REMOVE]
+    # 2. Inject forbidden crasis before infinitives/masculine words (a fazer -> à fazer).
+    inject_cands = []
+    for i in range(len(tokens) - 1):
+        if tokens[i].lower() == "a":
+            nxt = tokens[i + 1].lower()
+            if nxt in PT_FORBIDDEN_CRASIS_NEXT or (len(nxt) >= 4 and nxt.endswith(("ar", "er", "ir")) and nxt.isalpha()):
+                inject_cands.append(i)
+    if remove_cands and (not inject_cands or rng.random() < 0.72):
+        idx = rng.choice(remove_cands)
+        tokens[idx] = match_case(tokens[idx], PT_CRASIS_REMOVE[tokens[idx].lower()])
+        return True
+    if inject_cands:
+        idx = rng.choice(inject_cands)
+        tokens[idx] = match_case(tokens[idx], "à")
+        return True
+    return False
+
+
+def corrupt_pt_regencia_contraction(tokens: list[str], rng: random.Random) -> bool:
+    idxs = [i for i, t in enumerate(tokens) if t.lower() in PT_CONTRACTION_SPLITS]
+    if not idxs:
+        return False
+    idx = rng.choice(idxs)
+    rep = rng.choice(PT_CONTRACTION_SPLITS[tokens[idx].lower()])
+    tokens[idx] = match_case(tokens[idx], rep)
+    return True
+
+
 def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2) -> tuple[str, list[str]]:
     is_pt = lang.lower().startswith("pt")
     text = clean
@@ -291,7 +445,7 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
     # 1. Try phrase-level grammatical corruption first (high linguistic signal).
     phrases = PT_PHRASE_CORRUPTIONS if is_pt else EN_PHRASE_CORRUPTIONS
     matching = [p for p in phrases if re.search(rf"\b{re.escape(p[0])}\b", text, flags=re.IGNORECASE)]
-    if matching and rng.random() < 0.75:
+    if matching and rng.random() < 0.80:
         src_p, bad_p, kind = rng.choice(matching)
         def _rep(m: re.Match[str]) -> str:
             return match_case(m.group(0), bad_p)
@@ -306,11 +460,48 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
 
     ops_left = max(0, max_ops - len(kinds))
     for _ in range(ops_left):
-        op = rng.choices(
-            ["homophone", "accent_or_article", "prep", "typo", "dup", "case", "punct", "drop_func"],
-            weights=[24, 22, 16, 14, 7, 6, 5, 6],
-            k=1,
-        )[0]
+        if is_pt:
+            op = rng.choices(
+                [
+                    "pt_verbal",
+                    "pt_nominal",
+                    "pt_crasis",
+                    "pt_regencia",
+                    "homophone",
+                    "accent_or_article",
+                    "prep",
+                    "typo",
+                    "dup",
+                    "case",
+                    "punct",
+                    "drop_func",
+                ],
+                weights=[17, 16, 13, 10, 12, 10, 7, 6, 3, 2, 2, 2],
+                k=1,
+            )[0]
+        else:
+            op = rng.choices(
+                ["homophone", "accent_or_article", "prep", "typo", "dup", "case", "punct", "drop_func"],
+                weights=[24, 22, 16, 14, 7, 6, 5, 6],
+                k=1,
+            )[0]
+
+        if op == "pt_verbal":
+            if corrupt_pt_verbal_agreement(tokens, rng):
+                kinds.append("verbal_agreement")
+                continue
+        if op == "pt_nominal":
+            if corrupt_pt_nominal_agreement(tokens, rng):
+                kinds.append("nominal_agreement")
+                continue
+        if op == "pt_crasis":
+            if corrupt_pt_crasis(tokens, rng):
+                kinds.append("crasis")
+                continue
+        if op == "pt_regencia":
+            if corrupt_pt_regencia_contraction(tokens, rng):
+                kinds.append("regencia")
+                continue
 
         if op == "homophone":
             table = PT_HOMOPHONES if is_pt else EN_HOMOPHONES
