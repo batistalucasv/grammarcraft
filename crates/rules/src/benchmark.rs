@@ -560,6 +560,11 @@ fn clean_room_gec_and_clarity_precision_recall_f05_benchmark() {
     );
 
     assert!(overall.cases >= 35);
+    assert_eq!(overall.fp, 0, "unexpected false positives in benchmark");
+    assert_eq!(
+        overall.fn_count, 0,
+        "unexpected false negatives in benchmark"
+    );
     assert!(
         overall.precision() >= 0.90,
         "precision {:.4} < 0.90",
