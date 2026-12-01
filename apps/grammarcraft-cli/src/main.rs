@@ -12,6 +12,7 @@
     clippy::unreachable
 )]
 
+mod api;
 mod hotkey_overlay;
 mod mcp;
 mod native_messaging;
@@ -37,6 +38,7 @@ USAGE:
   grammarcraft-cli hotkey-overlay [--hotkey <BINDING>] [--once] [--mock-trigger] [--mock-text <TEXT>]
   grammarcraft-cli stats                                                   measure text stats in a fresh session
   grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
+  grammarcraft-cli api [--stdio]                                             persistent NDJSON v1 API daemon for external apps & plugins
   grammarcraft-cli native-messaging                                        WebExtension Native Messaging stdio host (4-byte LE framing)
   grammarcraft-cli -h | --help                                             this text
   grammarcraft-cli -V | --version                                          print version
@@ -78,6 +80,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode, String> {
         "hotkey-overlay" => hotkey_overlay::run(&args[1..]),
         "stats" => run_command(Some("stats.measure"), None),
         "mcp" => mcp::run(&args[1..]),
+        "api" => api::run(&args[1..]),
         "native-messaging" => native_messaging::run(&args[1..]),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");

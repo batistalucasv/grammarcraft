@@ -18,9 +18,11 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 | **MCP Stdio Server** | `grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>` | JSON-RPC 2.0 over stdio (root-confined) | AI & automation agents |
 | **WebExtension Native Messaging** | `grammarcraft-cli native-messaging` | 4-byte LE `u32` + JSON (`MAX_NATIVE_MESSAGE_BYTES = 1 MiB`, strict `ALLOWED_COMMANDS`) | Browser extension (`apps/grammarcraft-browser-extension`) |
 | **WASM Kernel** | `apps/grammarcraft-browser-extension/wasm` (`gc_alloc`, `gc_dealloc`, `gc_analyze_json`) | UTF-8 JSON over linear memory (`wasm32-unknown-unknown`) | Offline WebExtension default mode |
+| **Persistent Plugin & App API** | `grammarcraft-cli api [--stdio]` | NDJSON `v1.*` envelopes (`MAX_API_LINE_BYTES = 2 MiB`, live `Session` + `AnalysisEngine` cache) | External apps (`WordCraft`, `MailCraft`, ArtCraft plugins) |
+
 | **Authenticated Loopback Control** | `grammarcraft --control <port>` | Loopback TCP (`127.0.0.1`) + 4 KiB bounded `control-key.local-*` token | UI/document inspection & automation |
 
-## Next Evolution — Persistent Plugin & App API (`M7`)
+## Persistent Plugin & App API (`grammarcraft-cli api`) — Implemented
 
 One-shot CLI invocations (`quick-review`, `translate`) spawn a fresh process per request. To support low-latency real-time typing and persistent per-document state (`AnalysisEngine` paragraph cache, `StyleGuide`, `PersonalDictionary`, `translate.live`) across external apps (`WordCraft`, `MailCraft`, and ArtCraft's plugin library):
 
