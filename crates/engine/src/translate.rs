@@ -361,6 +361,81 @@ const PHRASEBOOK: &[PhraseEntry] = &[
         en: "let's get started",
         es: "empecemos",
     },
+    PhraseEntry {
+        pt: "eu preciso",
+        en: "I need",
+        es: "necesito",
+    },
+    PhraseEntry {
+        pt: "nós precisamos",
+        en: "we need",
+        es: "necesitamos",
+    },
+    PhraseEntry {
+        pt: "você pode",
+        en: "you can",
+        es: "puedes",
+    },
+    PhraseEntry {
+        pt: "eu concordo",
+        en: "I agree",
+        es: "estoy de acuerdo",
+    },
+    PhraseEntry {
+        pt: "não posso",
+        en: "I cannot",
+        es: "no puedo",
+    },
+    PhraseEntry {
+        pt: "vamos agendar",
+        en: "let's schedule",
+        es: "programemos",
+    },
+    PhraseEntry {
+        pt: "segue em anexo",
+        en: "please find attached",
+        es: "adjunto",
+    },
+    PhraseEntry {
+        pt: "por favor, me avise",
+        en: "please let me know",
+        es: "por favor, avísame",
+    },
+    PhraseEntry {
+        pt: "fico à disposição",
+        en: "I remain at your disposal",
+        es: "quedo a tu disposición",
+    },
+    PhraseEntry {
+        pt: "tudo bem",
+        en: "all good",
+        es: "todo bien",
+    },
+    PhraseEntry {
+        pt: "sem dúvida",
+        en: "without a doubt",
+        es: "sin duda",
+    },
+    PhraseEntry {
+        pt: "ao contrário",
+        en: "on the contrary",
+        es: "al contrario",
+    },
+    PhraseEntry {
+        pt: "em geral",
+        en: "in general",
+        es: "en general",
+    },
+    PhraseEntry {
+        pt: "na verdade",
+        en: "actually",
+        es: "en realidad",
+    },
+    PhraseEntry {
+        pt: "acima de tudo",
+        en: "above all",
+        es: "sobre todo",
+    },
 ];
 
 const WORD_LEXICON: &[PhraseEntry] = &[
@@ -1369,6 +1444,97 @@ const WORD_LEXICON: &[PhraseEntry] = &[
         pt: "necessário",
         en: "necessary",
         es: "necesario",
+    },
+    // Common workplace verbs & nouns
+    PhraseEntry {
+        pt: "preciso",
+        en: "need",
+        es: "necesito",
+    },
+    PhraseEntry {
+        pt: "posso",
+        en: "can",
+        es: "puedo",
+    },
+    PhraseEntry {
+        pt: "quero",
+        en: "want",
+        es: "quiero",
+    },
+    PhraseEntry {
+        pt: "tenho",
+        en: "have",
+        es: "tengo",
+    },
+    PhraseEntry {
+        pt: "concordo",
+        en: "agree",
+        es: "concuerdo",
+    },
+    PhraseEntry {
+        pt: "discordo",
+        en: "disagree",
+        es: "discrepo",
+    },
+    PhraseEntry {
+        pt: "enviar",
+        en: "send",
+        es: "enviar",
+    },
+    PhraseEntry {
+        pt: "receber",
+        en: "receive",
+        es: "recibir",
+    },
+    PhraseEntry {
+        pt: "revisar",
+        en: "review",
+        es: "revisar",
+    },
+    PhraseEntry {
+        pt: "atualizar",
+        en: "update",
+        es: "actualizar",
+    },
+    PhraseEntry {
+        pt: "melhorar",
+        en: "improve",
+        es: "mejorar",
+    },
+    PhraseEntry {
+        pt: "explicar",
+        en: "explain",
+        es: "explicar",
+    },
+    PhraseEntry {
+        pt: "confirmar",
+        en: "confirm",
+        es: "confirmar",
+    },
+    PhraseEntry {
+        pt: "agendar",
+        en: "schedule",
+        es: "programar",
+    },
+    PhraseEntry {
+        pt: "reunião",
+        en: "meeting",
+        es: "reunión",
+    },
+    PhraseEntry {
+        pt: "documento",
+        en: "document",
+        es: "documento",
+    },
+    PhraseEntry {
+        pt: "projeto",
+        en: "project",
+        es: "proyecto",
+    },
+    PhraseEntry {
+        pt: "prazo",
+        en: "deadline",
+        es: "plazo",
     },
 ];
 

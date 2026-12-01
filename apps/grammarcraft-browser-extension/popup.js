@@ -2,7 +2,7 @@
 
 (() => {
   const api = typeof browser !== "undefined" ? browser : chrome;
-  const fields = ["engineMode", "lang", "audience", "formality"];
+  const fields = ["engineMode", "lang", "audience", "formality", "translateTarget"];
   const metricsEl = document.getElementById("metrics");
   const nativeStatusEl = document.getElementById("nativeStatus");
 

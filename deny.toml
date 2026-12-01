@@ -25,4 +25,6 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "Bitstream-Vera",
+    # Allowed by craft-contrib standards/house-rules-rust.md for unmodified third-party deps (option-ext via dirs-sys)
+    "MPL-2.0",
 ]
