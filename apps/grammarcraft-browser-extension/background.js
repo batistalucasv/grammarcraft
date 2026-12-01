@@ -156,58 +156,60 @@ async function translateWithNative(text, targetLang) {
   };
 }
 
-const api = getApi();
-api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  (async () => {
-    const settings = await getSettings();
-    if (message.type === "analyze") {
-      const payload = {
-        text: message.text || "",
-        lang: message.lang || settings.lang,
-        audience: settings.audience,
-        formality: settings.formality,
+async function handleMessage(message) {
+  const settings = await getSettings();
+  if (message.type === "analyze") {
+    const payload = {
+      text: message.text || "",
+      lang: message.lang || settings.lang,
+      audience: settings.audience,
+      formality: settings.formality,
+    };
+    let report;
+    if (settings.engineMode === "native") {
+      report = await analyzeWithNative(payload);
+    } else {
+      report = await analyzeWithWasm(payload);
+      report.engine = "wasm";
+    }
+    report.translateTarget = settings.translateTarget;
+    report.autoFix = Boolean(settings.autoFix);
+    lastReport = report;
+    return report;
+  }
+  if (message.type === "translate") {
+    if (settings.engineMode !== "native") {
+      return {
+        ok: false,
+        error: "Live translation requires Desktop Native Messaging mode.",
       };
-      let report;
-      if (settings.engineMode === "native") {
-        report = await analyzeWithNative(payload);
-      } else {
-        report = await analyzeWithWasm(payload);
-        report.engine = "wasm";
-      }
-      report.translateTarget = settings.translateTarget;
-      report.autoFix = Boolean(settings.autoFix);
-      lastReport = report;
-      sendResponse(report);
-      return;
     }
-    if (message.type === "translate") {
-      if (settings.engineMode !== "native") {
-        sendResponse({
-          ok: false,
-          error: "Live translation requires Desktop Native Messaging mode.",
-        });
-        return;
-      }
-      const reply = await translateWithNative(
-        message.text || "",
-        message.targetLang || settings.translateTarget
-      );
-      sendResponse(reply);
-      return;
-    }
-    if (message.type === "getStatus") {
-      sendResponse({ ok: true, settings, lastReport });
-      return;
-    }
-    if (message.type === "updateSettings") {
-      const next = { ...settings, ...(message.settings || {}) };
-      await api.storage.local.set(next);
-      sendResponse({ ok: true, settings: next });
-      return;
-    }
-    sendResponse({ ok: false, error: "Unknown message type" });
-  })().catch((err) => {
-    sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-  });
+    return translateWithNative(
+      message.text || "",
+      message.targetLang || settings.translateTarget
+    );
+  }
+  if (message.type === "getStatus") {
+    return { ok: true, settings, lastReport };
+  }
+  if (message.type === "updateSettings") {
+    const next = { ...settings, ...(message.settings || {}) };
+    await api.storage.local.set(next);
+    return { ok: true, settings: next };
+  }
+  return { ok: false, error: "Unknown message type" };
+}
+
+const api = getApi();
+const isFirefoxRuntime = typeof browser !== "undefined";
+api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const promise = handleMessage(message).catch((err) => ({
+    ok: false,
+    error: err instanceof Error ? err.message : String(err),
+  }));
+  if (isFirefoxRuntime) {
+    return promise;
+  }
+  promise.then(sendResponse);
   return true;
 });
