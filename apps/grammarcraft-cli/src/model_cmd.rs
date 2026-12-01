@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use grammarcraft_engine::dataset::{CorruptionConfig, parse_language_filter};
 use grammarcraft_engine::gector_onnx::{
-    LoadedGectorArtifact, benchmark_latency_report, distill_and_quantize_report,
-    train_calibrate_and_eval,
+    GectorOnnxSpecialist, LoadedGectorArtifact, benchmark_latency_report,
+    distill_and_quantize_report, train_calibrate_and_eval,
 };
 
 const MODEL_USAGE: &str = "\
@@ -14,7 +14,7 @@ USAGE:
   grammarcraft-cli model train [--lang <pt-BR|en-US|all>] [--seed <N>] [--variants <N>] [--out <PATH>] [--format json|text]
   grammarcraft-cli model quantize [--lang <pt-BR|en-US|all>] [--seed <N>] [--variants <N>] [--max-features <N>] [--min-weight <F>] [--out <PATH>] [--format json|text]
   grammarcraft-cli model benchmark [--lang <pt-BR|en-US|all>] [--seed <N>] [--iterations <N>] [--budget-ms <F>] [--fp32] [--format json|text]
-  grammarcraft-cli model infer --model <PATH> --text <TEXT> [--lang <pt-BR|en-US>] [--keep-bias <F>] [--min-error-prob <F>] [--max-iterations <1..3>] [--format json|text]
+  grammarcraft-cli model infer (--model <PATH> | --onnx-dir <DIR>) --text <TEXT> [--lang <pt-BR|en-US>] [--keep-bias <F>] [--min-error-prob <F>] [--max-iterations <1..3>] [--format json|text]
   grammarcraft-cli model -h | --help
 ";
 
@@ -329,6 +329,7 @@ fn run_benchmark(args: &[String]) -> Result<ExitCode, String> {
 
 fn run_infer(args: &[String]) -> Result<ExitCode, String> {
     let mut model_path: Option<PathBuf> = None;
+    let mut onnx_dir: Option<PathBuf> = None;
     let mut text: Option<String> = None;
     let mut lang = "pt-BR".to_owned();
     let mut keep_bias: Option<f32> = None;
@@ -344,6 +345,7 @@ fn run_infer(args: &[String]) -> Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             "--model" => model_path = Some(PathBuf::from(take_val(args, &mut i, "--model")?)),
+            "--onnx-dir" => onnx_dir = Some(PathBuf::from(take_val(args, &mut i, "--onnx-dir")?)),
             "--text" => text = Some(take_val(args, &mut i, "--text")?.to_owned()),
             "--lang" => lang = take_val(args, &mut i, "--lang")?.to_owned(),
             "--keep-bias" => {
@@ -373,23 +375,41 @@ fn run_infer(args: &[String]) -> Result<ExitCode, String> {
         i += 1;
     }
 
-    let path = model_path.ok_or_else(|| "`model infer` requires `--model <PATH>`".to_owned())?;
     let input = text.ok_or_else(|| "`model infer` requires `--text <TEXT>`".to_owned())?;
-    let artifact = LoadedGectorArtifact::load_any(&path).map_err(|e| e.to_string())?;
-    let mut cfg = artifact.calibration();
-    if let Some(kb) = keep_bias {
-        cfg.keep_bias = kb.clamp(-1.0, 1.0);
-    }
-    if let Some(mep) = min_error_prob {
-        cfg.min_error_prob = mep.clamp(0.0, 1.0);
-    }
-    if let Some(iters) = max_iterations {
-        cfg.max_iterations = iters.clamp(1, 3);
-    }
-
-    let res = artifact
-        .infer_to_json(&input, &lang, Some(cfg))
-        .map_err(|e| e.to_string())?;
+    let res = if let Some(dir) = onnx_dir {
+        let specialist = GectorOnnxSpecialist::load_bundle_dir(&dir).map_err(|e| e.to_string())?;
+        let mut cfg = specialist.calibration();
+        if let Some(kb) = keep_bias {
+            cfg.keep_bias = kb.clamp(-1.0, 1.0);
+        }
+        if let Some(mep) = min_error_prob {
+            cfg.min_error_prob = mep.clamp(0.0, 1.0);
+        }
+        if let Some(iters) = max_iterations {
+            cfg.max_iterations = iters.clamp(1, 3);
+        }
+        specialist
+            .infer_to_json(&input, Some(cfg))
+            .map_err(|e| e.to_string())?
+    } else {
+        let path = model_path.ok_or_else(|| {
+            "`model infer` requires `--model <PATH>` or `--onnx-dir <DIR>`".to_owned()
+        })?;
+        let artifact = LoadedGectorArtifact::load_any(&path).map_err(|e| e.to_string())?;
+        let mut cfg = artifact.calibration();
+        if let Some(kb) = keep_bias {
+            cfg.keep_bias = kb.clamp(-1.0, 1.0);
+        }
+        if let Some(mep) = min_error_prob {
+            cfg.min_error_prob = mep.clamp(0.0, 1.0);
+        }
+        if let Some(iters) = max_iterations {
+            cfg.max_iterations = iters.clamp(1, 3);
+        }
+        artifact
+            .infer_to_json(&input, &lang, Some(cfg))
+            .map_err(|e| e.to_string())?
+    };
     match format {
         OutputFormat::Json => {
             let pretty = serde_json::to_string_pretty(&res)

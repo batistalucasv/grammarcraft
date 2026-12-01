@@ -2686,3 +2686,22 @@ fn phase5_review_clarity_tone_is_optional_and_independent_of_hot_path() {
                 .is_some_and(|r| r.starts_with("clarity.")))
     );
 }
+
+#[test]
+fn wordpiece_tokenizer_encodes_subwords_and_tracks_first_subword_positions() {
+    use crate::gector_onnx::WordPieceTokenizer;
+
+    let vocab = "[PAD]\n[UNK]\n[CLS]\n[SEP]\n$START\nrevis\n##ar\nrelatorio\n";
+    let tok = WordPieceTokenizer::from_vocab_str(vocab, 2, 3, 1, false, 32);
+    let words = vec![
+        "$START".to_owned(),
+        "revisar".to_owned(),
+        "relatorio".to_owned(),
+        "desconhecida".to_owned(),
+    ];
+    let enc = tok.encode_words(&words);
+    // [CLS]=2, $START=4, revis=5, ##ar=6, relatorio=7, [UNK]=1, [SEP]=3
+    assert_eq!(enc.input_ids, vec![2, 4, 5, 6, 7, 1, 3]);
+    assert_eq!(enc.attention_mask, vec![1; 7]);
+    assert_eq!(enc.word_positions, vec![Some(1), Some(2), Some(4), Some(5)]);
+}
