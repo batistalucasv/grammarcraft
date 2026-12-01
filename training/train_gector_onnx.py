@@ -27,6 +27,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import random
 from collections import Counter
 from dataclasses import dataclass
@@ -300,9 +301,43 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             "det_mask": torch.tensor(b_dmask, dtype=torch.float32),
         }
 
+    if args.num_workers > 0:
+        os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
-    use_amp = device.type == "cuda"
-    print(f"Training on device={device} (amp={use_amp}, batch_size={args.batch_size})")
+    gpu_name = "cpu"
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        props = torch.cuda.get_device_properties(0)
+        gpu_name = f"{props.name} ({props.total_memory / (1024 ** 3):.1f} GB)"
+        bf16_ok = bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
+        if args.precision == "bf16" or (args.precision == "auto" and bf16_ok):
+            amp_dtype = torch.bfloat16
+            use_amp = True
+            use_scaler = False
+            prec_label = "bf16+tf32"
+        elif args.precision == "fp32":
+            amp_dtype = torch.float32
+            use_amp = False
+            use_scaler = False
+            prec_label = "fp32+tf32"
+        else:
+            amp_dtype = torch.float16
+            use_amp = True
+            use_scaler = True
+            prec_label = "fp16"
+    else:
+        amp_dtype = torch.float32
+        use_amp = False
+        use_scaler = False
+        prec_label = "fp32"
+
+    print(
+        f"Training on device={device} ({gpu_name}, precision={prec_label}, "
+        f"batch_size={args.batch_size}, max_length={args.max_length}, workers={args.num_workers})",
+        flush=True,
+    )
 
     model = TwoHeadGector(args.encoder, len(vocab), args.truncate_layers).to(device)
     # Slightly downweight $KEEP to counter ~90% class imbalance while preserving precision.
@@ -310,7 +345,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     class_weights[0] = 0.35
     edit_loss_fn = nn.CrossEntropyLoss(weight=class_weights, ignore_index=-100)
     detect_loss_fn = nn.BCEWithLogitsLoss(reduction="none")
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     def run_stage(stage_rows: list[SampleRow], epochs: int, lr: float, label: str) -> None:
         if not stage_rows or epochs <= 0:
@@ -348,25 +383,35 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 y_det = batch["det_targets"].to(device, non_blocking=True)
                 m_det = batch["det_mask"].to(device, non_blocking=True)
 
-                with torch.amp.autocast("cuda", enabled=use_amp):
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
                     edit_logits, detect_logits = model.forward_logits(input_ids, attn_mask)
                     loss_e = edit_loss_fn(edit_logits.view(-1, len(vocab)), y_edit.view(-1))
                     raw_d = detect_loss_fn(detect_logits.squeeze(-1), y_det) * m_det
                     loss_d = raw_d.sum() / m_det.sum().clamp_min(1.0)
                     loss = loss_e + 0.5 * loss_d
 
-                scaler.scale(loss).backward()
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                scaler.step(optimizer)
-                scaler.update()
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    optimizer.step()
                 scheduler.step()
                 total_loss += float(loss.item())
                 steps += 1
                 if steps % 500 == 0:
+                    vram_note = (
+                        f" peak_vram={torch.cuda.max_memory_allocated() / (1024 ** 3):.1f}GB"
+                        if device.type == "cuda"
+                        else ""
+                    )
                     print(
                         f"[{label}] epoch {epoch + 1}/{epochs} step {steps}/{total_batches} "
-                        f"loss={total_loss / steps:.4f} lr={scheduler.get_last_lr()[0]:.2e}",
+                        f"loss={total_loss / steps:.4f} lr={scheduler.get_last_lr()[0]:.2e}{vram_note}",
                         flush=True,
                     )
             avg = total_loss / max(steps, 1)
@@ -380,7 +425,19 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     run_stage(train_rows, args.stage3_epochs, args.lr * 0.25, "stage3-precision")
 
     # Dev calibration search (keep_bias, min_error_prob) + isolated FrozenTest evaluation.
-    best_cal = calibrate_on_dev(model, tokenizer, dev_rows, tag_to_id, device, args.max_length, args.dev_eval_limit)
+    eval_bs = max(32, min(args.batch_size, 128))
+    best_cal = calibrate_on_dev(
+        model,
+        tokenizer,
+        dev_rows,
+        tag_to_id,
+        device,
+        args.max_length,
+        args.dev_eval_limit,
+        eval_batch_size=eval_bs,
+        use_amp=use_amp,
+        amp_dtype=amp_dtype,
+    )
     print(f"Dev calibration: {json.dumps(best_cal)}", flush=True)
     frozen_metrics = evaluate_split_with_calibration(
         model,
@@ -392,6 +449,9 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         args.dev_eval_limit,
         best_cal["keep_bias"],
         best_cal["min_error_prob"],
+        eval_batch_size=eval_bs,
+        use_amp=use_amp,
+        amp_dtype=amp_dtype,
     )
     print(f"FrozenTest evaluation: {json.dumps(frozen_metrics)}", flush=True)
 
@@ -497,44 +557,62 @@ def _collect_top1_predictions(
     device: Any,
     max_length: int,
     limit: int,
+    eval_batch_size: int = 64,
+    use_amp: bool = False,
+    amp_dtype: Any = None,
 ) -> list[tuple[list[tuple[int, float, int, float]], float]]:
-    """Collects compact `(gold_id, keep_prob, best_alt_id, best_alt_prob)` per word for fast F0.5 eval."""
+    """Collects compact `(gold_id, keep_prob, best_alt_id, best_alt_prob)` per word in fast batches."""
     import torch
 
     subset = rows[:limit] if limit > 0 else rows
     cached: list[tuple[list[tuple[int, float, int, float]], float]] = []
     model.eval()
+    if amp_dtype is None:
+        amp_dtype = torch.float16
     with torch.no_grad():
-        for row in subset:
-            words = ["$START", *row.tokens]
-            enc = tokenizer(words, is_split_into_words=True, return_tensors="pt", truncation=True, max_length=max_length)
-            word_ids = enc.word_ids(batch_index=0)
-            edit_logits, det_probs = model(
-                enc["input_ids"].to(torch.int32).to(device),
-                enc["attention_mask"].to(torch.int32).to(device),
+        for start in range(0, len(subset), max(1, eval_batch_size)):
+            chunk = subset[start : start + eval_batch_size]
+            words_batch = [["$START", *row.tokens] for row in chunk]
+            enc = tokenizer(
+                words_batch,
+                is_split_into_words=True,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=max_length,
             )
-            probs = torch.softmax(edit_logits[0], dim=-1)
-            keep_probs = probs[:, 0].cpu().tolist()
-            if probs.shape[-1] > 1:
-                alt_probs_t, alt_ids_t = torch.max(probs[:, 1:], dim=-1)
-                alt_probs = alt_probs_t.cpu().tolist()
-                alt_ids = (alt_ids_t + 1).cpu().tolist()
+            input_ids = enc["input_ids"].to(torch.int32).to(device, non_blocking=True)
+            attn_mask = enc["attention_mask"].to(torch.int32).to(device, non_blocking=True)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(use_amp and device.type == "cuda")):
+                edit_logits, det_probs = model(input_ids, attn_mask)
+            probs_batch = torch.softmax(edit_logits.float(), dim=-1)
+            keep_probs_batch = probs_batch[:, :, 0].cpu().tolist()
+            if probs_batch.shape[-1] > 1:
+                alt_probs_t, alt_ids_t = torch.max(probs_batch[:, :, 1:], dim=-1)
+                alt_probs_batch = alt_probs_t.cpu().tolist()
+                alt_ids_batch = (alt_ids_t + 1).cpu().tolist()
             else:
-                alt_probs = [0.0] * probs.shape[0]
-                alt_ids = [0] * probs.shape[0]
-            dets = det_probs[0].squeeze(-1).cpu().tolist()
+                alt_probs_batch = [[0.0] * probs_batch.shape[1] for _ in chunk]
+                alt_ids_batch = [[0] * probs_batch.shape[1] for _ in chunk]
+            dets_batch = det_probs.float().squeeze(-1).cpu().tolist()
 
-            word_entries: list[tuple[int, float, int, float]] = []
-            sent_err = 0.0
-            seen: set[int] = set()
-            for pos, w_id in enumerate(word_ids):
-                if w_id is None or w_id in seen or w_id >= len(row.tags):
-                    continue
-                seen.add(w_id)
-                gold = tag_to_id.get(row.tags[w_id], 0)
-                word_entries.append((gold, float(keep_probs[pos]), int(alt_ids[pos]), float(alt_probs[pos])))
-                sent_err = max(sent_err, float(dets[pos]))
-            cached.append((word_entries, sent_err))
+            for b_idx, row in enumerate(chunk):
+                word_ids = enc.word_ids(batch_index=b_idx)
+                keep_probs = keep_probs_batch[b_idx]
+                alt_probs = alt_probs_batch[b_idx]
+                alt_ids = alt_ids_batch[b_idx]
+                dets = dets_batch[b_idx]
+                word_entries: list[tuple[int, float, int, float]] = []
+                sent_err = 0.0
+                seen: set[int] = set()
+                for pos, w_id in enumerate(word_ids):
+                    if w_id is None or w_id in seen or w_id >= len(row.tags):
+                        continue
+                    seen.add(w_id)
+                    gold = tag_to_id.get(row.tags[w_id], 0)
+                    word_entries.append((gold, float(keep_probs[pos]), int(alt_ids[pos]), float(alt_probs[pos])))
+                    sent_err = max(sent_err, float(dets[pos]))
+                cached.append((word_entries, sent_err))
     return cached
 
 
@@ -580,15 +658,29 @@ def calibrate_on_dev(
     device: Any,
     max_length: int,
     limit: int,
+    eval_batch_size: int = 64,
+    use_amp: bool = False,
+    amp_dtype: Any = None,
 ) -> dict[str, Any]:
     """Grid-searches `(keep_bias, min_error_prob)` strictly on `Dev` to maximize token-level F0.5."""
-    cached = _collect_top1_predictions(model, tokenizer, dev_rows, tag_to_id, device, max_length, limit)
+    cached = _collect_top1_predictions(
+        model,
+        tokenizer,
+        dev_rows,
+        tag_to_id,
+        device,
+        max_length,
+        limit,
+        eval_batch_size=eval_batch_size,
+        use_amp=use_amp,
+        amp_dtype=amp_dtype,
+    )
     if not cached:
         return {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
 
     best = {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(cached)}
-    for kb in (0.0, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60):
-        for mep in (0.20, 0.35, 0.50, 0.65, 0.75):
+    for kb in (0.10, 0.25, 0.40, 0.50, 0.60, 0.68, 0.75, 0.82):
+        for mep in (0.30, 0.45, 0.60, 0.70, 0.75, 0.80, 0.85):
             cand = _score_cached(cached, kb, mep)
             if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
                 best = cand
@@ -605,8 +697,22 @@ def evaluate_split_with_calibration(
     limit: int,
     keep_bias: float,
     min_error_prob: float,
+    eval_batch_size: int = 64,
+    use_amp: bool = False,
+    amp_dtype: Any = None,
 ) -> dict[str, Any]:
-    cached = _collect_top1_predictions(model, tokenizer, rows, tag_to_id, device, max_length, limit)
+    cached = _collect_top1_predictions(
+        model,
+        tokenizer,
+        rows,
+        tag_to_id,
+        device,
+        max_length,
+        limit,
+        eval_batch_size=eval_batch_size,
+        use_amp=use_amp,
+        amp_dtype=amp_dtype,
+    )
     if not cached:
         return {"precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
     return _score_cached(cached, keep_bias, min_error_prob)
@@ -656,6 +762,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-tag-freq", type=int, default=2, help="Minimum edit tag frequency in Train split")
     parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size")
     parser.add_argument("--num-workers", type=int, default=2, help="DataLoader worker processes")
+    parser.add_argument(
+        "--precision",
+        default="auto",
+        choices=["auto", "bf16", "fp16", "fp32"],
+        help="Mixed precision mode (auto selects BF16+TF32 on A100/L4/H100, FP16 on T4)",
+    )
     parser.add_argument("--warmup-ratio", type=float, default=0.1, help="Linear LR warmup fraction before cosine decay")
     parser.add_argument("--stage1-epochs", type=int, default=2)
     parser.add_argument("--stage2-epochs", type=int, default=1)
