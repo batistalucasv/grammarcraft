@@ -559,3 +559,92 @@ fn translate_subcommand_translates_text_stdin_and_rejects_invalid_target() {
     let bad_target = cli(&["translate", "--target", "fr", "--text", "Bonjour"]);
     assert_eq!(bad_target.status.code(), Some(2));
 }
+
+#[test]
+fn api_serves_stateful_v1_ndjson_requests_and_rejects_disallowed_calls() {
+    let bad_flag = cli(&["api", "--unknown"]);
+    assert_eq!(bad_flag.status.code(), Some(2));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_grammarcraft-cli"))
+        .args(["api", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn grammarcraft-cli api");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":1,"method":"v1.health"}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":2,"method":"v1.doc.set_text","params":{{"text":"Teh cat recieve teh package."}}}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":3,"method":"v1.review.check","params":{{"lang":"en-US"}}}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":4,"method":"v1.review.apply_all","params":{{"lang":"en-US"}}}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":5,"method":"v1.history.undo"}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":6,"method":"v1.doc.get"}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"1","id":7,"method":"v1.doc.open","params":{{"path":"/etc/passwd"}}}}"#
+        )
+        .expect("write");
+        writeln!(
+            stdin,
+            r#"{{"api_version":"99","id":8,"method":"v1.health"}}"#
+        )
+        .expect("write");
+        writeln!(stdin, "{{not-json").expect("write");
+    }
+
+    let output = child.wait_with_output().expect("wait api");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid NDJSON reply"))
+        .collect();
+    assert_eq!(lines.len(), 9, "expected 9 NDJSON replies: {lines:?}");
+    assert_eq!(lines[0]["ok"], true);
+    assert_eq!(lines[0]["result"]["status"], "ok");
+    assert_eq!(lines[1]["ok"], true);
+    assert_eq!(lines[2]["ok"], true);
+    assert!(
+        !lines[2]["result"]["issues"]
+            .as_array()
+            .expect("issues")
+            .is_empty()
+    );
+    assert_eq!(lines[3]["ok"], true);
+    assert!(lines[3]["result"]["applied_count"].as_u64().unwrap_or(0) >= 2);
+    assert_eq!(lines[4]["ok"], true);
+    assert_eq!(lines[5]["result"]["text"], "Teh cat recieve teh package.");
+    assert_eq!(lines[6]["ok"], false);
+    assert_eq!(lines[7]["ok"], false);
+    assert_eq!(lines[8]["ok"], false);
+}
