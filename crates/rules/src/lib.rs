@@ -10,6 +10,7 @@
 mod clarity;
 mod contextual;
 pub mod declarative_rules;
+pub mod edit_tags;
 mod fusion;
 mod grammar_deep;
 mod inclusive_formality;
@@ -19,6 +20,7 @@ pub mod segmentation;
 pub mod similarity;
 mod spellcheck;
 mod style_guide_eval;
+pub mod synthetic;
 mod tone;
 pub mod upstream_ready;
 mod variants;

@@ -256,6 +256,15 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("overlay.apply", "Replace External OS Selection", "Overlay › Bridge", overlay_apply)
             .params(r#"{"apply_all"?: boolean}"#)
             .when(require_non_empty_doc),
+        CommandSpec::new("dataset.generate", "Generate Clean-Room Synthetic GEC Dataset", "Dataset › Phase 2", dataset_generate)
+            .params(r#"{"lang"?: "pt-BR"|"en-US"|"all", "seed"?: number, "variants"?: number, "clean_keep_percent"?: number, "include_samples"?: boolean}"#)
+            .pure(),
+        CommandSpec::new("dataset.tag", "Extract GECToR Edit Tags", "Dataset › Phase 2", dataset_tag)
+            .params(r#"{"src": string, "tgt": string}"#)
+            .pure(),
+        CommandSpec::new("dataset.eval_frozen", "Evaluate Baseline on Frozen Split (F0.5)", "Dataset › Phase 2", dataset_eval_frozen)
+            .params(r#"{"lang"?: "pt-BR"|"en-US"|"all", "seed"?: number}"#)
+            .pure(),
     ]
 }
 
@@ -1430,6 +1439,49 @@ fn overlay_apply(session: &mut Session, params: &Value) -> CmdResult {
 
 fn report_json(report: &AnalysisReport, doc_text: &str) -> Value {
     report_json_with_options(report, doc_text, 0, 0, None)
+}
+
+fn dataset_generate(_session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
+    let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
+    let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
+    let variants = p::opt_u64(params, "variants")?
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(defaults.variants_per_sentence)
+        .clamp(1, 8);
+    let clean_keep_percent = p::opt_u64(params, "clean_keep_percent")?
+        .and_then(|v| u8::try_from(v).ok())
+        .unwrap_or(defaults.clean_keep_percent)
+        .min(50);
+    let include_samples = p::opt_bool(params, "include_samples")?.unwrap_or(false);
+    let config = grammarcraft_rules::synthetic::CorruptionConfig {
+        seed,
+        variants_per_sentence: variants,
+        clean_keep_percent,
+        max_corruptions_per_sample: defaults.max_corruptions_per_sample,
+        language_filter: filter,
+    };
+    let dataset = crate::dataset::generate_dataset_report(&config, None);
+    Ok(crate::dataset::dataset_report_json(
+        &dataset,
+        include_samples,
+    ))
+}
+
+fn dataset_tag(_session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object(params)?;
+    let src = p::req_str(params, "src")?;
+    let tgt = p::req_str(params, "tgt")?;
+    crate::dataset::tag_pair_json(src, tgt)
+}
+
+fn dataset_eval_frozen(_session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
+    let seed = p::opt_u64(params, "seed")?
+        .unwrap_or(grammarcraft_rules::synthetic::CorruptionConfig::default().seed);
+    Ok(crate::dataset::eval_frozen_json(filter, seed))
 }
 
 pub(crate) fn report_json_with_options(

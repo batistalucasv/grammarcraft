@@ -764,3 +764,73 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn dataset_subcommands_generate_tag_eval_and_enforce_corpus_license() {
+    let tag_out = cli(&[
+        "dataset",
+        "tag",
+        "--src",
+        "brasil nao tem errro",
+        "--tgt",
+        "O Brasil não tem erro.",
+    ]);
+    assert!(
+        tag_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tag_out.stderr)
+    );
+    let tag_json: serde_json::Value =
+        serde_json::from_slice(&tag_out.stdout).expect("valid dataset tag JSON");
+    assert_eq!(tag_json["exact_match"], true);
+
+    let gen_out = cli(&[
+        "dataset",
+        "generate",
+        "--lang",
+        "pt-BR",
+        "--variants",
+        "2",
+        "--format",
+        "jsonl",
+    ]);
+    assert!(
+        gen_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gen_out.stderr)
+    );
+    let jsonl = String::from_utf8_lossy(&gen_out.stdout);
+    let first_line = jsonl.lines().next().expect("at least one JSONL sample");
+    let sample: serde_json::Value = serde_json::from_str(first_line).expect("valid JSONL row");
+    assert_eq!(sample["exact_round_trip"], true);
+    assert_eq!(sample["lang"], "pt-BR");
+
+    let eval_out = cli(&["dataset", "eval-frozen", "--lang", "all"]);
+    assert!(
+        eval_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&eval_out.stderr)
+    );
+    let eval_json: serde_json::Value =
+        serde_json::from_slice(&eval_out.stdout).expect("valid eval JSON");
+    assert!(eval_json["evaluated_samples"].as_u64().unwrap_or(0) > 0);
+    assert!(eval_json["overall"]["f05"].as_f64().is_some());
+
+    // Corpus ingestion must reject NC / GPL licenses.
+    let dir = std::env::temp_dir().join(format!("grammarcraft-dataset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let corpus_file = dir.join("corpus.txt");
+    std::fs::write(&corpus_file, "Texto limpo para validação.\n").expect("write corpus");
+    let rejected = cli(&[
+        "dataset",
+        "generate",
+        "--corpus",
+        &corpus_file.to_string_lossy(),
+        "--corpus-lang",
+        "pt-BR",
+        "--license",
+        "CC-BY-NC-4.0",
+    ]);
+    assert_eq!(rejected.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

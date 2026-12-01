@@ -1921,3 +1921,111 @@ fn symspell_transposition_declarative_rules_and_fast_check_pipeline() {
         "sentence 1 must hit cache while only sentence 2 misses"
     );
 }
+
+#[test]
+fn gector_edit_tags_align_and_reconstruct_pt_and_en_roundtrip() {
+    use crate::edit_tags::{
+        GectorEditTag, GectorTransform, apply_edit_passes, extract_edit_tags, score_edit_pair,
+    };
+
+    // Leading insertion ($START -> $APPEND_O), diacritic replacement, and suffix transform.
+    let pt_res = extract_edit_tags("brasil nao tem errro", "O Brasil não tem erro.");
+    assert!(pt_res.exact_match, "exact PT match failed: {pt_res:?}");
+    assert_eq!(
+        apply_edit_passes("brasil nao tem errro", &pt_res.passes),
+        "O Brasil não tem erro."
+    );
+    assert_eq!(
+        pt_res.passes[0].tags.first(),
+        Some(&GectorEditTag::Append("O".to_owned()))
+    );
+    assert!(
+        pt_res.passes[0]
+            .tags
+            .contains(&GectorEditTag::Transform(GectorTransform::CaseCapital))
+    );
+
+    // Deletion of duplicated token + apostrophe restoration + morphological suffix add.
+    let en_res = extract_edit_tags(
+        "we should of check the the book yesterday",
+        "We should have checked the book yesterday.",
+    );
+    assert!(en_res.exact_match, "exact EN match failed: {en_res:?}");
+    assert_eq!(
+        apply_edit_passes("we should of check the the book yesterday", &en_res.passes),
+        "We should have checked the book yesterday."
+    );
+    assert!(en_res.passes[0].tags.contains(&GectorEditTag::Delete));
+    assert!(
+        en_res.passes[0]
+            .tags
+            .contains(&GectorEditTag::Transform(GectorTransform::SuffixAddEd))
+    );
+
+    // Edit-span F0.5 scoring verifies exact vs partial hypotheses.
+    let (tp_exact, fp_exact, fn_exact) = score_edit_pair(
+        "We should of waited.",
+        "We should have waited.",
+        "We should have waited.",
+    );
+    assert_eq!((tp_exact, fp_exact, fn_exact), (1, 0, 0));
+
+    let (tp_wrong, fp_wrong, fn_wrong) = score_edit_pair(
+        "We should of waited.",
+        "We might of waited.",
+        "We should have waited.",
+    );
+    assert_eq!((tp_wrong, fp_wrong, fn_wrong), (0, 1, 1));
+}
+
+#[test]
+fn synthetic_pipeline_produces_leak_free_splits_zero_roundtrip_failures_and_frozen_eval() {
+    use std::collections::BTreeSet;
+
+    use crate::synthetic::{
+        CorruptionConfig, DatasetSplit, builtin_seed_sentences, evaluate_baseline_on_frozen,
+        generate_synthetic_dataset,
+    };
+
+    let seeds = builtin_seed_sentences();
+    let cfg = CorruptionConfig::default();
+    let ds1 = generate_synthetic_dataset(&seeds, &cfg);
+    let ds2 = generate_synthetic_dataset(&seeds, &cfg);
+
+    assert_eq!(ds1.frozen_manifest_digest, ds2.frozen_manifest_digest);
+    assert_eq!(ds1.samples, ds2.samples, "generator must be deterministic");
+    assert_eq!(
+        ds1.summary.round_trip_failures, 0,
+        "every synthetic sample must round-trip cleanly via GECToR edit tags"
+    );
+    assert!(ds1.summary.edit_tag_vocab_size >= 15);
+    assert!(!ds1.summary.counts_by_kind.is_empty());
+
+    // Assert zero clean-sentence leakage across train/dev/frozen_test splits.
+    let mut train_texts = BTreeSet::new();
+    let mut dev_texts = BTreeSet::new();
+    let mut frozen_texts = BTreeSet::new();
+    for sample in &ds1.samples {
+        match sample.split {
+            DatasetSplit::Train => {
+                train_texts.insert((&sample.lang, &sample.clean_text));
+            }
+            DatasetSplit::Dev => {
+                dev_texts.insert((&sample.lang, &sample.clean_text));
+            }
+            DatasetSplit::FrozenTest => {
+                frozen_texts.insert((&sample.lang, &sample.clean_text));
+            }
+        }
+    }
+    assert!(!train_texts.is_empty() && !dev_texts.is_empty() && !frozen_texts.is_empty());
+    assert!(train_texts.is_disjoint(&frozen_texts));
+    assert!(dev_texts.is_disjoint(&frozen_texts));
+    assert!(train_texts.is_disjoint(&dev_texts));
+
+    let mut engine = AnalysisEngine::new();
+    let eval = evaluate_baseline_on_frozen(&mut engine, &ds1);
+    assert!(eval.evaluated_samples > 0);
+    assert_eq!(eval.frozen_manifest_digest, ds1.frozen_manifest_digest);
+    assert!(eval.overall.precision >= 0.0 && eval.overall.f05 >= 0.0);
+}

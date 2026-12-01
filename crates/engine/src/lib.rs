@@ -15,6 +15,7 @@
 
 pub mod ai;
 mod cmd;
+pub mod dataset;
 mod docx_sync;
 mod error;
 pub mod file_access;
