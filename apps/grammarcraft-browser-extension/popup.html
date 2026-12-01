@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>GrammarCraft</title>
+    <style>
+      body {
+        width: 280px;
+        margin: 0;
+        padding: 12px;
+        font: 13px/1.4 system-ui, -apple-system, sans-serif;
+        background: #0d1117;
+        color: #f0f6fc;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0 0 10px;
+      }
+      label {
+        display: block;
+        margin-top: 8px;
+        font-size: 12px;
+        color: #8b949e;
+      }
+      select {
+        width: 100%;
+        margin-top: 4px;
+        padding: 5px;
+        border-radius: 4px;
+        border: 1px solid #30363d;
+        background: #161b22;
+        color: #f0f6fc;
+      }
+      .metrics {
+        margin-top: 10px;
+        padding: 8px;
+        border-radius: 6px;
+        background: #161b22;
+        border: 1px solid #30363d;
+        font-size: 12px;
+      }
+      .note {
+        margin-top: 8px;
+        font-size: 11px;
+        color: #8b949e;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>GrammarCraft</h1>
+
+    <label>
+      Engine Mode
+      <select id="engineMode">
+        <option value="wasm">WASM (Offline Default)</option>
+        <option value="native">Desktop Native Messaging</option>
+      </select>
+    </label>
+
+    <label>
+      Language
+      <select id="lang">
+        <option value="en-US">English (US)</option>
+        <option value="en-GB">English (UK)</option>
+        <option value="pt-BR">Português (BR)</option>
+        <option value="es-ES">Español (ES)</option>
+      </select>
+    </label>
+
+    <label>
+      Audience
+      <select id="audience">
+        <option value="general">General</option>
+        <option value="specialized">Specialized</option>
+        <option value="technical_executive">Technical / Executive</option>
+      </select>
+    </label>
+
+    <label>
+      Formality
+      <select id="formality">
+        <option value="informal">Informal</option>
+        <option value="neutral">Neutral</option>
+        <option value="formal">Formal</option>
+      </select>
+    </label>
+
+    <div class="metrics" id="metrics">Focus an editable field to analyze.</div>
+    <div class="note" id="nativeStatus"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

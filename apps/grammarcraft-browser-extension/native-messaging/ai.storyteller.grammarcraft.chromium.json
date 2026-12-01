@@ -1,0 +1,9 @@
+{
+  "name": "ai.storyteller.grammarcraft",
+  "description": "GrammarCraft pure-Rust native messaging host",
+  "path": "/usr/local/bin/grammarcraft-native-messaging-host",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_EXTENSION_ID/"
+  ]
+}

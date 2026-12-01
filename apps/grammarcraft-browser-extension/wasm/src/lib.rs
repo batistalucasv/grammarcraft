@@ -1,0 +1,250 @@
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+
+use grammarcraft_core::{
+    Audience, Context, Document, Formality, IgnoredIssueSet, MAX_DOCUMENT_BYTES,
+    PersonalDictionary, Purpose, StyleGuide, WritingGoals,
+};
+use grammarcraft_rules::AnalysisEngine;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+struct AnalyzeRequest {
+    text: String,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    formality: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    inclusive_language: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct IssueDto {
+    rule_id: String,
+    category: String,
+    severity: String,
+    start: usize,
+    end: usize,
+    title: String,
+    explanation: String,
+    replacements: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AnalyzeResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flesch_reading_ease: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<Vec<IssueDto>>,
+}
+
+fn error_response(msg: impl Into<String>) -> String {
+    let resp = AnalyzeResponse {
+        ok: false,
+        error: Some(msg.into()),
+        language_tag: None,
+        score: None,
+        word_count: None,
+        flesch_reading_ease: None,
+        issues: None,
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
+fn parse_goals(req: &AnalyzeRequest) -> WritingGoals {
+    let mut goals = WritingGoals {
+        inclusive_language: req.inclusive_language,
+        ..WritingGoals::default()
+    };
+    if let Some(a) = req.audience.as_deref()
+        && let Ok(parsed) = Audience::parse(a)
+    {
+        goals.audience = parsed;
+    }
+    if let Some(f) = req.formality.as_deref()
+        && let Ok(parsed) = Formality::parse(f)
+    {
+        goals.formality = parsed;
+    }
+    if let Some(c) = req.context.as_deref()
+        && let Ok(parsed) = Context::parse(c)
+    {
+        goals.context = parsed;
+    }
+    if let Some(p) = req.purpose.as_deref()
+        && let Ok(parsed) = Purpose::parse(p)
+    {
+        goals.purpose = parsed;
+    }
+    goals
+}
+
+/// Pure-Rust JSON analyzer used by both the `wasm32` ABI and native unit tests.
+pub fn analyze_request_json(input: &str) -> String {
+    if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
+        return error_response("request exceeds maximum document bounds");
+    }
+    let req: AnalyzeRequest = match serde_json::from_str(input) {
+        Ok(r) => r,
+        Err(e) => return error_response(format!("invalid JSON request: {e}")),
+    };
+    let mut doc = Document::new();
+    if let Err(e) = doc.set_text(&req.text) {
+        return error_response(format!("document error: {e}"));
+    }
+    let goals = parse_goals(&req);
+    let mut engine = AnalysisEngine::new();
+    let report = match engine.analyze(
+        &doc,
+        req.lang.as_deref(),
+        goals,
+        &PersonalDictionary::new(),
+        &IgnoredIssueSet::new(),
+        &StyleGuide::default(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return error_response(format!("analysis error: {e}")),
+    };
+
+    let issues = report
+        .issues
+        .into_iter()
+        .map(|issue| IssueDto {
+            rule_id: issue.rule_id,
+            category: format!("{:?}", issue.category),
+            severity: format!("{:?}", issue.severity),
+            start: issue.span.start(),
+            end: issue.span.end(),
+            title: issue.title,
+            explanation: issue.explanation,
+            replacements: issue.replacements.into_iter().map(|r| r.text).collect(),
+        })
+        .collect();
+
+    let resp = AnalyzeResponse {
+        ok: true,
+        error: None,
+        language_tag: Some(report.language_tag),
+        score: Some(report.score.score),
+        word_count: Some(report.stats.words),
+        flesch_reading_ease: Some(report.readability.flesch_reading_ease),
+        issues: Some(issues),
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_abi {
+    use core::slice;
+    use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+
+    use super::analyze_request_json;
+
+    const MAX_WASM_ALLOC: usize = 2 * 1024 * 1024;
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn gc_alloc(len: usize) -> *mut u8 {
+        if len == 0 || len > MAX_WASM_ALLOC {
+            return core::ptr::null_mut();
+        }
+        let Ok(layout) = Layout::from_size_align(len, 1) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `len > 0` and alignment is 1.
+        unsafe { std_alloc(layout) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn gc_dealloc(ptr: *mut u8, len: usize) {
+        if ptr.is_null() || len == 0 || len > MAX_WASM_ALLOC {
+            return;
+        }
+        if let Ok(layout) = Layout::from_size_align(len, 1) {
+            // SAFETY: caller passes pointer/length previously returned by `gc_alloc` or `gc_analyze_json`.
+            unsafe { std_dealloc(ptr, layout) };
+        }
+    }
+
+    /// Reads UTF-8 JSON from `(ptr, len)` and returns `(out_ptr << 32) | out_len`.
+    /// Caller must release the returned buffer with `gc_dealloc(out_ptr, out_len)`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn gc_analyze_json(ptr: *const u8, len: usize) -> u64 {
+        let out = if ptr.is_null() || len == 0 || len > MAX_WASM_ALLOC {
+            super::error_response("invalid WASM input pointer or length")
+        } else {
+            // SAFETY: caller provides a valid readable buffer of `len` bytes allocated via `gc_alloc`.
+            let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+            match core::str::from_utf8(bytes) {
+                Ok(text) => analyze_request_json(text),
+                Err(_) => super::error_response("input is not valid UTF-8"),
+            }
+        };
+        let bytes = out.as_bytes();
+        let out_ptr = gc_alloc(bytes.len());
+        if out_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: `out_ptr` was just allocated with `bytes.len()` bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+        }
+        ((out_ptr as u64) << 32) | (bytes.len() as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze_request_json;
+    use serde_json::Value;
+
+    #[test]
+    fn analyzes_english_and_portuguese_requests() {
+        let en = analyze_request_json(
+            r#"{"text":"This are very unique and was written by the team.","lang":"en-US"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&en).expect("valid json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["language_tag"], "en-US");
+        let issues = parsed["issues"].as_array().expect("issues array");
+        assert!(!issues.is_empty(), "expected issues: {parsed}");
+
+        let pt =
+            analyze_request_json(r#"{"text":"Ficou cada vez mas claro a anos.","lang":"pt-BR"}"#);
+        let parsed_pt: Value = serde_json::from_str(&pt).expect("valid json");
+        assert_eq!(parsed_pt["ok"], true);
+        let pt_issues = parsed_pt["issues"].as_array().expect("issues array");
+        assert_eq!(pt_issues.len(), 2, "expected 2 deduped issues: {parsed_pt}");
+    }
+
+    #[test]
+    fn rejects_invalid_json_cleanly() {
+        let out = analyze_request_json("{not-json");
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["ok"], false);
+        assert!(parsed["error"].as_str().is_some());
+    }
+}

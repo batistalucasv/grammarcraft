@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+exclude = ["apps/grammarcraft-browser-extension"]
 default-members = ["crates/*", "apps/grammarcraft", "apps/grammarcraft-cli", "xtask"]
 
 [workspace.package]

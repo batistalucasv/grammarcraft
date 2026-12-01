@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "GrammarCraft Writing Assistant",
+  "version": "0.1.0",
+  "description": "Offline-first pure-Rust (WASM) writing assistant with optional GrammarCraft Desktop Native Messaging.",
+  "permissions": [
+    "storage"
+  ],
+  "optional_permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "GrammarCraft",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "grammarcraft@storyteller.ai",
+      "strict_min_version": "109.0"
+    }
+  }
+}
