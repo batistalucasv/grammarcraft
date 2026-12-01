@@ -2,7 +2,7 @@
 //! `rten` ONNX two-head runner, staged training/distillation/quantization orchestration,
 //! baseline-vs-hybrid F0.5 reporting, and CPU latency/memory benchmarking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -10,11 +10,14 @@ use std::time::Instant;
 
 use craft_atomic::atomic_write;
 use grammarcraft_core::{
-    Document, Formality, IgnoredIssueSet, MAX_DOCUMENT_BYTES, PersonalDictionary, StyleGuide,
+    Confidence, Document, Formality, IgnoredIssueKey, IgnoredIssueSet, IssueCategory, IssueId,
+    MAX_DOCUMENT_BYTES, PersonalDictionary, Replacement, Severity, StyleGuide, TextSpan,
     WritingGoals,
 };
 use grammarcraft_rules::AnalysisEngine;
-use grammarcraft_rules::edit_tags::EditF05Metrics;
+use grammarcraft_rules::edit_tags::{
+    EditF05Metrics, GectorEditTag, apply_edit_pass, detokenize_gector, tokenize_gector,
+};
 use grammarcraft_rules::gector_model::{
     CompactGectorTagger, DecodedPass, DistillationConfig, GectorCalibrationConfig,
     GectorInferenceResult, QuantizedFeatureRow, QuantizedGectorTagger, StagedTrainConfig,
@@ -280,6 +283,572 @@ impl RtenGectorOnnxRunner {
             &detect_probs,
             calibration,
         ))
+    }
+
+    /// Executes a Transformer GECToR ONNX forward pass (`input_ids: [1, subwords]`,
+    /// `attention_mask: [1, subwords]`) and aligns first-subword logits back to word slots.
+    pub fn run_transformer_pass(
+        &self,
+        input_ids_t: Tensor<i32>,
+        attention_mask_t: Tensor<i32>,
+        word_positions: &[Option<usize>],
+        calibration: GectorCalibrationConfig,
+    ) -> Result<DecodedPass, CmdError> {
+        let input_ids = self.model.input_ids();
+        let output_ids = self.model.output_ids();
+        let first_in = *input_ids
+            .first()
+            .ok_or_else(|| CmdError::Failed("ONNX model has no input nodes".to_owned()))?;
+        let second_in = *input_ids.get(1).ok_or_else(|| {
+            CmdError::Failed("ONNX model missing attention_mask input".to_owned())
+        })?;
+        if output_ids.is_empty() {
+            return Err(CmdError::Failed(
+                "ONNX model has no output nodes".to_owned(),
+            ));
+        }
+
+        let outputs = self
+            .model
+            .run(
+                vec![
+                    (first_in, input_ids_t.into()),
+                    (second_in, attention_mask_t.into()),
+                ],
+                output_ids,
+                None,
+            )
+            .map_err(|err| CmdError::Failed(format!("rten Transformer execution failed: {err}")))?;
+
+        let edit_view = outputs
+            .first()
+            .and_then(|v| v.as_tensor_view::<f32>())
+            .ok_or_else(|| {
+                CmdError::Failed("ONNX edit_logits output is not a float32 tensor".to_owned())
+            })?;
+        let vocab_size = self.vocab.len();
+        let flat_edits: Vec<f32> = edit_view.iter().copied().collect();
+        if vocab_size == 0 || !flat_edits.len().is_multiple_of(vocab_size) {
+            return Err(CmdError::Failed(format!(
+                "edit_logits length {} is not divisible by vocab size {vocab_size}",
+                flat_edits.len()
+            )));
+        }
+        let subword_len = flat_edits.len() / vocab_size;
+        let subword_logits: Vec<&[f32]> = flat_edits.chunks_exact(vocab_size).collect();
+        let subword_dets: Vec<f32> =
+            if let Some(det_view) = outputs.get(1).and_then(|v| v.as_tensor_view::<f32>()) {
+                det_view.iter().copied().take(subword_len).collect()
+            } else {
+                Vec::new()
+            };
+
+        let mut keep_default = vec![-10.0_f32; vocab_size];
+        if let Some(slot) = keep_default.get_mut(self.keep_index) {
+            *slot = 10.0;
+        }
+        let mut word_edit_logits = Vec::with_capacity(word_positions.len());
+        let mut word_detect_probs = Vec::with_capacity(word_positions.len());
+        for pos in word_positions {
+            if let Some(idx) = *pos
+                && let Some(logits_slice) = subword_logits.get(idx)
+            {
+                let vec_logits = logits_slice.to_vec();
+                let det_p = subword_dets.get(idx).copied().unwrap_or_else(|| {
+                    let probs = grammarcraft_rules::gector_model::softmax(&vec_logits);
+                    1.0 - probs.get(self.keep_index).copied().unwrap_or(1.0)
+                });
+                word_edit_logits.push(vec_logits);
+                word_detect_probs.push(det_p);
+            } else {
+                word_edit_logits.push(keep_default.clone());
+                word_detect_probs.push(0.0);
+            }
+        }
+
+        Ok(decode_two_head_logits(
+            &self.vocab,
+            self.keep_index,
+            &word_edit_logits,
+            &word_detect_probs,
+            calibration,
+        ))
+    }
+}
+
+const MAX_VOCAB_TXT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Pure-Rust WordPiece tokenizer matching HuggingFace `BertTokenizer` / `DistilBertTokenizer`
+/// (`vocab.txt`), keeping zero `unsafe` and bounded allocations.
+#[derive(Debug, Clone)]
+pub struct WordPieceTokenizer {
+    vocab: HashMap<String, i32>,
+    cls_id: i32,
+    sep_id: i32,
+    unk_id: i32,
+    do_lower_case: bool,
+    max_length: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedWordPiece {
+    pub input_ids: Vec<i32>,
+    pub attention_mask: Vec<i32>,
+    pub word_positions: Vec<Option<usize>>,
+}
+
+impl WordPieceTokenizer {
+    pub fn from_vocab_str(
+        raw: &str,
+        cls_id: i32,
+        sep_id: i32,
+        unk_id: i32,
+        do_lower_case: bool,
+        max_length: usize,
+    ) -> Self {
+        let mut vocab = HashMap::new();
+        for (idx, line) in raw.lines().enumerate() {
+            if let Ok(id) = i32::try_from(idx) {
+                vocab.insert(line.to_owned(), id);
+            }
+        }
+        Self {
+            vocab,
+            cls_id,
+            sep_id,
+            unk_id,
+            do_lower_case,
+            max_length: max_length.clamp(8, 512),
+        }
+    }
+
+    pub fn from_vocab_file(
+        path: &Path,
+        cls_id: i32,
+        sep_id: i32,
+        unk_id: i32,
+        do_lower_case: bool,
+        max_length: usize,
+    ) -> Result<Self, CmdError> {
+        let file = File::open(path).map_err(|err| {
+            CmdError::Failed(format!(
+                "failed opening WordPiece vocab `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        let limit = u64::try_from(MAX_VOCAB_TXT_BYTES + 1).unwrap_or(u64::MAX);
+        let mut raw = String::new();
+        file.take(limit).read_to_string(&mut raw).map_err(|err| {
+            CmdError::Failed(format!(
+                "failed reading WordPiece vocab `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        if raw.len() > MAX_VOCAB_TXT_BYTES {
+            return Err(CmdError::Params(format!(
+                "WordPiece vocab `{}` exceeds {MAX_VOCAB_TXT_BYTES} bytes",
+                path.display()
+            )));
+        }
+        Ok(Self::from_vocab_str(
+            &raw,
+            cls_id,
+            sep_id,
+            unk_id,
+            do_lower_case,
+            max_length,
+        ))
+    }
+
+    /// Encodes `words` (`["$START", ...tokens]`) into `[CLS] ... [SEP]` and returns the index of
+    /// the first subword corresponding to each input word.
+    pub fn encode_words(&self, words: &[String]) -> EncodedWordPiece {
+        let mut input_ids = Vec::with_capacity(self.max_length.min(words.len() * 2 + 2));
+        let mut word_positions = vec![None; words.len()];
+        input_ids.push(self.cls_id);
+        let limit = self.max_length.saturating_sub(1);
+
+        for (w_idx, word) in words.iter().enumerate() {
+            if input_ids.len() >= limit {
+                break;
+            }
+            let pieces = self.tokenize_word(word);
+            if pieces.is_empty() {
+                continue;
+            }
+            word_positions[w_idx] = Some(input_ids.len());
+            for piece_id in pieces {
+                if input_ids.len() >= limit {
+                    break;
+                }
+                input_ids.push(piece_id);
+            }
+        }
+        input_ids.push(self.sep_id);
+        let attention_mask = vec![1_i32; input_ids.len()];
+        EncodedWordPiece {
+            input_ids,
+            attention_mask,
+            word_positions,
+        }
+    }
+
+    fn tokenize_word(&self, raw: &str) -> Vec<i32> {
+        let normalized = if self.do_lower_case {
+            raw.to_lowercase()
+        } else {
+            raw.to_owned()
+        };
+        if normalized.is_empty() {
+            return Vec::new();
+        }
+        if let Some(&id) = self.vocab.get(&normalized) {
+            return vec![id];
+        }
+        let chars: Vec<char> = normalized.chars().collect();
+        if chars.len() > 100 {
+            return vec![self.unk_id];
+        }
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        while start < chars.len() {
+            let mut end = chars.len();
+            let mut found = None;
+            while start < end {
+                let slice: String = chars[start..end].iter().collect();
+                let candidate = if start > 0 {
+                    format!("##{slice}")
+                } else {
+                    slice
+                };
+                if let Some(&id) = self.vocab.get(&candidate) {
+                    found = Some(id);
+                    break;
+                }
+                end -= 1;
+            }
+            if let Some(id) = found {
+                out.push(id);
+                start = end;
+            } else {
+                return vec![self.unk_id];
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TokenizerMetaJson {
+    pub cls_id: i32,
+    pub sep_id: i32,
+    pub unk_id: i32,
+    #[serde(default)]
+    pub do_lower_case: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CalibrationMetaJson {
+    pub keep_bias: f32,
+    pub min_error_prob: f32,
+    pub min_edit_confidence: f32,
+    pub max_iterations: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GectorOnnxMeta {
+    pub schema_version: u32,
+    pub model_id: String,
+    pub lang: String,
+    pub encoder: String,
+    pub spdx_license: String,
+    pub onnx_filename: String,
+    pub onnx_sha256: String,
+    pub vocab_filename: String,
+    pub max_length: usize,
+    pub keep_index: usize,
+    pub vocab: Vec<String>,
+    pub tokenizer: TokenizerMetaJson,
+    pub calibration: CalibrationMetaJson,
+}
+
+/// Loaded specialist Transformer GECToR ONNX bundle (PT-BR or EN) exported by Colab/PyTorch.
+pub struct GectorOnnxSpecialist {
+    meta: GectorOnnxMeta,
+    tokenizer: WordPieceTokenizer,
+    runner: RtenGectorOnnxRunner,
+}
+
+impl std::fmt::Debug for GectorOnnxSpecialist {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GectorOnnxSpecialist")
+            .field("model_id", &self.meta.model_id)
+            .field("lang", &self.meta.lang)
+            .field("encoder", &self.meta.encoder)
+            .field("model_bytes", &self.runner.model_bytes())
+            .finish()
+    }
+}
+
+impl GectorOnnxSpecialist {
+    /// Loads and SHA-256-verifies a specialist ONNX bundle directory (`gector_meta.json`,
+    /// `vocab.txt`, and `<model-id>-int8.onnx`).
+    pub fn load_bundle_dir(dir: &Path) -> Result<Self, CmdError> {
+        let meta_path = dir.join("gector_meta.json");
+        let raw = read_bounded_artifact_string(&meta_path)?;
+        let meta: GectorOnnxMeta = serde_json::from_str(&raw)
+            .map_err(|err| CmdError::Params(format!("invalid gector_meta.json: {err}")))?;
+        if meta.schema_version != 1 {
+            return Err(CmdError::Params(format!(
+                "unsupported gector_meta schema_version {}",
+                meta.schema_version
+            )));
+        }
+        validate_safe_bundle_filename(&meta.onnx_filename)?;
+        validate_safe_bundle_filename(&meta.vocab_filename)?;
+        crate::onnx_manifest::validate_permissive_spdx(&meta.spdx_license)?;
+
+        let onnx_path = dir.join(&meta.onnx_filename);
+        let vocab_path = dir.join(&meta.vocab_filename);
+        let runner = RtenGectorOnnxRunner::load(
+            &onnx_path,
+            Some(&meta.onnx_sha256),
+            meta.vocab.clone(),
+            meta.keep_index,
+        )?;
+        let tokenizer = WordPieceTokenizer::from_vocab_file(
+            &vocab_path,
+            meta.tokenizer.cls_id,
+            meta.tokenizer.sep_id,
+            meta.tokenizer.unk_id,
+            meta.tokenizer.do_lower_case,
+            meta.max_length,
+        )?;
+        Ok(Self {
+            meta,
+            tokenizer,
+            runner,
+        })
+    }
+
+    pub fn lang(&self) -> &str {
+        &self.meta.lang
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.meta.model_id
+    }
+
+    pub fn calibration(&self) -> GectorCalibrationConfig {
+        GectorCalibrationConfig {
+            keep_bias: self.meta.calibration.keep_bias,
+            min_error_prob: self.meta.calibration.min_error_prob,
+            min_edit_confidence: self.meta.calibration.min_edit_confidence,
+            max_iterations: self.meta.calibration.max_iterations.clamp(1, 3),
+        }
+    }
+
+    pub fn infer_sentence(
+        &self,
+        text: &str,
+        calibration_override: Option<GectorCalibrationConfig>,
+    ) -> Result<GectorInferenceResult, CmdError> {
+        if text.len() > MAX_DOCUMENT_BYTES {
+            return Err(CmdError::Params(format!(
+                "ONNX specialist input exceeds MAX_DOCUMENT_BYTES ({MAX_DOCUMENT_BYTES})"
+            )));
+        }
+        let cfg = calibration_override.unwrap_or_else(|| self.calibration());
+        let max_iters = cfg.max_iterations.clamp(1, 3);
+        let mut current: Vec<String> = tokenize_gector(text).into_iter().map(|t| t.text).collect();
+        let mut passes = Vec::new();
+        let mut converged = false;
+        let mut max_err_prob = 0.0_f32;
+
+        for _ in 0..max_iters {
+            let decoded = self.run_tokens_pass(&current, cfg)?;
+            max_err_prob = max_err_prob.max(decoded.sentence_error_prob);
+            let all_keep = decoded.tags.iter().all(GectorEditTag::is_keep);
+            let next = apply_edit_pass(&current, &decoded.tags);
+            passes.push(decoded);
+            if all_keep || next == current {
+                converged = true;
+                break;
+            }
+            current = next;
+        }
+
+        Ok(GectorInferenceResult {
+            source: text.to_owned(),
+            corrected: detokenize_gector(&current),
+            iterations_run: passes.len(),
+            converged,
+            max_sentence_error_prob: max_err_prob,
+            passes,
+        })
+    }
+
+    pub fn infer_to_json(
+        &self,
+        text: &str,
+        calibration_override: Option<GectorCalibrationConfig>,
+    ) -> Result<Value, CmdError> {
+        let cfg = calibration_override.unwrap_or_else(|| self.calibration());
+        let res = self.infer_sentence(text, Some(cfg))?;
+        Ok(format_infer_result(res, cfg, "onnx_transformer_int8"))
+    }
+
+    /// Merges non-overlapping `model.gector.onnx` suggestions into an existing [`AnalysisReport`]
+    /// strictly below spelling and deterministic rule priority (`Spelling > Rule > Model`).
+    pub fn merge_into_report(
+        &self,
+        text: &str,
+        report: &mut grammarcraft_rules::AnalysisReport,
+        personal_dict: &PersonalDictionary,
+        ignored: &IgnoredIssueSet,
+    ) -> Result<(), CmdError> {
+        let tokens = tokenize_gector(text);
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let surface: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
+        let decoded = self.run_tokens_pass(&surface, self.calibration())?;
+        if decoded.gated_by_min_error_prob {
+            return Ok(());
+        }
+        let is_pt = self.meta.lang.starts_with("pt");
+        let mut next_id = report
+            .issues
+            .iter()
+            .map(|i| i.id.get())
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+
+        for (idx, tok) in tokens.iter().enumerate() {
+            let Some(tag) = decoded.tags.get(idx + 1) else {
+                continue;
+            };
+            if tag.is_keep() {
+                continue;
+            }
+            let Some((start, end, replacement)) =
+                onnx_span_and_replacement(text, tok.byte_start, tok.byte_end, &tok.text, tag)
+            else {
+                continue;
+            };
+            if report
+                .issues
+                .iter()
+                .any(|existing| existing.span.start() < end && start < existing.span.end())
+            {
+                continue;
+            }
+            let Ok(span) = TextSpan::new(text, start, end) else {
+                continue;
+            };
+            let snippet = span.slice(text).unwrap_or("");
+            if personal_dict.contains(snippet) {
+                continue;
+            }
+            if let Ok(key) = IgnoredIssueKey::new("model.gector.onnx", start, snippet)
+                && ignored.is_ignored(&key)
+            {
+                continue;
+            }
+            let conf_p = decoded.tag_confidences.get(idx + 1).copied().unwrap_or(0.5);
+            let confidence = if conf_p >= 0.80 {
+                Confidence::High
+            } else if conf_p >= 0.55 {
+                Confidence::Medium
+            } else {
+                Confidence::Low
+            };
+            let (title, explanation) = if is_pt {
+                (
+                    "Correção gramatical (Transformer INT8)".to_owned(),
+                    format!("Substituir por `{replacement}` conforme o contexto da frase."),
+                )
+            } else {
+                (
+                    "Grammar correction (INT8 Transformer)".to_owned(),
+                    format!("Replace with `{replacement}` based on sentence context."),
+                )
+            };
+            report.issues.push(grammarcraft_core::Issue {
+                id: IssueId::from_raw(next_id),
+                rule_id: "model.gector.onnx".to_owned(),
+                category: IssueCategory::SpellingAndGrammar,
+                severity: Severity::Warning,
+                confidence,
+                span,
+                title,
+                explanation,
+                replacements: vec![Replacement::new(replacement)],
+            });
+            next_id = next_id.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn run_tokens_pass(
+        &self,
+        tokens: &[String],
+        cfg: GectorCalibrationConfig,
+    ) -> Result<DecodedPass, CmdError> {
+        let mut words = Vec::with_capacity(tokens.len() + 1);
+        words.push("$START".to_owned());
+        words.extend(tokens.iter().cloned());
+        let encoded = self.tokenizer.encode_words(&words);
+        let seq_len = encoded.input_ids.len();
+        let ids_t = Tensor::from_data(&[1, seq_len], encoded.input_ids);
+        let mask_t = Tensor::from_data(&[1, seq_len], encoded.attention_mask);
+        self.runner
+            .run_transformer_pass(ids_t, mask_t, &encoded.word_positions, cfg)
+    }
+}
+
+fn validate_safe_bundle_filename(name: &str) -> Result<(), CmdError> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.starts_with('.')
+    {
+        return Err(CmdError::Params(format!(
+            "unsafe bundle filename `{name}` in gector_meta.json"
+        )));
+    }
+    Ok(())
+}
+
+fn onnx_span_and_replacement(
+    text: &str,
+    byte_start: usize,
+    byte_end: usize,
+    tok_text: &str,
+    tag: &GectorEditTag,
+) -> Option<(usize, usize, String)> {
+    match tag {
+        GectorEditTag::Keep => None,
+        GectorEditTag::Replace(rep) => Some((byte_start, byte_end, rep.clone())),
+        GectorEditTag::Transform(tr) => Some((byte_start, byte_end, tr.apply(tok_text)?)),
+        GectorEditTag::Delete => {
+            let mut start = byte_start;
+            if start > 0 && text.as_bytes().get(start - 1) == Some(&b' ') {
+                start -= 1;
+            }
+            Some((start, byte_end, String::new()))
+        }
+        GectorEditTag::Append(ins) => {
+            let is_punct = matches!(ins.as_str(), "." | "," | ";" | ":" | "!" | "?" | ")");
+            let rep = if is_punct {
+                format!("{tok_text}{ins}")
+            } else {
+                format!("{tok_text} {ins}")
+            };
+            Some((byte_start, byte_end, rep))
+        }
     }
 }
 

@@ -51,6 +51,8 @@ struct ApiConfig {
     mode: ApiMode,
     model_profile: Option<String>,
     model_file: Option<String>,
+    onnx_pt_dir: Option<String>,
+    onnx_en_dir: Option<String>,
 }
 
 enum ApiMode {
@@ -58,21 +60,37 @@ enum ApiMode {
     Listen { addr: SocketAddr, token: String },
 }
 
-fn build_session(model_profile: Option<&str>, model_file: Option<&str>) -> Result<Session, String> {
+fn build_session(cfg: &ApiConfig) -> Result<Session, String> {
     let mut session = Session::new();
+    let env_pt = std::env::var("GRAMMARCRAFT_ONNX_PT_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let env_en = std::env::var("GRAMMARCRAFT_ONNX_EN_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if let Some(dir) = cfg.onnx_pt_dir.as_deref().or(env_pt.as_deref()) {
+        session
+            .load_onnx_specialist_bundle(Path::new(dir))
+            .map_err(|e| format!("failed loading PT-BR ONNX specialist bundle `{dir}`: {e}"))?;
+    }
+    if let Some(dir) = cfg.onnx_en_dir.as_deref().or(env_en.as_deref()) {
+        session
+            .load_onnx_specialist_bundle(Path::new(dir))
+            .map_err(|e| format!("failed loading EN ONNX specialist bundle `{dir}`: {e}"))?;
+    }
     let env_file = std::env::var("GRAMMARCRAFT_MODEL_FILE")
         .ok()
         .filter(|v| !v.trim().is_empty());
     let env_profile = std::env::var("GRAMMARCRAFT_MODEL_PROFILE")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    if let Some(path) = model_file.or(env_file.as_deref()) {
+    if let Some(path) = cfg.model_file.as_deref().or(env_file.as_deref()) {
         session
             .load_gector_artifact_file(Path::new(path))
             .map_err(|e| format!("failed loading GECToR model file `{path}`: {e}"))?;
         return Ok(session);
     }
-    if let Some(profile) = model_profile.or(env_profile.as_deref()) {
+    if let Some(profile) = cfg.model_profile.as_deref().or(env_profile.as_deref()) {
         session
             .run("ai.selectModel", &json!({ "profile": profile }))
             .map_err(|e| format!("failed selecting model profile `{profile}`: {e}"))?;
@@ -82,7 +100,7 @@ fn build_session(model_profile: Option<&str>, model_file: Option<&str>) -> Resul
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let cfg = parse_args(args)?;
-    let session = build_session(cfg.model_profile.as_deref(), cfg.model_file.as_deref())?;
+    let session = build_session(&cfg)?;
     match cfg.mode {
         ApiMode::Stdio => {
             let stdin = io::stdin();
@@ -105,6 +123,8 @@ fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
     let mut token_file: Option<String> = None;
     let mut model_profile: Option<String> = None;
     let mut model_file: Option<String> = None;
+    let mut onnx_pt_dir: Option<String> = None;
+    let mut onnx_en_dir: Option<String> = None;
     let mut saw_stdio = false;
     let mut i = 0usize;
     while let Some(arg) = args.get(i).map(String::as_str) {
@@ -157,6 +177,20 @@ fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
                 model_file = Some(raw.clone());
                 i += 2;
             }
+            "--onnx-pt-dir" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing directory after `--onnx-pt-dir`".to_owned())?;
+                onnx_pt_dir = Some(raw.clone());
+                i += 2;
+            }
+            "--onnx-en-dir" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing directory after `--onnx-en-dir`".to_owned())?;
+                onnx_en_dir = Some(raw.clone());
+                i += 2;
+            }
             other => {
                 return Err(format!(
                     "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN> [--model <PROFILE>] [--model-file <PATH>]`)"
@@ -175,6 +209,8 @@ fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
             mode: ApiMode::Stdio,
             model_profile,
             model_file,
+            onnx_pt_dir,
+            onnx_en_dir,
         });
     };
     let resolved_token = match (token, token_file) {
@@ -199,6 +235,8 @@ fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
         },
         model_profile,
         model_file,
+        onnx_pt_dir,
+        onnx_en_dir,
     })
 }
 
@@ -494,6 +532,7 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
                 "model_profile": session.selected_model_profile().as_str(),
                 "gector_active": session.has_gector_tagger(),
                 "gector_quantized": session.gector_is_quantized(),
+                "onnx_specialists": session.loaded_onnx_specialists(),
             }),
         );
     }

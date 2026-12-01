@@ -47,7 +47,7 @@ pub use os_bridge::{
 };
 pub use wordcraft_bridge::WordCraftControlBridge;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use grammarcraft_core::{
     AiProposal, CitationValidationIssue, Document, IgnoredIssueSet, MAX_UNDO_STEPS,
@@ -84,6 +84,7 @@ pub struct Session {
     snippets: SnippetCatalog,
     engine: AnalysisEngine,
     clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer,
+    onnx_specialists: BTreeMap<String, gector_onnx::GectorOnnxSpecialist>,
     undo_stack: VecDeque<HistorySnapshot>,
     redo_stack: VecDeque<HistorySnapshot>,
     last_report: Option<AnalysisReport>,
@@ -109,6 +110,7 @@ impl Default for Session {
             snippets: SnippetCatalog::new(),
             engine: AnalysisEngine::new(),
             clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer::new(),
+            onnx_specialists: BTreeMap::new(),
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
             last_report: None,
@@ -287,6 +289,40 @@ impl Session {
                     .set_quantized_gector_tagger(Some(a.to_tagger()?));
                 self.ai.selected_profile = crate::LocalModelProfile::GectorCompactInt8;
             }
+        }
+        Ok(())
+    }
+
+    /// Loads a specialized Transformer ONNX bundle directory (`gector_meta.json`, `vocab.txt`,
+    /// `<model>-int8.onnx`) for its declared language family (`pt` or `en`).
+    pub fn load_onnx_specialist_bundle(
+        &mut self,
+        dir: &std::path::Path,
+    ) -> Result<String, CmdError> {
+        let specialist = gector_onnx::GectorOnnxSpecialist::load_bundle_dir(dir)?;
+        let key = lang_family_key(specialist.lang()).to_owned();
+        let label = format!("{} ({})", specialist.model_id(), specialist.lang());
+        self.onnx_specialists.insert(key, specialist);
+        self.last_report = None;
+        Ok(label)
+    }
+
+    pub fn loaded_onnx_specialists(&self) -> Vec<String> {
+        self.onnx_specialists
+            .values()
+            .map(|s| format!("{} ({})", s.model_id(), s.lang()))
+            .collect()
+    }
+
+    fn merge_onnx_specialist_for(
+        &self,
+        lang: &str,
+        text: &str,
+        report: &mut AnalysisReport,
+    ) -> Result<(), CmdError> {
+        let key = lang_family_key(lang);
+        if let Some(specialist) = self.onnx_specialists.get(key) {
+            specialist.merge_into_report(text, report, &self.personal_dict, &self.ignored)?;
         }
         Ok(())
     }
@@ -490,7 +526,7 @@ impl Session {
             }
         }
         if self.last_report.is_none() {
-            let report = self.engine.analyze(
+            let mut report = self.engine.analyze(
                 &self.doc,
                 Some(&self.language_tag),
                 self.goals,
@@ -498,6 +534,7 @@ impl Session {
                 &self.ignored,
                 &self.style_guide,
             )?;
+            self.merge_onnx_specialist_for(&self.language_tag, self.doc.text(), &mut report)?;
             self.last_report = Some(report);
         }
         let report = self
@@ -533,7 +570,7 @@ impl Session {
                 };
                 let mut doc = Document::new();
                 doc.set_text(text)?;
-                let rep = self.engine.analyze(
+                let mut rep = self.engine.analyze(
                     &doc,
                     Some(&lang),
                     self.goals,
@@ -541,6 +578,7 @@ impl Session {
                     &self.ignored,
                     &self.style_guide,
                 )?;
+                self.merge_onnx_specialist_for(&lang, text, &mut rep)?;
                 (rep, text.to_owned())
             }
             None if fast_only => {
@@ -584,7 +622,7 @@ impl Session {
         };
         let mut doc = Document::new();
         doc.set_text(text)?;
-        let report = self.engine.analyze_fast(
+        let mut report = self.engine.analyze_fast(
             &doc,
             Some(&lang),
             self.goals,
@@ -592,6 +630,7 @@ impl Session {
             &self.ignored,
             &self.style_guide,
         )?;
+        self.merge_onnx_specialist_for(&lang, text, &mut report)?;
         Ok((report, text.to_owned()))
     }
 
@@ -677,3 +716,19 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+fn lang_family_key(lang: &str) -> &str {
+    let low = lang.trim();
+    if low.len() >= 2 {
+        if low[..2].eq_ignore_ascii_case("pt") {
+            return "pt";
+        }
+        if low[..2].eq_ignore_ascii_case("en") {
+            return "en";
+        }
+        if low[..2].eq_ignore_ascii_case("es") {
+            return "es";
+        }
+    }
+    low
+}
