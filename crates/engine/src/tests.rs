@@ -1770,3 +1770,395 @@ fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn style_preset_and_export_import_validate_bounds_confinement_and_undo() {
+    let mut session = Session::new();
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({ "text": "We utilize json prior to review." }),
+    )
+    .expect("set text");
+
+    for (preset, min_rules) in [
+        ("academic", 6),
+        ("marketing", 5),
+        ("concise", 6),
+        ("technical", 6),
+    ] {
+        let res =
+            run(&mut session, "style.preset", json!({ "preset": preset })).expect("apply preset");
+        assert_eq!(res["preset"], preset);
+        assert!(
+            res["count"].as_u64().is_some_and(|n| n >= min_rules),
+            "preset {preset} rule count"
+        );
+    }
+
+    let report =
+        run(&mut session, "review.check", json!({})).expect("review with technical preset");
+    assert!(
+        report["issues"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|i| i["category"] == "style_guide")),
+        "technical preset must flag style issues"
+    );
+
+    let bad_preset = run(&mut session, "style.preset", json!({ "preset": "bogus" }))
+        .expect_err("invalid preset must fail");
+    assert!(matches!(bad_preset, CmdError::Params(_)));
+    assert_eq!(session.style_guide().len(), 6);
+
+    let exported = run(&mut session, "style.export", json!({})).expect("export in-memory JSON");
+    let exported_json = exported["json"].as_str().expect("json string").to_owned();
+    assert_eq!(exported["count"], 6);
+    assert!(exported["bytes"].as_u64().is_some_and(|b| b > 0));
+
+    // Malformed, oversized, duplicate-ID, and ambiguous imports fail with Params.
+    assert!(matches!(
+        run(&mut session, "style.import", json!({ "json": "" })),
+        Err(CmdError::Params(_))
+    ));
+    assert!(matches!(
+        run(&mut session, "style.import", json!({ "json": "{bad" })),
+        Err(CmdError::Params(_))
+    ));
+    assert!(matches!(
+        run(
+            &mut session,
+            "style.import",
+            json!({ "json": r#"{"version":99,"rules":[]}"# })
+        ),
+        Err(CmdError::Params(_))
+    ));
+    let oversized = "x".repeat(2 * 1024 * 1024 + 1);
+    assert!(matches!(
+        run(&mut session, "style.import", json!({ "json": oversized })),
+        Err(CmdError::Params(_))
+    ));
+    let duplicate_json = r#"{"version":1,"rules":[{"id":"dup","kind":{"type":"preferred_term","discouraged":"utilize","preferred":"use","rationale":"a"}},{"id":"dup","kind":{"type":"preferred_term","discouraged":"prior to","preferred":"before","rationale":"b"}}]}"#;
+    assert!(matches!(
+        run(
+            &mut session,
+            "style.import",
+            json!({ "json": duplicate_json })
+        ),
+        Err(CmdError::Params(_))
+    ));
+    assert!(matches!(
+        run(
+            &mut session,
+            "style.import",
+            json!({ "path": "a.json", "json": exported_json })
+        ),
+        Err(CmdError::Params(_))
+    ));
+
+    // File export/import enforces AutomationRoots and supports undo.
+    let base = std::env::temp_dir().join(format!("gc-style-io-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let read_dir = base.join("read");
+    let write_dir = base.join("write");
+    let outside_dir = base.join("outside");
+    std::fs::create_dir_all(&read_dir).expect("read dir");
+    std::fs::create_dir_all(&write_dir).expect("write dir");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    let roots = AutomationRoots::new(Some(&read_dir), Some(&write_dir))
+        .expect("roots")
+        .expect("some");
+
+    file_access::confine(Some(&roots), || {
+        let outside_file = outside_dir.join("guide.json");
+        assert!(matches!(
+            run(
+                &mut session,
+                "style.export",
+                json!({ "path": outside_file.to_string_lossy() })
+            ),
+            Err(CmdError::Failed(_))
+        ));
+
+        let exported_file = write_dir.join("guide.json");
+        let file_res = run(
+            &mut session,
+            "style.export",
+            json!({ "path": exported_file.to_string_lossy() }),
+        )
+        .expect("confined export succeeds");
+        assert_eq!(file_res["count"], 6);
+
+        let readable_file = read_dir.join("guide.json");
+        std::fs::copy(&exported_file, &readable_file).expect("copy to read root");
+        std::fs::copy(&exported_file, &outside_file).expect("copy to outside");
+
+        run(&mut session, "style.preset", json!({ "preset": "concise" }))
+            .expect("switch to concise");
+        let imported = run(
+            &mut session,
+            "style.import",
+            json!({ "path": readable_file.to_string_lossy() }),
+        )
+        .expect("confined import succeeds");
+        assert_eq!(imported["imported"], 6);
+        assert_eq!(imported["source"], "path");
+        assert_eq!(session.style_guide().len(), 6);
+
+        assert!(matches!(
+            run(
+                &mut session,
+                "style.import",
+                json!({ "path": outside_file.to_string_lossy() })
+            ),
+            Err(CmdError::Failed(_))
+        ));
+    });
+
+    run(
+        &mut session,
+        "style.import",
+        json!({ "json": r#"{"version":1,"rules":[]}"# }),
+    )
+    .expect("import empty guide");
+    assert_eq!(session.style_guide().len(), 0);
+    run(&mut session, "history.undo", json!({})).expect("undo import");
+    assert_eq!(session.style_guide().len(), 6);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn local_offline_translator_expands_workplace_clauses_lexicon_and_preserves_cloud_fallback() {
+    use crate::translate::LocalOfflineTranslator;
+
+    // Workplace exact PHRASEBOOK matches across PT-BR, EN, and ES.
+    let (src, out) = LocalOfflineTranslator::translate("O prazo é amanhã.", None, "en")
+        .expect("PT workplace phrase");
+    assert_eq!(src, "pt");
+    assert_eq!(out, "The deadline is tomorrow.");
+
+    let (src, out) = LocalOfflineTranslator::translate("Vamos começar a reunião.", None, "es")
+        .expect("PT->ES phrase");
+    assert_eq!(src, "pt");
+    assert_eq!(out, "Empecemos la reunión.");
+
+    let (src, out) =
+        LocalOfflineTranslator::translate("Please review the document.", Some("en"), "pt-BR")
+            .expect("EN->PT phrase");
+    assert_eq!(src, "en");
+    assert_eq!(out, "Por favor, revise o documento.");
+
+    // Multi-segment clause + WORD_LEXICON fallback preserving punctuation, proper nouns, and case.
+    let (src, out) =
+        LocalOfflineTranslator::translate("Bom trabalho com o novo relatório!", None, "en")
+            .expect("clause + lexicon fallback");
+    assert_eq!(src, "pt");
+    assert_eq!(out, "Good job with the new report!");
+
+    let (_, out) = LocalOfflineTranslator::translate(
+        "Precisamos atualizar o arquivo com Lucas.",
+        Some("pt"),
+        "en",
+    )
+    .expect("lexicon preserves proper name");
+    assert_eq!(out, "We need update the file with Lucas.");
+
+    let (src, out) =
+        LocalOfflineTranslator::translate("Can we schedule a meeting today?", None, "es")
+            .expect("EN->ES clause + word");
+    assert_eq!(src, "en");
+    assert_eq!(out, "¿Podemos programar una reunión hoy?");
+
+    let (_, out) =
+        LocalOfflineTranslator::translate("URGENTE", Some("pt"), "en").expect("ALL CAPS");
+    assert_eq!(out, "URGENT");
+
+    // Uncached sentences with low lexicon coverage stay None for consent-gated cloud fallback.
+    assert!(
+        LocalOfflineTranslator::translate(
+            "A modularidade garante manutenção previsível.",
+            None,
+            "en"
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn wordcraft_control_bridge_authenticates_captures_replaces_and_handles_errors() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use crate::{AnchorRect, WordCraftControlBridge};
+
+    #[derive(Clone, Copy)]
+    enum MockReplyMode {
+        DocInspectSelection,
+        EditCopyFallback,
+        RejectAuth,
+    }
+
+    fn spawn_mock_control(
+        token: &'static str,
+        mode: MockReplyMode,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+
+        let handle = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut writer = stream;
+            let mut authed = false;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let req: Value = serde_json::from_str(line.trim()).expect("valid JSON line");
+                seen_clone.lock().expect("lock").push(req.clone());
+                let id = req["id"].as_u64().unwrap_or(1);
+                let method = req["method"].as_str().unwrap_or("");
+                let reply = if !authed {
+                    if method == "auth"
+                        && req["params"]["token"].as_str() == Some(token)
+                        && !matches!(mode, MockReplyMode::RejectAuth)
+                    {
+                        authed = true;
+                        json!({ "id": id, "ok": true, "result": { "authenticated": true } })
+                    } else {
+                        let out =
+                            json!({ "id": id, "ok": false, "error": "authentication required" });
+                        let _ = writeln!(writer, "{out}");
+                        let _ = writer.flush();
+                        break;
+                    }
+                } else {
+                    match method {
+                        "ui.inspect" => json!({
+                            "id": id,
+                            "ok": true,
+                            "result": {
+                                "caret": { "x": 120.5, "y": 240.0, "h": 18.0 },
+                                "documents": [{ "id": 1 }]
+                            }
+                        }),
+                        "document.inspect" => match mode {
+                            MockReplyMode::DocInspectSelection => json!({
+                                "id": id,
+                                "ok": true,
+                                "result": { "selection": { "text": "Selected text." } }
+                            }),
+                            _ => json!({
+                                "id": id,
+                                "ok": true,
+                                "result": { "selection": { "text": "" } }
+                            }),
+                        },
+                        "engine.execute" => {
+                            let cmd = req["params"]["command"].as_str().unwrap_or("");
+                            match cmd {
+                                "edit.copy" => json!({
+                                    "id": id,
+                                    "ok": true,
+                                    "result": { "text": "Copied fallback." }
+                                }),
+                                "text.insert" => json!({
+                                    "id": id,
+                                    "ok": true,
+                                    "result": { "inserted": true }
+                                }),
+                                other => json!({
+                                    "id": id,
+                                    "ok": false,
+                                    "error": format!("unexpected command {other}")
+                                }),
+                            }
+                        }
+                        other => json!({
+                            "id": id,
+                            "ok": false,
+                            "error": format!("unexpected method {other}")
+                        }),
+                    }
+                };
+                let _ = writeln!(writer, "{reply}");
+                let _ = writer.flush();
+            }
+        });
+
+        (port, seen, handle)
+    }
+
+    // 1. Capture via ui.inspect + document.inspect.
+    let (port, _, handle) = spawn_mock_control("deadbeef", MockReplyMode::DocInspectSelection);
+    let bridge = WordCraftControlBridge::with_port(port, Some("deadbeef".to_owned()));
+    let sel = bridge
+        .capture_from_wordcraft()
+        .expect("capture succeeds")
+        .expect("selection present");
+    assert_eq!(sel.text, "Selected text.");
+    assert_eq!(sel.app_name.as_deref(), Some("WordCraft"));
+    assert_eq!(
+        sel.anchor,
+        Some(AnchorRect {
+            x: 120.5,
+            y: 240.0,
+            width: 1.0,
+            height: 18.0,
+        })
+    );
+    let _ = handle.join();
+
+    // 2. Capture fallback via engine.execute edit.copy when document.inspect selection is empty.
+    let (port, _, handle) = spawn_mock_control("deadbeef", MockReplyMode::EditCopyFallback);
+    let bridge = WordCraftControlBridge::with_port(port, Some("deadbeef".to_owned()));
+    let sel = bridge
+        .capture_from_wordcraft()
+        .expect("capture fallback succeeds")
+        .expect("copied text present");
+    assert_eq!(sel.text, "Copied fallback.");
+    assert_eq!(sel.app_name.as_deref(), Some("WordCraft"));
+    let _ = handle.join();
+
+    // 3. Replace via engine.execute text.insert.
+    let (port, seen, handle) = spawn_mock_control("deadbeef", MockReplyMode::DocInspectSelection);
+    let bridge = WordCraftControlBridge::with_port(port, Some("deadbeef".to_owned()));
+    bridge
+        .replace_in_wordcraft("Replaced text.")
+        .expect("replace succeeds");
+    let _ = handle.join();
+    let reqs = seen.lock().expect("lock");
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["method"], "auth");
+    assert_eq!(reqs[1]["method"], "engine.execute");
+    assert_eq!(reqs[1]["params"]["command"], "text.insert");
+    assert_eq!(reqs[1]["params"]["params"]["text"], "Replaced text.");
+    assert_eq!(reqs[1]["params"]["params"]["raw"], true);
+
+    // 4. Wrong token fails cleanly.
+    let (port, _, handle) = spawn_mock_control("deadbeef", MockReplyMode::RejectAuth);
+    let bridge = WordCraftControlBridge::with_port(port, Some("wrong".to_owned()));
+    let err = bridge
+        .capture_from_wordcraft()
+        .expect_err("wrong token must fail");
+    assert!(err.contains("authentication required"), "{err}");
+    let _ = handle.join();
+
+    // 5. Unreachable port returns error cleanly.
+    let closed_listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind temp");
+    let dead_port = closed_listener.local_addr().expect("addr").port();
+    drop(closed_listener);
+    let dead_bridge = WordCraftControlBridge::with_port(dead_port, Some("deadbeef".to_owned()));
+    assert!(dead_bridge.capture_from_wordcraft().is_err());
+}

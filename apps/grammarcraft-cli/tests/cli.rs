@@ -492,3 +492,70 @@ fn check_and_quick_review_support_sarif_and_text_formats() {
     let bad_fmt = cli(&["quick-review", "--text", "Ok.", "--format", "xml"]);
     assert_eq!(bad_fmt.status.code(), Some(2));
 }
+
+#[test]
+fn translate_subcommand_translates_text_stdin_and_rejects_invalid_target() {
+    let json_out = cli(&[
+        "translate",
+        "--target",
+        "en",
+        "--text",
+        "Bom dia.",
+        "--format",
+        "json",
+    ]);
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("translate stdout is JSON");
+    assert_eq!(parsed["source_text"], "Bom dia.");
+    assert_eq!(parsed["translated_text"], "Good morning.");
+    assert_eq!(parsed["source_lang"], "pt");
+    assert_eq!(parsed["target_lang"], "en");
+    assert_eq!(parsed["provider"], "local-offline");
+
+    let text_out = cli(&[
+        "translate",
+        "--target",
+        "es",
+        "--text",
+        "Obrigado.",
+        "--format",
+        "text",
+    ]);
+    assert!(
+        text_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&text_out.stdout).trim(), "Gracias.");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_grammarcraft-cli"))
+        .args(["translate", "--target", "en", "--stdin", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn translate --stdin");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all("Olá, bom dia.".as_bytes())
+        .expect("write stdin");
+    let stdin_out = child.wait_with_output().expect("wait translate --stdin");
+    assert!(
+        stdin_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdin_out.stderr)
+    );
+    let stdin_json: serde_json::Value =
+        serde_json::from_slice(&stdin_out.stdout).expect("stdin translate JSON");
+    assert_eq!(stdin_json["translated_text"], "Hello, good morning.");
+
+    let bad_target = cli(&["translate", "--target", "fr", "--text", "Bonjour"]);
+    assert_eq!(bad_target.status.code(), Some(2));
+}

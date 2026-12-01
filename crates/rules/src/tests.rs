@@ -1052,3 +1052,599 @@ fn vague_verbs_weak_modifiers_and_four_axis_goals_modulate_rules() {
         );
     }
 }
+
+#[test]
+fn deep_grammar_article_modal_apostrophe_and_adverb_guards() {
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    // Indefinite articles + phonetic exceptions.
+    let mut good_articles = Document::new();
+    good_articles
+        .set_text("Wait an hour at a university for a European partner on a one-time visit.")
+        .expect("valid");
+    let good_rep = engine
+        .analyze(
+            &good_articles,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        !good_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "grammar.indefinite_article"),
+        "phonetic exceptions must not trigger: {:?}",
+        good_rep.issues
+    );
+
+    let mut bad_articles = Document::new();
+    bad_articles
+        .set_text("Wait a hour at an university for an European partner.")
+        .expect("valid");
+    let bad_rep = engine
+        .analyze(
+            &bad_articles,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let art_count = bad_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "grammar.indefinite_article")
+        .count();
+    assert_eq!(
+        art_count, 3,
+        "expected 3 article issues: {:?}",
+        bad_rep.issues
+    );
+
+    // Modal + past, could of, double comparative, double negative, apostrophes, conjunctive adverb comma.
+    let mut bad_en = Document::new();
+    bad_en
+        .set_text(
+            "We should went early and could of helped. This is more better and we don't need no help. We dont think they cant fail. However the tests passed.",
+        )
+        .expect("valid");
+    let bad_en_rep = engine
+        .analyze(
+            &bad_en,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "grammar.modal_verb_form",
+        "grammar.double_comparative",
+        "grammar.double_negative",
+        "grammar.missing_apostrophe",
+        "grammar.conjunctive_adverb_comma",
+    ] {
+        assert!(
+            bad_en_rep.issues.iter().any(|i| i.rule_id == rule),
+            "expected `{rule}` in {:?}",
+            bad_en_rep.issues
+        );
+    }
+    assert!(bad_en_rep.issues.iter().any(|i| {
+        i.rule_id == "grammar.conjunctive_adverb_comma"
+            && i.replacements.first().map(|r| r.text.as_str()) == Some("However,")
+    }));
+
+    // Anti-false-positive guards.
+    let mut guard_en = Document::new();
+    guard_en
+        .set_text(
+            "Of course we could, of course, use more water. The thieves cant and his wont puzzled us. However fast we run, tests pass.",
+        )
+        .expect("valid");
+    let guard_rep = engine
+        .analyze(
+            &guard_en,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "grammar.modal_verb_form",
+        "grammar.double_comparative",
+        "grammar.missing_apostrophe",
+        "grammar.conjunctive_adverb_comma",
+    ] {
+        assert!(
+            !guard_rep.issues.iter().any(|i| i.rule_id == rule),
+            "unexpected `{rule}` false positive in {:?}",
+            guard_rep.issues
+        );
+    }
+}
+
+#[test]
+fn portuguese_and_spanish_mechanics_and_punctuation_rules() {
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    let mut pt_doc = Document::new();
+    pt_doc
+        .set_text(
+            "Deixe para mim fazer o ajuste a nível de sistema. Onde vai o arquivo? Estou meia cansada e menas feliz porque devem haver soluções.",
+        )
+        .expect("valid");
+    let pt_rep = engine
+        .analyze(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "grammar.pt_pronoun_subject",
+        "grammar.pt_crase",
+        "grammar.pt_onde_aonde",
+        "grammar.pt_adverb_agreement",
+        "grammar.pt_existential",
+    ] {
+        assert!(
+            pt_rep.issues.iter().any(|i| i.rule_id == rule),
+            "expected PT-BR rule `{rule}` in {:?}",
+            pt_rep.issues
+        );
+    }
+
+    let mut es_doc = Document::new();
+    es_doc
+        .set_text("En base a los datos, contra más leo detrás mío, pueden haber dudas.")
+        .expect("valid");
+    let es_rep = engine
+        .analyze(
+            &es_doc,
+            Some("es-ES"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "grammar.es_preposition_phrase",
+        "grammar.es_correlative",
+        "grammar.es_possessive_adverb",
+        "grammar.es_existential",
+    ] {
+        assert!(
+            es_rep.issues.iter().any(|i| i.rule_id == rule),
+            "expected ES rule `{rule}` in {:?}",
+            es_rep.issues
+        );
+    }
+
+    let mut punct_bad = Document::new();
+    punct_bad
+        .set_text("Check {value and  space , here.")
+        .expect("valid");
+    let punct_bad_rep = engine
+        .analyze(
+            &punct_bad,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "proof.unbalanced_delimiter",
+        "proof.double_space",
+        "proof.space_before_punctuation",
+    ] {
+        assert!(
+            punct_bad_rep.issues.iter().any(|i| i.rule_id == rule),
+            "expected `{rule}` in {:?}",
+            punct_bad_rep.issues
+        );
+    }
+
+    let mut punct_ok = Document::new();
+    punct_ok
+        .set_text("Use 1,000 items... and {ok}.")
+        .expect("valid");
+    let punct_ok_rep = engine
+        .analyze(
+            &punct_ok,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    for rule in [
+        "proof.unbalanced_delimiter",
+        "proof.double_space",
+        "proof.space_before_punctuation",
+    ] {
+        assert!(
+            !punct_ok_rep.issues.iter().any(|i| i.rule_id == rule),
+            "unexpected `{rule}` in {:?}",
+            punct_ok_rep.issues
+        );
+    }
+}
+
+#[test]
+fn clarity_passive_active_rewrites_and_tone_shifts() {
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    // Wordiness, weak modifier, hedging filler overuse, and EN passive -> active rewrites.
+    let mut en_doc = Document::new();
+    en_doc
+        .set_text(
+            "Actually, basically, literally, honestly we need a very big fix due to the fact that we work in order to ship. The report was written by Alice. I was helped by her. The letter is written by me.",
+        )
+        .expect("valid");
+    let en_rep = engine
+        .analyze(
+            &en_doc,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(en_rep.issues.iter().any(|i| {
+        i.rule_id == "clarity.redundancy"
+            && i.replacements.first().map(|r| r.text.as_str()) == Some("because")
+    }));
+    assert!(en_rep.issues.iter().any(|i| {
+        i.rule_id == "style.weak_modifier"
+            && i.replacements.first().map(|r| r.text.as_str()) == Some("huge")
+    }));
+    assert!(
+        en_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "style.hedging_filler")
+    );
+    let active_repls: Vec<&str> = en_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "clarity.passive_voice")
+        .filter_map(|i| i.replacements.first().map(|r| r.text.as_str()))
+        .collect();
+    assert!(
+        active_repls.contains(&"Alice wrote the report")
+            && active_repls.contains(&"She helped me")
+            && active_repls.contains(&"I write the letter"),
+        "expected EN active voice rewrites, got {active_repls:?}"
+    );
+
+    // PT-BR wordy phrase + passive -> active rewrites.
+    let mut pt_doc = Document::new();
+    pt_doc
+        .set_text(
+            "Trabalhamos a fim de que melhore. O relatório foi escrito pela equipe. Os testes foram criados pelos engenheiros.",
+        )
+        .expect("valid");
+    let pt_rep = engine
+        .analyze(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(pt_rep.issues.iter().any(|i| {
+        i.rule_id == "clarity.redundancy"
+            && i.replacements.first().map(|r| r.text.as_str()) == Some("para que")
+    }));
+    let pt_active: Vec<&str> = pt_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "clarity.passive_voice")
+        .filter_map(|i| i.replacements.first().map(|r| r.text.as_str()))
+        .collect();
+    assert!(
+        pt_active.contains(&"A equipe escreveu o relatório")
+            && pt_active.contains(&"Os engenheiros criaram os testes"),
+        "expected PT-BR active voice rewrites, got {pt_active:?}"
+    );
+
+    // Agentless passive and false-agent guards must NOT emit active rewrites.
+    let mut guards = Document::new();
+    guards
+        .set_text(
+            "The update was reviewed yesterday. The report was written by tomorrow. The notice was sent by email.",
+        )
+        .expect("valid");
+    let guard_rep = engine
+        .analyze(
+            &guards,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let passives: Vec<_> = guard_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "clarity.passive_voice")
+        .collect();
+    assert_eq!(passives.len(), 3);
+    assert!(
+        passives.iter().all(|i| i.replacements.is_empty()),
+        "agentless and false-agent passives must keep empty replacements: {passives:?}"
+    );
+
+    // ES wordy phrase rewrite.
+    let mut es_doc = Document::new();
+    es_doc
+        .set_text("Trabajamos con el fin de ayudar.")
+        .expect("valid");
+    let es_rep = engine
+        .analyze(
+            &es_doc,
+            Some("es-ES"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(es_rep.issues.iter().any(|i| {
+        i.rule_id == "clarity.redundancy"
+            && i.replacements.first().map(|r| r.text.as_str()) == Some("para")
+    }));
+
+    // Cross-paragraph register/tone shift detection.
+    let mut tone_doc = Document::new();
+    tone_doc
+        .set_text(
+            "Furthermore, therefore we comply accordingly.\n\nHey guys, gonna ship cool stuff!!",
+        )
+        .expect("valid");
+    let tone_rep = engine
+        .analyze(
+            &tone_doc,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        tone_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "tone.formality_shift"),
+        "expected cross-paragraph tone shift in {:?}",
+        tone_rep.issues
+    );
+}
+
+#[test]
+fn contextual_paronyms_and_regional_variants() {
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+
+    // EN contextual paronyms + anti-FP.
+    let mut en_bad = Document::new();
+    en_bad
+        .set_text("The affect is worse then expected, so don't loose focus.")
+        .expect("valid");
+    let en_bad_rep = engine
+        .analyze(
+            &en_bad,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let en_repls: Vec<&str> = en_bad_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "contextual.confusable")
+        .filter_map(|i| i.replacements.first().map(|r| r.text.as_str()))
+        .collect();
+    assert!(
+        en_repls.contains(&"effect") && en_repls.contains(&"than") && en_repls.contains(&"lose"),
+        "expected EN paronym replacements, got {en_repls:?}"
+    );
+
+    let mut en_ok = Document::new();
+    en_ok
+        .set_text("We affect the outcome and then tighten loose screws.")
+        .expect("valid");
+    let en_ok_rep = engine
+        .analyze(
+            &en_ok,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        !en_ok_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "contextual.confusable"),
+        "unexpected EN paronym false positive: {:?}",
+        en_ok_rep.issues
+    );
+
+    // PT-BR contextual paronyms + anti-FP.
+    let mut pt_bad = Document::new();
+    pt_bad
+        .set_text("Agente vai trabalhar com mal humor há partir de hoje.")
+        .expect("valid");
+    let pt_bad_rep = engine
+        .analyze(
+            &pt_bad,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let pt_repls: Vec<&str> = pt_bad_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "contextual.confusable")
+        .filter_map(|i| i.replacements.first().map(|r| r.text.as_str()))
+        .collect();
+    assert!(
+        pt_repls.contains(&"A gente") && pt_repls.contains(&"mau") && pt_repls.contains(&"a"),
+        "expected PT-BR paronym replacements, got {pt_repls:?}"
+    );
+
+    let mut pt_ok = Document::new();
+    pt_ok
+        .set_text("A gente vai trabalhar com bom humor a partir de hoje.")
+        .expect("valid");
+    let pt_ok_rep = engine
+        .analyze(
+            &pt_ok,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        !pt_ok_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "contextual.confusable"),
+        "unexpected PT-BR paronym false positive: {:?}",
+        pt_ok_rep.issues
+    );
+
+    // ES contextual paronyms + anti-FP.
+    let mut es_bad = Document::new();
+    es_bad
+        .set_text("No ahí nadie hay fuera; además no solo lee si no también escribe.")
+        .expect("valid");
+    let es_bad_rep = engine
+        .analyze(
+            &es_bad,
+            Some("es-ES"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let es_repls: Vec<&str> = es_bad_rep
+        .issues
+        .iter()
+        .filter(|i| i.rule_id == "contextual.confusable")
+        .filter_map(|i| i.replacements.first().map(|r| r.text.as_str()))
+        .collect();
+    assert!(
+        es_repls.contains(&"hay") && es_repls.contains(&"ahí"),
+        "expected ES paronym replacements, got {es_repls:?}"
+    );
+
+    let mut es_ok = Document::new();
+    es_ok
+        .set_text("No hay nadie ahí fuera; no solo lee sino también escribe.")
+        .expect("valid");
+    let es_ok_rep = engine
+        .analyze(
+            &es_ok,
+            Some("es-ES"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        !es_ok_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "contextual.confusable"),
+        "unexpected ES paronym false positive: {:?}",
+        es_ok_rep.issues
+    );
+
+    // Regional variants (EN US/GB and PT BR/PT).
+    let mut uk_in_us = Document::new();
+    uk_in_us
+        .set_text("The colour was organised cleanly.")
+        .expect("valid");
+    let uk_in_us_rep = engine
+        .analyze(
+            &uk_in_us,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        uk_in_us_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "variants.en_us")
+    );
+
+    let mut pt_in_br = Document::new();
+    pt_in_br
+        .set_text("A equipa enviou o ficheiro ao utilizador.")
+        .expect("valid");
+    let pt_in_br_rep = engine
+        .analyze(
+            &pt_in_br,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        pt_in_br_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "variants.pt_br")
+    );
+}
