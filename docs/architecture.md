@@ -1,8 +1,12 @@
 # GrammarCraft architecture
 
-> **Last reviewed:** 2026-11-30 · **Change:** add expanded EN/PT-BR/ES proofing/clarity/tone-shift rules (PRs #25–#27), `StyleGuide` preset/JSON import/export (`style.preset`/`style.export`/`style.import` — 47 commands total, PR #28), `WordCraftControlBridge` loopback `--control` adapter (`wordcraft_bridge.rs`, PR #29), `grammarcraft-cli translate` (`translate_cmd.rs`, PR #31), and M6.2 WordCraft fork integration (`batistalucasv/wordcraft#204`, `#206`–`#208`).
+> **Last reviewed:** 2026-12-01 · **Change:** document standalone-app + API-surface direction (`docs/api-surface.md`, `M7`), WASM-first WebExtension shim (`apps/grammarcraft-browser-extension`, PR #36 `606abf4`), and `0 FP / 0 FN` benchmark & regression expansions (PRs #34–#35).
 
 How the workspace is built today. The rules for working in it are in [`AGENTS.md`](../AGENTS.md); this file describes the shape, the layer boundaries, and why they exist.
+
+## Integration Model (Standalone App + API Surface)
+
+GrammarCraft is built as a **standalone application** that exposes an explicit **integration API surface** ([`docs/api-surface.md`](api-surface.md)) so external apps (`WordCraft`, `MailCraft`, ArtCraft's plugin runtime, browsers) connect over well-defined boundaries instead of embedding GrammarCraft internals into host app cores. Today that surface spans CLI one-shot JSON (`quick-review`, `translate`), stdio JSON-RPC (`mcp`), 4-byte LE `native-messaging`, authenticated loopback `--control`, and `wasm32` (`apps/grammarcraft-browser-extension/wasm`), with a persistent `grammarcraft-cli api` daemon planned under `M7`.
 
 ## Layers
 
@@ -86,3 +90,4 @@ Every step returns `Result`; production crates forbid `unsafe` (`unsafe_code = "
 | 2026-11-28 | minor | Add M6-10 permissive ONNX model manifest & consent-gated SHA-256 installer (`onnx_manifest.rs`, `ai.models`/`ai.installModel` — 44 commands) and `os_bridge.rs` 2s bounded child timeout + `MockOsTextBridge` test isolation |
 | 2026-11-30 | major | PRs #25–#28 (`b2ae773`, `c43f858`, `fef870d`, `66768f7`): expand EN/PT-BR/ES deep grammar, clarity/hedging-filler/tone-shift, contextual homophones & regional variants, plus `style.preset`/`style.export`/`style.import` (47 commands) & sidebar Style Guide controls |
 | 2026-11-30 | major | PRs #29 & #31 (`de7667c`, `021fbca`): add `WordCraftControlBridge` loopback `--control` adapter (`wordcraft_bridge.rs`) and `grammarcraft-cli translate` (`translate_cmd.rs`), paired with WordCraft fork PRs `#204` (`f3f91f8`) and `#206`–`#208` (`634b658`, `d232e24`, `110b3c5`) |
+| 2026-12-01 | major | PRs #34–#36 (`74e1553`, `90d0956`, `606abf4`): expand regression suites across `rules`/`engine`/`cli`, achieve `0 FP / 0 FN` on 47-case benchmark via same-span contextual dedup, add `apps/grammarcraft-browser-extension/` WASM-first shim, and document standalone + API-surface direction (`docs/api-surface.md`, `M7`) |

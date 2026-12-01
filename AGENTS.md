@@ -81,8 +81,8 @@ Workspace crates follow strict downward dependencies enforced by `cargo xtask la
 
 ## Start every session here
 
-Read [`docs/architecture.md`](docs/architecture.md), [`docs/gaps.md`](docs/gaps.md) and
-[`docs/roadmap.md`](docs/roadmap.md) (including M6.2 WordCraft fork integration landed in `batistalucasv/wordcraft#204`/`#206`–`#208` and remaining `storytold/craft-libs#3975` upstream sync). `plan/` is an optional gitignored notebook: do not ask for it
+Read [`docs/architecture.md`](docs/architecture.md), [`docs/api-surface.md`](docs/api-surface.md), [`docs/gaps.md`](docs/gaps.md) and
+[`docs/roadmap.md`](docs/roadmap.md) (GrammarCraft follows the **standalone app + API surface** integration model: external apps and ArtCraft plugins connect over APIs rather than embedding GrammarCraft internals; `batistalucasv/wordcraft#204`–`#211` serves as validation prototype, while upstream `storytold/*` publishing is deferred). `plan/` is an optional gitignored notebook: do not ask for it
 and do not stop when it is absent.
 
 ## Never crash
