@@ -28,9 +28,13 @@ ALLOWED_SPDX = {
     "CC0-1.0",
     "MIT",
     "Apache-2.0",
+    "CC-BY-2.0",
+    "CC-BY-3.0",
     "CC-BY-4.0",
+    "CC-BY-SA-3.0",
     "CC-BY-SA-4.0",
     "MIT OR Apache-2.0",
+    "MULTI-PERMISSIVE",
 }
 
 TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:'[A-Za-zÀ-ÖØ-öø-ÿ]+)?|[^\sA-Za-zÀ-ÖØ-öø-ÿ0-9]")
@@ -75,14 +79,35 @@ PT_PHRASE_CORRUPTIONS: list[tuple[str, str, str]] = [
     ("a gente", "agente", "homophone"),
     ("o que", "oque", "spacing"),
     ("de repente", "derepente", "spacing"),
+    ("com certeza", "concerteza", "spacing"),
     ("por favor", "porfavor", "spacing"),
-    ("a partir de", "há partir de", "homophone"),
+    ("embaixo", "em baixo", "spacing"),
+    ("através", "atravez", "homophone"),
+    ("a partir de", "à partir de", "crasis"),
     ("em vez de", "ao invés de", "regencia"),
+    # 1st & 2nd person conversational & work/corporate PT-BR (v3)
+    ("eu preciso", "eu precisa", "verbal_agreement"),
+    ("eu quero", "eu quer", "verbal_agreement"),
+    ("eu posso", "eu pode", "verbal_agreement"),
+    ("eu tenho", "eu tem", "verbal_agreement"),
+    ("eu estou", "eu está", "verbal_agreement"),
+    ("eu vou", "eu vai", "verbal_agreement"),
+    ("eu fiz", "eu fez", "verbal_agreement"),
+    ("eu fui", "eu foi", "verbal_agreement"),
+    ("você pode", "você podem", "verbal_agreement"),
+    ("você precisa", "você precisam", "verbal_agreement"),
+    ("você tem", "você têm", "verbal_agreement"),
+    ("a gente vai", "a gente vamos", "verbal_agreement"),
+    ("a gente precisa", "a gente precisamos", "verbal_agreement"),
+    ("a gente pode", "a gente podemos", "verbal_agreement"),
     ("nós vamos", "nós vai", "verbal_agreement"),
     ("nós somos", "nós é", "verbal_agreement"),
     ("nós estamos", "nós está", "verbal_agreement"),
     ("nós temos", "nós tem", "verbal_agreement"),
+    ("nós podemos", "nós pode", "verbal_agreement"),
+    ("nós precisamos", "nós precisa", "verbal_agreement"),
     ("nós fizemos", "nós fez", "verbal_agreement"),
+    ("nós fomos", "nós foi", "verbal_agreement"),
     ("eles foram", "eles foi", "verbal_agreement"),
     ("eles estão", "eles está", "verbal_agreement"),
     ("eles têm", "eles tem", "verbal_agreement"),
@@ -102,7 +127,15 @@ PT_PHRASE_CORRUPTIONS: list[tuple[str, str, str]] = [
     ("obedecer ao", "obedecer o", "regencia"),
     ("houve muitos", "houveram muitos", "existential"),
     ("faz dois anos", "fazem dois anos", "existential"),
-    ("para mim fazer", "para eu fazer", "pronoun_case"),
+    ("para eu fazer", "para mim fazer", "pronoun_case"),
+    ("para eu ver", "para mim ver", "pronoun_case"),
+    ("para eu ir", "para mim ir", "pronoun_case"),
+    ("para eu poder", "para mim poder", "pronoun_case"),
+    ("portanto,", "portanto", "punctuation"),
+    ("no entanto,", "no entanto", "punctuation"),
+    ("além disso,", "além disso", "punctuation"),
+    ("entretanto,", "entretanto", "punctuation"),
+    ("contudo,", "contudo", "punctuation"),
 ]
 
 PT_PREPOSITIONS = {"de", "do", "da", "dos", "das", "em", "no", "na", "para", "por", "com", "a", "ao", "à"}
@@ -246,7 +279,7 @@ def detokenize(tokens: list[str]) -> str:
     for tok in tokens:
         if not out:
             out.append(tok)
-        elif tok in no_space_before or out[-1] in no_space_after:
+        elif tok in no_space_before or out[-1].lstrip() in no_space_after:
             out.append(tok)
         else:
             out.append(" " + tok)
@@ -399,6 +432,12 @@ def corrupt_pt_verbal_agreement(tokens: list[str], rng: random.Random) -> bool:
                 candidates.append((i, match_case(tok, low[:-1])))
             elif i > 0 and tokens[i - 1].lower() == "nós" and low.endswith("amos"):
                 candidates.append((i, match_case(tok, low[:-3])))
+            elif i > 0 and tokens[i - 1].lower() == "nós" and low.endswith(("emos", "imos")):
+                candidates.append((i, match_case(tok, low[:-3])))
+            elif i > 0 and tokens[i - 1].lower() == "eu" and low.endswith("o") and len(low) >= 5:
+                candidates.append((i, match_case(tok, low[:-1] + "a")))
+            elif i > 0 and tokens[i - 1].lower() == "você" and low.endswith(("a", "e")) and len(low) >= 4:
+                candidates.append((i, match_case(tok, low + "m")))
     if not candidates:
         return False
     idx, rep = rng.choice(candidates)
@@ -444,12 +483,16 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
 
     # 1. Try phrase-level grammatical corruption first (high linguistic signal).
     phrases = PT_PHRASE_CORRUPTIONS if is_pt else EN_PHRASE_CORRUPTIONS
-    matching = [p for p in phrases if re.search(rf"\b{re.escape(p[0])}\b", text, flags=re.IGNORECASE)]
+    def _phrase_pattern(phrase: str) -> str:
+        end = r"\b" if phrase[-1].isalnum() else r"(?=\s|$)"
+        return rf"\b{re.escape(phrase)}{end}"
+
+    matching = [p for p in phrases if re.search(_phrase_pattern(p[0]), text, flags=re.IGNORECASE)]
     if matching and rng.random() < 0.80:
         src_p, bad_p, kind = rng.choice(matching)
         def _rep(m: re.Match[str]) -> str:
             return match_case(m.group(0), bad_p)
-        new_text = re.sub(rf"\b{re.escape(src_p)}\b", _rep, text, count=1, flags=re.IGNORECASE)
+        new_text = re.sub(_phrase_pattern(src_p), _rep, text, count=1, flags=re.IGNORECASE)
         if new_text != text:
             text = new_text
             kinds.append(kind)
@@ -579,7 +622,14 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
     return detokenize(tokens), kinds
 
 
-def iter_clean_sentences_from_text(lines: Iterable[str], max_sentences: int) -> Iterable[str]:
+def iter_clean_sentences_from_text(
+    lines: Iterable[str],
+    max_sentences: int,
+    min_chars: int = 18,
+    max_chars: int = 280,
+    min_tokens: int = 4,
+    max_tokens: int = 56,
+) -> Iterable[str]:
     emitted = 0
     for block in lines:
         block = re.sub(r"\s+", " ", block).strip()
@@ -587,14 +637,14 @@ def iter_clean_sentences_from_text(lines: Iterable[str], max_sentences: int) -> 
             continue
         for sent in SENT_SPLIT_RE.split(block):
             sent = sent.strip()
-            if not (35 <= len(sent) <= 220):
+            if not (min_chars <= len(sent) <= max_chars):
                 continue
             if not sent[0].isupper() or sent[-1] not in ".!?":
                 continue
             if any(ch in sent for ch in ("|", "{", "}", "[", "]", "==", "http://", "https://")):
                 continue
             toks = tokenize(sent)
-            if not (7 <= len(toks) <= 42):
+            if not (min_tokens <= len(toks) <= max_tokens):
                 continue
             yield sent
             emitted += 1
@@ -631,7 +681,16 @@ def build_dataset(args: argparse.Namespace) -> None:
 
     if args.input:
         with Path(args.input).open("r", encoding="utf-8") as fh:
-            clean_iter = list(iter_clean_sentences_from_text(fh, args.max_sentences))
+            clean_iter = list(
+                iter_clean_sentences_from_text(
+                    fh,
+                    args.max_sentences,
+                    min_chars=args.min_chars,
+                    max_chars=args.max_chars,
+                    min_tokens=args.min_tokens,
+                    max_tokens=args.max_tokens,
+                )
+            )
     else:
         clean_iter = list(stream_wikipedia_sentences(args.lang, args.max_sentences))
 
@@ -714,6 +773,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--variants", type=int, default=2, help="Corrupted variants per clean sentence")
     p.add_argument("--max-errors", type=int, default=2, help="Maximum synthetic errors per variant")
     p.add_argument("--clean-keep-ratio", type=float, default=0.15, help="Fraction of clean $KEEP sentences")
+    p.add_argument("--min-chars", type=int, default=18, help="Minimum sentence length in characters")
+    p.add_argument("--max-chars", type=int, default=280, help="Maximum sentence length in characters")
+    p.add_argument("--min-tokens", type=int, default=4, help="Minimum sentence length in tokens")
+    p.add_argument("--max-tokens", type=int, default=56, help="Maximum sentence length in tokens")
     p.add_argument("--seed", type=int, default=20261201, help="Deterministic RNG seed")
     return p.parse_args()
 
