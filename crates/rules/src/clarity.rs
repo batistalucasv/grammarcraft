@@ -48,8 +48,12 @@ const ES_REDUNDANCIES: &[(&str, &str)] = &[
     ("debido al hecho de que", "porque"),
     ("en el momento actual", "actualmente"),
     ("en el caso de que", "si"),
+    ("salir hacia afuera", "salir"),
+    ("entrar hacia adentro", "entrar"),
+    ("hace años atrás", "hace años"),
     ("con respecto a", "sobre"),
     ("con el fin de", "para"),
+    ("a fin de que", "para que"),
 ];
 
 const EN_NOMINALIZATIONS: &[(&str, &str)] = &[
@@ -58,6 +62,11 @@ const EN_NOMINALIZATIONS: &[(&str, &str)] = &[
     ("perform an analysis", "analyze"),
     ("conduct an investigation", "investigate"),
     ("give an explanation", "explain"),
+    ("reach a conclusion", "conclude"),
+    ("provide a recommendation", "recommend"),
+    ("perform an evaluation", "evaluate"),
+    ("make an adjustment", "adjust"),
+    ("make an improvement", "improve"),
 ];
 
 const PT_NOMINALIZATIONS: &[(&str, &str)] = &[
@@ -66,6 +75,19 @@ const PT_NOMINALIZATIONS: &[(&str, &str)] = &[
     ("realizar uma verificação", "verificar"),
     ("dar uma olhada", "verificar"),
     ("fazer uma revisão", "revisar"),
+    ("chegar a uma conclusão", "concluir"),
+    ("fazer uma recomendação", "recomendar"),
+    ("realizar uma avaliação", "avaliar"),
+    ("dar uma explicação", "explicar"),
+    ("levar em consideração", "considerar"),
+];
+
+const ES_NOMINALIZATIONS: &[(&str, &str)] = &[
+    ("llegar a una conclusión", "concluir"),
+    ("dar una explicación", "explicar"),
+    ("realizar una evaluación", "evaluar"),
+    ("hacer una recomendación", "recomendar"),
+    ("tomar en consideración", "considerar"),
 ];
 
 const EN_VAGUE_VERBS: &[(&str, &str)] = &[
@@ -292,7 +314,7 @@ fn check_nominalizations(
 ) {
     let (table, title) = match lang {
         ClarityLang::Pt => (PT_NOMINALIZATIONS, "Verbo direto"),
-        ClarityLang::Es => return,
+        ClarityLang::Es => (ES_NOMINALIZATIONS, "Verbo directo"),
         ClarityLang::En => (EN_NOMINALIZATIONS, "Stronger verb"),
     };
     let severity =
@@ -316,7 +338,12 @@ fn check_nominalizations(
             ClarityLang::Pt => {
                 format!("Prefira o verbo direto `{suggested}` em vez da nominalização vaga.")
             }
-            ClarityLang::En | ClarityLang::Es => {
+            ClarityLang::Es => {
+                format!(
+                    "Prefiera el verbo directo `{suggested}` en lugar de la nominalización vaga."
+                )
+            }
+            ClarityLang::En => {
                 format!("Prefer the direct verb `{suggested}` over a vague nominalization.")
             }
         },

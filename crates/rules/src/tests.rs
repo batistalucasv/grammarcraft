@@ -1681,3 +1681,65 @@ fn overlapping_contextual_patterns_deduplicate_same_target_span() {
     );
     assert_eq!(mas_findings[0].replacements[0].text, "mais");
 }
+
+#[test]
+fn nominalization_and_es_redundancy_rules_suggest_direct_verbs() {
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::default();
+
+    let mut es_doc = Document::new();
+    es_doc
+        .set_text("Debemos llegar a una conclusión antes de salir hacia afuera.")
+        .expect("valid");
+    let es_rep = engine
+        .analyze(
+            &es_doc,
+            Some("es-ES"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        es_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.nominalization" && i.replacements[0].text == "concluir"),
+        "expected Spanish nominalization rewrite: {:?}",
+        es_rep.issues
+    );
+    assert!(
+        es_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.redundancy" && i.replacements[0].text == "salir"),
+        "expected Spanish redundancy rewrite: {:?}",
+        es_rep.issues
+    );
+
+    let mut pt_doc = Document::new();
+    pt_doc
+        .set_text("Vamos chegar a uma conclusão hoje.")
+        .expect("valid");
+    let pt_rep = engine
+        .analyze(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        pt_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "clarity.nominalization" && i.replacements[0].text == "concluir"),
+        "expected Portuguese nominalization rewrite: {:?}",
+        pt_rep.issues
+    );
+}
