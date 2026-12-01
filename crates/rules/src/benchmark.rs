@@ -462,6 +462,15 @@ fn clean_room_gec_and_clarity_precision_recall_f05_benchmark() {
             text: "Vamos pa casa hoy.",
             expected: &[("clarity.formality", "pa")],
         },
+        BenchmarkCase {
+            lang: "es-ES",
+            goals: default_goals(),
+            text: "Podemos llegar a una conclusión tras realizar una evaluación.",
+            expected: &[
+                ("clarity.nominalization", "llegar a una conclusión"),
+                ("clarity.nominalization", "realizar una evaluación"),
+            ],
+        },
         // ---- Spanish (ES): negative / anti-false-positive ----
         BenchmarkCase {
             lang: "es-ES",
