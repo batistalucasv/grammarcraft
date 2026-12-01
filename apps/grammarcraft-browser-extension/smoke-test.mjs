@@ -35,8 +35,9 @@ assert.equal(en.ok, true);
 assert.equal(en.language_tag, "en-US");
 assert.ok(Array.isArray(en.issues) && en.issues.length > 0, "expected EN issues");
 
-const pt = analyze({ text: "Ficou cada vez mas claro a anos.", lang: "pt-BR" });
+const pt = analyze({ text: "Ficou cada vez mas claro a anos.", lang: "auto" });
 assert.equal(pt.ok, true);
+assert.equal(pt.language_tag, "pt-BR");
 assert.equal(pt.issues.length, 2, "expected 2 deduped PT-BR issues");
 
 // Verify reverse-order UTF-8 byte replacement across multiple non-overlapping issues.

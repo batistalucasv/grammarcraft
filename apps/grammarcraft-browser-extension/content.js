@@ -10,7 +10,11 @@
   let popoverEl = null;
   let currentIssues = [];
   let currentEngine = "wasm";
+  let currentLang = "en-US";
   let currentTranslateTarget = "off";
+  let currentAutoFix = false;
+  let userClosedPopover = false;
+  let lastAutoFixedText = "";
   let lastTranslatedText = "";
   let dismissedKeys = new Set();
 
@@ -118,22 +122,32 @@
     return updated;
   }
 
+  function sliceUtf8Bytes(text, byteStart, byteEnd) {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder("utf-8");
+    const bytes = encoder.encode(text);
+    return decoder.decode(bytes.slice(byteStart, byteEnd));
+  }
+
   function renderPill() {
     ensureUi();
-    if (
-      !activeElement ||
-      (currentIssues.length === 0 && currentTranslateTarget === "off")
-    ) {
+    if (!activeElement) {
       pillEl.hidden = true;
       if (popoverEl) {
         popoverEl.hidden = true;
       }
       return;
     }
-    pillEl.textContent =
-      currentIssues.length > 0
-        ? `GrammarCraft: ${currentIssues.length}`
-        : `GrammarCraft · ${currentTranslateTarget.toUpperCase()}`;
+    pillEl.classList.remove("gc-ext-pill-clean", "gc-ext-pill-issues");
+    if (currentIssues.length > 0) {
+      pillEl.classList.add("gc-ext-pill-issues");
+      pillEl.textContent = `GrammarCraft · ${currentIssues.length} (${currentLang})`;
+    } else if (currentTranslateTarget !== "off") {
+      pillEl.textContent = `GrammarCraft · ${currentTranslateTarget.toUpperCase()}`;
+    } else {
+      pillEl.classList.add("gc-ext-pill-clean");
+      pillEl.textContent = `GrammarCraft ✓ (${currentLang})`;
+    }
     pillEl.hidden = false;
     positionUi(activeElement);
   }
@@ -169,18 +183,34 @@
     popoverEl.innerHTML = "";
     const header = document.createElement("div");
     header.className = "gc-ext-popover-header";
-    header.textContent = `GrammarCraft (${currentIssues.length})`;
+    header.style.display = "flex";
+    header.style.justifyContent = "space-between";
+    header.style.alignItems = "center";
+    const headerLabel = document.createElement("span");
+    headerLabel.textContent = `GrammarCraft (${currentIssues.length} · ${currentLang})`;
+    header.appendChild(headerLabel);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "gc-ext-btn-secondary";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => {
+      userClosedPopover = true;
+      popoverEl.hidden = true;
+    });
+    header.appendChild(closeBtn);
     popoverEl.appendChild(header);
 
-    if (currentIssues.length > 1 || currentTranslateTarget !== "off") {
+    if (currentIssues.length > 0 || currentTranslateTarget !== "off") {
       const topActions = document.createElement("div");
       topActions.className = "gc-ext-issue-actions";
       topActions.style.marginBottom = "8px";
-      if (currentIssues.length > 1) {
+      if (currentIssues.length > 0) {
         const applyAllBtn = document.createElement("button");
         applyAllBtn.type = "button";
         applyAllBtn.className = "gc-ext-btn-primary";
-        applyAllBtn.textContent = "Apply All";
+        applyAllBtn.textContent =
+          currentIssues.length > 1 ? "Corrigir Tudo" : "Corrigir";
         applyAllBtn.addEventListener("click", () => {
           if (!activeElement) {
             return;
@@ -189,11 +219,26 @@
             getElementText(activeElement),
             currentIssues
           );
+          lastAutoFixedText = nextText;
           setElementText(activeElement, nextText);
           scheduleAnalyze();
         });
         topActions.appendChild(applyAllBtn);
       }
+      const autoBtn = document.createElement("button");
+      autoBtn.type = "button";
+      autoBtn.className = currentAutoFix
+        ? "gc-ext-btn-primary"
+        : "gc-ext-btn-secondary";
+      autoBtn.textContent = currentAutoFix ? "Auto: ON" : "Auto: OFF";
+      autoBtn.addEventListener("click", () => {
+        currentAutoFix = !currentAutoFix;
+        api.runtime.sendMessage(
+          { type: "updateSettings", settings: { autoFix: currentAutoFix } },
+          () => scheduleAnalyze()
+        );
+      });
+      topActions.appendChild(autoBtn);
       if (currentTranslateTarget !== "off") {
         const translateBtn = document.createElement("button");
         translateBtn.type = "button";
@@ -213,6 +258,18 @@
       title.className = "gc-ext-issue-title";
       title.textContent = issue.title;
       card.appendChild(title);
+
+      if (activeElement && issue.replacements && issue.replacements.length > 0) {
+        const bad = sliceUtf8Bytes(
+          getElementText(activeElement),
+          issue.start,
+          issue.end
+        );
+        const snippet = document.createElement("div");
+        snippet.className = "gc-ext-snippet";
+        snippet.textContent = `"${bad}" → "${issue.replacements[0]}"`;
+        card.appendChild(snippet);
+      }
 
       const desc = document.createElement("div");
       desc.className = "gc-ext-issue-desc";
@@ -284,10 +341,32 @@
           return;
         }
         currentEngine = report.engine || "wasm";
+        currentLang = report.language_tag || "en-US";
         currentTranslateTarget = report.translateTarget || "off";
+        currentAutoFix = Boolean(report.autoFix);
         currentIssues = (report.issues || []).filter(
           (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
         );
+        if (
+          currentAutoFix &&
+          currentIssues.length > 0 &&
+          /[.!?,;\s]\s*$/.test(text) &&
+          text !== lastAutoFixedText &&
+          activeElement
+        ) {
+          const fixed = applyAllFixes(text, currentIssues);
+          if (fixed !== text) {
+            lastAutoFixedText = fixed;
+            setElementText(activeElement, fixed);
+            scheduleAnalyze();
+            return;
+          }
+        }
+        if (currentIssues.length > 0 && !userClosedPopover && popoverEl) {
+          popoverEl.hidden = false;
+        } else if (currentIssues.length === 0 && popoverEl) {
+          popoverEl.hidden = true;
+        }
         renderPill();
         renderPopover();
         if (
@@ -305,6 +384,7 @@
   document.addEventListener("focusin", (event) => {
     if (isEditableTarget(event.target)) {
       activeElement = event.target;
+      userClosedPopover = false;
       dismissedKeys.clear();
       scheduleAnalyze();
     }

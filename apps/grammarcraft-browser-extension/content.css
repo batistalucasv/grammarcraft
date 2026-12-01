@@ -1,14 +1,33 @@
 .gc-ext-pill {
   position: absolute;
   z-index: 2147483646;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid #1f6feb;
   background: #0d1117;
   color: #f0f6fc;
   font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.gc-ext-pill-clean {
+  border-color: #238636;
+  background: #0f2918;
+  color: #aff5b4;
+}
+
+.gc-ext-pill-issues {
+  border-color: #d29922;
+  background: #2b1d07;
+  color: #ffd88a;
+}
+
+.gc-ext-snippet {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  margin-bottom: 6px;
+  color: #ffa198;
 }
 
 .gc-ext-popover {
