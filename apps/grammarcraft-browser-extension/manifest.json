@@ -1,22 +1,19 @@
 {
-  "manifest_version": 3,
-  "name": "GrammarCraft Writing Assistant",
+  "manifest_version": 2,
+  "name": "GrammarCraft",
   "version": "0.1.0",
-  "description": "Offline-first pure-Rust (WASM) writing assistant with optional GrammarCraft Desktop Native Messaging.",
+  "description": "Assistente de escrita offline em Rust (WASM) com sublinhados e correção em 1 clique.",
   "permissions": [
-    "storage"
-  ],
-  "host_permissions": [
+    "storage",
     "<all_urls>"
   ],
   "optional_permissions": [
     "nativeMessaging"
   ],
   "background": {
-    "service_worker": "background.js",
     "scripts": ["background.js"]
   },
-  "action": {
+  "browser_action": {
     "default_title": "GrammarCraft",
     "default_popup": "popup.html"
   },
@@ -27,6 +24,9 @@
       "css": ["content.css"],
       "run_at": "document_idle"
     }
+  ],
+  "web_accessible_resources": [
+    "grammarcraft_wasm.wasm"
   ],
   "browser_specific_settings": {
     "gecko": {
