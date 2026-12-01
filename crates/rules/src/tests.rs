@@ -1743,3 +1743,83 @@ fn nominalization_and_es_redundancy_rules_suggest_direct_verbs() {
         pt_rep.issues
     );
 }
+
+#[test]
+fn spellcheck_catches_pt_en_es_typos_and_respects_personal_dictionary() {
+    let mut engine = AnalysisEngine::new();
+    let mut dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::default();
+
+    let mut pt_doc = Document::new();
+    pt_doc
+        .set_text("Como nós estamos aqui fazendo oque?")
+        .expect("valid");
+    let pt_rep = engine
+        .analyze(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        pt_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "proof.spelling" && i.replacements[0].text == "o que"),
+        "expected `oque` -> `o que`: {:?}",
+        pt_rep.issues
+    );
+
+    let mut en_doc = Document::new();
+    en_doc
+        .set_text("This are vry unique and was write yesterday.")
+        .expect("valid");
+    let en_rep = engine
+        .analyze(
+            &en_doc,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        en_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "proof.spelling" && i.replacements[0].text == "very"),
+        "expected `vry` -> `very`: {:?}",
+        en_rep.issues
+    );
+    assert!(
+        en_rep.issues.iter().any(
+            |i| i.rule_id == "grammar.en_participle" && i.replacements[0].text == "was written"
+        ),
+        "expected `was write` -> `was written`: {:?}",
+        en_rep.issues
+    );
+
+    dict.add("vry").expect("add");
+    let en_suppressed = engine
+        .analyze(
+            &en_doc,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        !en_suppressed
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "proof.spelling" && i.replacements[0].text == "very"),
+        "personal dictionary must suppress custom term"
+    );
+}

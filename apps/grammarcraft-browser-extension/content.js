@@ -66,12 +66,35 @@
 
   function setElementText(el, nextText) {
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      el.value = nextText;
+      const proto =
+        el.tagName === "TEXTAREA"
+          ? window.HTMLTextAreaElement.prototype
+          : window.HTMLInputElement.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+      if (descriptor && descriptor.set) {
+        descriptor.set.call(el, nextText);
+      } else {
+        el.value = nextText;
+      }
       el.dispatchEvent(new Event("input", { bubbles: true }));
       return;
     }
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      sel.selectAllChildren(el);
+      if (document.execCommand && document.execCommand("insertText", false, nextText)) {
+        return;
+      }
+    }
     el.innerText = nextText;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: nextText,
+      })
+    );
   }
 
   function applyAllFixes(text, issues) {

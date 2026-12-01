@@ -15,6 +15,7 @@ mod proof_adapter;
 mod scoring;
 pub mod segmentation;
 pub mod similarity;
+mod spellcheck;
 mod style_guide_eval;
 mod tone;
 pub mod upstream_ready;
@@ -179,6 +180,14 @@ fn compute_paragraph_findings(
     style_guide: &StyleGuide,
 ) -> Vec<RawFinding> {
     let mut findings = proof_adapter::check_paragraph(para_text, proof_lang);
+    for f in spellcheck::check_paragraph(para_text, proof_lang) {
+        if !findings
+            .iter()
+            .any(|existing| existing.rel_start == f.rel_start && existing.rel_end == f.rel_end)
+        {
+            findings.push(f);
+        }
+    }
     findings.extend(upstream_ready::check_paragraph(para_text, proof_lang));
     findings.extend(contextual::check_paragraph(para_text, proof_lang));
     findings.extend(grammar_deep::check_paragraph(para_text, proof_lang, goals));
