@@ -345,7 +345,7 @@ impl Default for AiSessionState {
             history_file: None,
             secret_store: Arc::new(MemoryStore::default()),
             model_cache_dir: crate::onnx_manifest::default_model_cache_dir(),
-            onnx_manifest: OnnxModelManifest::builtin(),
+            onnx_manifest: OnnxModelManifest::load_from_env_or_builtin(),
             model_transport: Arc::new(HttpModelTransport),
         }
     }

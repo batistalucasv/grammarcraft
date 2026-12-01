@@ -25,6 +25,8 @@ const PERMISSIVE_SPDX_ALLOWLIST: &[&str] = &[
 
 const BUILTIN_RTEN_MICRO_ONNX_SHA256: &str =
     "d3a55f2340b7120e43e3898357d8a3f9bc50920f40f0123456789abcdef01234";
+const MAX_MANIFEST_BYTES: usize = 262_144;
+pub const ENV_ONNX_MANIFEST: &str = "GRAMMARCRAFT_ONNX_MANIFEST";
 
 /// Permissive open ONNX model specification for on-demand `RtenTextModelRunner` installation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +126,43 @@ impl OnnxModelManifest {
             spec.validate()?;
         }
         Ok(())
+    }
+
+    pub fn from_json(raw: &str) -> Result<Self, CmdError> {
+        if raw.len() > MAX_MANIFEST_BYTES {
+            return Err(CmdError::Params(format!(
+                "ONNX manifest exceeds maximum size of {MAX_MANIFEST_BYTES} bytes"
+            )));
+        }
+        let manifest: Self = serde_json::from_str(raw)
+            .map_err(|err| CmdError::Params(format!("invalid ONNX manifest JSON: {err}")))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, CmdError> {
+        let file = std::fs::File::open(path).map_err(|err| {
+            CmdError::Failed(format!(
+                "cannot open ONNX manifest `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        let limit = u64::try_from(MAX_MANIFEST_BYTES + 1).unwrap_or(u64::MAX);
+        let mut raw = String::new();
+        file.take(limit).read_to_string(&mut raw).map_err(|err| {
+            CmdError::Failed(format!(
+                "cannot read ONNX manifest `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        Self::from_json(&raw)
+    }
+
+    pub fn load_from_env_or_builtin() -> Self {
+        let Some(path) = std::env::var_os(ENV_ONNX_MANIFEST).filter(|v| !v.is_empty()) else {
+            return Self::builtin();
+        };
+        Self::from_file(Path::new(&path)).unwrap_or_else(|_| Self::builtin())
     }
 }
 
