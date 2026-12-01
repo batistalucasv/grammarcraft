@@ -553,6 +553,8 @@ pub struct CalibrationMetaJson {
     pub min_error_prob: f32,
     pub min_edit_confidence: f32,
     pub max_iterations: usize,
+    #[serde(default)]
+    pub verify_edits: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -644,7 +646,7 @@ impl GectorOnnxSpecialist {
             keep_bias: self.meta.calibration.keep_bias,
             min_error_prob: self.meta.calibration.min_error_prob,
             min_edit_confidence: self.meta.calibration.min_edit_confidence,
-            max_iterations: self.meta.calibration.max_iterations.clamp(1, 3),
+            max_iterations: self.meta.calibration.max_iterations.clamp(1, 4),
         }
     }
 
@@ -659,7 +661,7 @@ impl GectorOnnxSpecialist {
             )));
         }
         let cfg = calibration_override.unwrap_or_else(|| self.calibration());
-        let max_iters = cfg.max_iterations.clamp(1, 3);
+        let max_iters = cfg.max_iterations.clamp(1, 4);
         let mut current: Vec<String> = tokenize_gector(text).into_iter().map(|t| t.text).collect();
         let mut passes = Vec::new();
         let mut converged = false;
@@ -670,11 +672,21 @@ impl GectorOnnxSpecialist {
             max_err_prob = max_err_prob.max(decoded.sentence_error_prob);
             let all_keep = decoded.tags.iter().all(GectorEditTag::is_keep);
             let next = apply_edit_pass(&current, &decoded.tags);
-            passes.push(decoded);
             if all_keep || next == current {
+                passes.push(decoded);
                 converged = true;
                 break;
             }
+            // Test-time verification (+0 MB): confirm the edit pass reduces error probability.
+            if self.meta.calibration.verify_edits {
+                let verify_pass = self.run_tokens_pass(&next, cfg)?;
+                if verify_pass.sentence_error_prob > decoded.sentence_error_prob + 0.05 {
+                    passes.push(decoded);
+                    converged = true;
+                    break;
+                }
+            }
+            passes.push(decoded);
             current = next;
         }
 

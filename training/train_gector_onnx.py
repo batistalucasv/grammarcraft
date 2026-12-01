@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import math
 import random
 from collections import Counter
 from dataclasses import dataclass
@@ -186,21 +187,33 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     rows = load_jsonl_dataset(Path(args.dataset))
     train_rows = [r for r in rows if r.split == "train"]
     dev_rows = [r for r in rows if r.split == "dev"]
+    frozen_rows = [r for r in rows if r.split == "frozen_test"]
     if not train_rows:
         raise SystemExit("Dataset contains zero `train` rows.")
 
     vocab = build_vocab(train_rows, max_vocab=args.max_vocab, min_freq=args.min_tag_freq)
     tag_to_id = {tag: idx for idx, tag in enumerate(vocab)}
     lang = args.lang or train_rows[0].lang
-    print(f"Loaded dataset: train={len(train_rows)}, dev={len(dev_rows)}, vocab={len(vocab)}, lang={lang}")
+    print(
+        f"Loaded dataset: train={len(train_rows)}, dev={len(dev_rows)}, "
+        f"frozen_test={len(frozen_rows)}, vocab={len(vocab)}, lang={lang}",
+        flush=True,
+    )
 
     class TwoHeadGector(nn.Module):
         def __init__(self, encoder_name: str, num_tags: int, truncate_layers: int) -> None:
             super().__init__()
-            self.encoder = AutoModel.from_pretrained(encoder_name)
+            # Use eager attention for clean standard MatMul/Softmax ONNX export (rten-friendly).
+            try:
+                self.encoder = AutoModel.from_pretrained(encoder_name, attn_implementation="eager")
+            except TypeError:
+                self.encoder = AutoModel.from_pretrained(encoder_name)
             kept = truncate_encoder_layers(self.encoder, truncate_layers)
             if kept:
-                print(f"Active transformer layers: {kept}")
+                print(f"Active transformer layers: {kept}", flush=True)
+            else:
+                total_l = getattr(self.encoder.config, "num_hidden_layers", getattr(self.encoder.config, "n_layers", 0))
+                print(f"Active transformer layers: {total_l} (full encoder)", flush=True)
             hidden = self.encoder.config.hidden_size
             self.dropout = nn.Dropout(0.1)
             self.edit_head = nn.Linear(hidden, num_tags)
@@ -307,20 +320,33 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             batch_size=args.batch_size,
             shuffle=True,
             collate_fn=collate_batch,
+            num_workers=args.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(args.num_workers > 0),
         )
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
-        model.train()
         total_batches = len(loader)
+        total_steps = max(1, total_batches * epochs)
+        warmup_steps = int(total_steps * max(0.0, min(0.5, args.warmup_ratio)))
+
+        def lr_lambda(step: int) -> float:
+            if warmup_steps > 0 and step < warmup_steps:
+                return float(step + 1) / float(warmup_steps)
+            progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+            return max(0.05, 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress))))
+
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+        model.train()
         for epoch in range(epochs):
             total_loss = 0.0
             steps = 0
             for batch in loader:
                 optimizer.zero_grad(set_to_none=True)
-                input_ids = batch["input_ids"].to(device)
-                attn_mask = batch["attention_mask"].to(device)
-                y_edit = batch["edit_targets"].to(device)
-                y_det = batch["det_targets"].to(device)
-                m_det = batch["det_mask"].to(device)
+                input_ids = batch["input_ids"].to(device, non_blocking=True)
+                attn_mask = batch["attention_mask"].to(device, non_blocking=True)
+                y_edit = batch["edit_targets"].to(device, non_blocking=True)
+                y_det = batch["det_targets"].to(device, non_blocking=True)
+                m_det = batch["det_mask"].to(device, non_blocking=True)
 
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     edit_logits, detect_logits = model.forward_logits(input_ids, attn_mask)
@@ -334,10 +360,15 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 scaler.step(optimizer)
                 scaler.update()
+                scheduler.step()
                 total_loss += float(loss.item())
                 steps += 1
                 if steps % 500 == 0:
-                    print(f"[{label}] epoch {epoch + 1}/{epochs} step {steps}/{total_batches} loss={total_loss / steps:.4f}", flush=True)
+                    print(
+                        f"[{label}] epoch {epoch + 1}/{epochs} step {steps}/{total_batches} "
+                        f"loss={total_loss / steps:.4f} lr={scheduler.get_last_lr()[0]:.2e}",
+                        flush=True,
+                    )
             avg = total_loss / max(steps, 1)
             print(f"[{label}] epoch {epoch + 1}/{epochs} steps={steps} avg_loss={avg:.4f}", flush=True)
 
@@ -348,9 +379,21 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     run_stage(stage2_rows, args.stage2_epochs, args.lr * 0.5, "stage2-hard")
     run_stage(train_rows, args.stage3_epochs, args.lr * 0.25, "stage3-precision")
 
-    # Quick Dev calibration search (keep_bias, min_error_prob) for token-level F0.5.
+    # Dev calibration search (keep_bias, min_error_prob) + isolated FrozenTest evaluation.
     best_cal = calibrate_on_dev(model, tokenizer, dev_rows, tag_to_id, device, args.max_length, args.dev_eval_limit)
-    print(f"Dev calibration: {json.dumps(best_cal)}")
+    print(f"Dev calibration: {json.dumps(best_cal)}", flush=True)
+    frozen_metrics = evaluate_split_with_calibration(
+        model,
+        tokenizer,
+        frozen_rows,
+        tag_to_id,
+        device,
+        args.max_length,
+        args.dev_eval_limit,
+        best_cal["keep_bias"],
+        best_cal["min_error_prob"],
+    )
+    print(f"FrozenTest evaluation: {json.dumps(frozen_metrics)}", flush=True)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -379,12 +422,23 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         try:
             from onnxruntime.quantization import QuantType, quantize_dynamic
 
+            quant_input = fp32_onnx
+            prep_onnx = out_dir / f"{args.model_id}-prep.onnx"
+            try:
+                from onnxruntime.quantization.shape_inference import quant_pre_process
+
+                quant_pre_process(str(fp32_onnx), str(prep_onnx))
+                quant_input = prep_onnx
+            except Exception as prep_exc:
+                print(f"info: skipping quant_pre_process ({prep_exc})")
+
             int8_onnx = out_dir / f"{args.model_id}-int8.onnx"
             quantize_dynamic(
-                model_input=str(fp32_onnx),
+                model_input=str(quant_input),
                 model_output=str(int8_onnx),
                 weight_type=QuantType.QInt8,
             )
+            prep_onnx.unlink(missing_ok=True)
             final_onnx = int8_onnx
             if not args.keep_fp32:
                 fp32_onnx.unlink(missing_ok=True)
@@ -410,9 +464,11 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             "keep_bias": best_cal["keep_bias"],
             "min_error_prob": best_cal["min_error_prob"],
             "min_edit_confidence": 0.45,
-            "max_iterations": 3,
+            "max_iterations": args.max_iterations,
+            "verify_edits": args.verify_edits,
         },
         "dev_metrics": best_cal,
+        "frozen_metrics": frozen_metrics,
     }
     (out_dir / "gector_meta.json").write_text(
         json.dumps(gector_meta, indent=2, ensure_ascii=False),
@@ -433,23 +489,20 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         benchmark_onnx_cpu_latency(final_onnx, iterations=args.benchmark_iterations, budget_ms=args.budget_ms)
 
 
-def calibrate_on_dev(
+def _collect_top1_predictions(
     model: Any,
     tokenizer: Any,
-    dev_rows: list[SampleRow],
+    rows: list[SampleRow],
     tag_to_id: dict[str, int],
     device: Any,
     max_length: int,
     limit: int,
-) -> dict[str, Any]:
-    """Grid-searches `(keep_bias, min_error_prob)` strictly on `Dev` to maximize token-level F0.5."""
+) -> list[tuple[list[tuple[int, float, int, float]], float]]:
+    """Collects compact `(gold_id, keep_prob, best_alt_id, best_alt_prob)` per word for fast F0.5 eval."""
     import torch
 
-    subset = dev_rows[:limit] if limit > 0 else dev_rows
-    if not subset:
-        return {"keep_bias": 0.15, "min_error_prob": 0.35, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
-
-    cached: list[tuple[list[int], list[list[float]], float]] = []
+    subset = rows[:limit] if limit > 0 else rows
+    cached: list[tuple[list[tuple[int, float, int, float]], float]] = []
     model.eval()
     with torch.no_grad():
         for row in subset:
@@ -460,61 +513,103 @@ def calibrate_on_dev(
                 enc["input_ids"].to(torch.int32).to(device),
                 enc["attention_mask"].to(torch.int32).to(device),
             )
-            probs = torch.softmax(edit_logits[0], dim=-1).cpu().tolist()
+            probs = torch.softmax(edit_logits[0], dim=-1)
+            keep_probs = probs[:, 0].cpu().tolist()
+            if probs.shape[-1] > 1:
+                alt_probs_t, alt_ids_t = torch.max(probs[:, 1:], dim=-1)
+                alt_probs = alt_probs_t.cpu().tolist()
+                alt_ids = (alt_ids_t + 1).cpu().tolist()
+            else:
+                alt_probs = [0.0] * probs.shape[0]
+                alt_ids = [0] * probs.shape[0]
             dets = det_probs[0].squeeze(-1).cpu().tolist()
 
-            gold_ids: list[int] = []
-            word_probs: list[list[float]] = []
+            word_entries: list[tuple[int, float, int, float]] = []
             sent_err = 0.0
             seen: set[int] = set()
             for pos, w_id in enumerate(word_ids):
                 if w_id is None or w_id in seen or w_id >= len(row.tags):
                     continue
                 seen.add(w_id)
-                gold_ids.append(tag_to_id.get(row.tags[w_id], 0))
-                word_probs.append(probs[pos])
+                gold = tag_to_id.get(row.tags[w_id], 0)
+                word_entries.append((gold, float(keep_probs[pos]), int(alt_ids[pos]), float(alt_probs[pos])))
                 sent_err = max(sent_err, float(dets[pos]))
-            cached.append((gold_ids, word_probs, sent_err))
+            cached.append((word_entries, sent_err))
+    return cached
 
-    best = {"keep_bias": 0.15, "min_error_prob": 0.35, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(subset)}
-    for kb in (0.0, 0.10, 0.20, 0.30, 0.45):
-        for mep in (0.20, 0.35, 0.50, 0.65):
-            tp = fp = fn = 0
-            for gold_ids, word_probs, sent_err in cached:
-                gated = sent_err < mep
-                for gold, p_vec in zip(gold_ids, word_probs):
-                    if gated:
-                        pred = 0
-                    else:
-                        best_i = 0
-                        best_s = p_vec[0] + kb
-                        for i, p in enumerate(p_vec):
-                            s = p + kb if i == 0 else p
-                            if s > best_s:
-                                best_s = s
-                                best_i = i
-                        pred = 0 if (best_i != 0 and p_vec[best_i] < 0.45) else best_i
-                    if pred != 0 and pred == gold:
-                        tp += 1
-                    elif pred != 0 and pred != gold:
-                        fp += 1
-                        if gold != 0:
-                            fn += 1
-                    elif pred == 0 and gold != 0:
-                        fn += 1
-            prec = tp / (tp + fp) if (tp + fp) else 1.0
-            rec = tp / (tp + fn) if (tp + fn) else 0.0
-            f05 = (1.25 * prec * rec) / (0.25 * prec + rec) if (0.25 * prec + rec) else 0.0
-            if f05 > best["f05"]:
-                best = {
-                    "keep_bias": kb,
-                    "min_error_prob": mep,
-                    "precision": round(prec, 4),
-                    "recall": round(rec, 4),
-                    "f05": round(f05, 4),
-                    "evaluated": len(subset),
-                }
+
+def _score_cached(
+    cached: list[tuple[list[tuple[int, float, int, float]], float]],
+    kb: float,
+    mep: float,
+) -> dict[str, Any]:
+    tp = fp = fn = 0
+    for word_entries, sent_err in cached:
+        gated = sent_err < mep
+        for gold, p_keep, alt_id, p_alt in word_entries:
+            if gated or p_keep + kb >= p_alt or p_alt < 0.45:
+                pred = 0
+            else:
+                pred = alt_id
+            if pred != 0 and pred == gold:
+                tp += 1
+            elif pred != 0 and pred != gold:
+                fp += 1
+                if gold != 0:
+                    fn += 1
+            elif pred == 0 and gold != 0:
+                fn += 1
+    prec = tp / (tp + fp) if (tp + fp) else 1.0
+    rec = tp / (tp + fn) if (tp + fn) else 0.0
+    f05 = (1.25 * prec * rec) / (0.25 * prec + rec) if (0.25 * prec + rec) else 0.0
+    return {
+        "keep_bias": kb,
+        "min_error_prob": mep,
+        "precision": round(prec, 4),
+        "recall": round(rec, 4),
+        "f05": round(f05, 4),
+        "evaluated": len(cached),
+    }
+
+
+def calibrate_on_dev(
+    model: Any,
+    tokenizer: Any,
+    dev_rows: list[SampleRow],
+    tag_to_id: dict[str, int],
+    device: Any,
+    max_length: int,
+    limit: int,
+) -> dict[str, Any]:
+    """Grid-searches `(keep_bias, min_error_prob)` strictly on `Dev` to maximize token-level F0.5."""
+    cached = _collect_top1_predictions(model, tokenizer, dev_rows, tag_to_id, device, max_length, limit)
+    if not cached:
+        return {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
+
+    best = {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(cached)}
+    for kb in (0.0, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60):
+        for mep in (0.20, 0.35, 0.50, 0.65, 0.75):
+            cand = _score_cached(cached, kb, mep)
+            if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
+                best = cand
     return best
+
+
+def evaluate_split_with_calibration(
+    model: Any,
+    tokenizer: Any,
+    rows: list[SampleRow],
+    tag_to_id: dict[str, int],
+    device: Any,
+    max_length: int,
+    limit: int,
+    keep_bias: float,
+    min_error_prob: float,
+) -> dict[str, Any]:
+    cached = _collect_top1_predictions(model, tokenizer, rows, tag_to_id, device, max_length, limit)
+    if not cached:
+        return {"precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
+    return _score_cached(cached, keep_bias, min_error_prob)
 
 
 def benchmark_onnx_cpu_latency(onnx_path: Path, iterations: int = 30, budget_ms: float = 300.0) -> None:
@@ -560,12 +655,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-vocab", type=int, default=5000, help="Maximum GECToR edit tag vocabulary size")
     parser.add_argument("--min-tag-freq", type=int, default=2, help="Minimum edit tag frequency in Train split")
     parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size")
+    parser.add_argument("--num-workers", type=int, default=2, help="DataLoader worker processes")
+    parser.add_argument("--warmup-ratio", type=float, default=0.1, help="Linear LR warmup fraction before cosine decay")
     parser.add_argument("--stage1-epochs", type=int, default=2)
     parser.add_argument("--stage2-epochs", type=int, default=1)
     parser.add_argument("--stage3-epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--max-length", type=int, default=96)
-    parser.add_argument("--dev-eval-limit", type=int, default=500, help="Max Dev rows for calibration grid search")
+    parser.add_argument("--max-iterations", type=int, default=4, help="Default iterative passes stored in gector_meta.json (1..4)")
+    parser.add_argument("--verify-edits", action="store_true", help="Enable test-time error-drop verification in gector_meta.json")
+    parser.add_argument("--dev-eval-limit", type=int, default=2000, help="Max Dev/Frozen rows for calibration & evaluation")
     parser.add_argument("--quantize-int8", action="store_true")
     parser.add_argument("--keep-fp32", action="store_true", help="Keep FP32 .onnx alongside INT8 .onnx")
     parser.add_argument("--benchmark-onnx", action="store_true")
