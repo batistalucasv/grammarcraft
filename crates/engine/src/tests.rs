@@ -2205,3 +2205,22 @@ fn onnx_manifest_from_json_validates_spdx_and_rejects_copyleft() {
     let copyleft = valid.replace("Apache-2.0", "GPL-3.0");
     assert!(OnnxModelManifest::from_json(&copyleft).is_err());
 }
+
+#[test]
+fn offline_translator_handles_workplace_verbs_and_email_phrases() {
+    use crate::translate::LocalOfflineTranslator;
+
+    let (src_en, en_out) =
+        LocalOfflineTranslator::translate("Segue em anexo o documento.", None, "en")
+            .expect("translates email phrase");
+    assert_eq!(src_en, "pt");
+    assert!(en_out.contains("Please find attached"), "got {en_out}");
+    assert!(en_out.contains("document"), "got {en_out}");
+
+    let (src_es, es_out) =
+        LocalOfflineTranslator::translate("Nós precisamos revisar o projeto.", None, "es")
+            .expect("translates workplace phrase");
+    assert_eq!(src_es, "pt");
+    assert!(es_out.contains("Necesitamos"), "got {es_out}");
+    assert!(es_out.contains("proyecto"), "got {es_out}");
+}

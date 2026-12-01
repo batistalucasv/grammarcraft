@@ -28,4 +28,8 @@ cp "${SCRIPT_DIR}/manifest.json" \
 cp "${TARGET_DIR}/wasm32-unknown-unknown/release/grammarcraft_wasm.wasm" \
    "${DIST_DIR}/grammarcraft_wasm.wasm"
 
+if command -v node >/dev/null 2>&1; then
+  node "${SCRIPT_DIR}/smoke-test.mjs"
+fi
+
 echo "Built unpacked extension at ${DIST_DIR}"
