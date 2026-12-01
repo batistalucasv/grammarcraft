@@ -17,6 +17,7 @@ mod mcp;
 mod native_messaging;
 mod output;
 mod quick_review;
+mod translate_cmd;
 
 use std::process::ExitCode;
 
@@ -32,6 +33,7 @@ USAGE:
   grammarcraft-cli run <id> [json]                                         run a command with its parameters (default {})
   grammarcraft-cli check <file> [--format text|json|sarif]                 open and analyze a text/markdown/.docx/.grammarcraft.json file
   grammarcraft-cli quick-review (--text <TEXT> | --file <PATH> | --stdin) [--lang <TAG>] [--audience <AUDIENCE>] [--formality <FORMALITY>] [--format text|json|sarif] [--apply-all]
+  grammarcraft-cli translate --target <en|pt-BR|es> (--text <TEXT> | --stdin) [--format json|text]
   grammarcraft-cli hotkey-overlay [--hotkey <BINDING>] [--once] [--mock-trigger] [--mock-text <TEXT>]
   grammarcraft-cli stats                                                   measure text stats in a fresh session
   grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
@@ -72,6 +74,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode, String> {
         ),
         "check" => check_file(&args[1..]),
         "quick-review" => quick_review::run(&args[1..]),
+        "translate" => translate_cmd::run(&args[1..]),
         "hotkey-overlay" => hotkey_overlay::run(&args[1..]),
         "stats" => run_command(Some("stats.measure"), None),
         "mcp" => mcp::run(&args[1..]),
