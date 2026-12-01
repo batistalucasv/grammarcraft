@@ -1131,13 +1131,16 @@ fn ai_select_model(session: &mut Session, params: &Value) -> CmdResult {
     session.ai.select_model_profile(profile)?;
     if session.ai.selected_profile == crate::LocalModelProfile::Deterministic {
         session.set_gector_tagger(None);
+    } else if !session.has_gector_tagger() {
+        session.activate_builtin_quantized_gector();
     }
     Ok(json!({
         "selected_profile": session.ai.selected_profile.as_str(),
         "selected_label": session.ai.selected_profile.display_label(),
         "footprint": session.ai.selected_profile.estimated_footprint(),
         "selected_onnx_model": session.ai.selected_onnx_model,
-        "gector_active": session.gector_tagger().is_some(),
+        "gector_active": session.has_gector_tagger(),
+        "gector_quantized": session.gector_is_quantized(),
         "local_engines": session.ai.local_engines(),
     }))
 }

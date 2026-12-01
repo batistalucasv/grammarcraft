@@ -258,6 +258,39 @@ impl Session {
         self.engine.gector_is_quantized()
     }
 
+    pub const fn has_gector_tagger(&self) -> bool {
+        self.engine.has_gector_tagger()
+    }
+
+    /// Activates the cached clean-room built-in distilled & INT8-quantized GECToR tagger
+    /// (`OnceLock`-backed so repeated activations across sessions are instant).
+    pub fn activate_builtin_quantized_gector(&mut self) {
+        static BUILTIN_INT8: std::sync::OnceLock<
+            grammarcraft_rules::gector_model::QuantizedGectorTagger,
+        > = std::sync::OnceLock::new();
+        let tagger = BUILTIN_INT8
+            .get_or_init(grammarcraft_rules::gector_model::QuantizedGectorTagger::builtin_default)
+            .clone();
+        self.engine.set_quantized_gector_tagger(Some(tagger));
+        self.ai.selected_profile = crate::LocalModelProfile::GectorCompactInt8;
+    }
+
+    /// Loads an FP32 (v1) or INT8 (v2) GECToR artifact file and activates it on this session.
+    pub fn load_gector_artifact_file(&mut self, path: &std::path::Path) -> Result<(), CmdError> {
+        match crate::gector_onnx::LoadedGectorArtifact::load_any(path)? {
+            crate::gector_onnx::LoadedGectorArtifact::Fp32(a) => {
+                self.engine.set_gector_tagger(Some(a.to_tagger()?));
+                self.ai.selected_profile = crate::LocalModelProfile::GectorBalancedInt8;
+            }
+            crate::gector_onnx::LoadedGectorArtifact::Int8(a) => {
+                self.engine
+                    .set_quantized_gector_tagger(Some(a.to_tagger()?));
+                self.ai.selected_profile = crate::LocalModelProfile::GectorCompactInt8;
+            }
+        }
+        Ok(())
+    }
+
     pub fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {
         self.ai.history_entries()
     }

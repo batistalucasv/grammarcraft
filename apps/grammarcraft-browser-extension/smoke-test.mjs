@@ -38,9 +38,16 @@ function analyzeClarityTone(payload) {
   return callWasm(gc_clarity_tone_json, payload);
 }
 
-const en = analyze({ text: "This are vry unique.", lang: "en-US", fast_only: true });
+const en = analyze({
+  text: "This are vry unique.",
+  lang: "en-US",
+  fast_only: true,
+  model_profile: "gector-compact-int8",
+});
 assert.equal(en.ok, true);
 assert.equal(en.language_tag, "en-US");
+assert.equal(en.gector_quantized, true);
+assert.equal(en.model_profile, "gector-compact-int8");
 assert.ok(
   en.issues.some((i) => i.replacements?.[0] === "very" && i.source === "spelling"),
   "expected `vry` -> `very` from spelling source"

@@ -357,7 +357,15 @@
 
       const title = document.createElement("div");
       title.className = "gc-ext-issue-title";
-      title.textContent = issue.title;
+      const sourceLabel =
+        issue.source === "model"
+          ? "[Modelo INT8] "
+          : issue.source === "spelling"
+            ? "[Ortografia] "
+            : issue.source === "rule"
+              ? "[Regra] "
+              : "";
+      title.textContent = `${sourceLabel}${issue.title}`;
       card.appendChild(title);
 
       const desc = document.createElement("div");
