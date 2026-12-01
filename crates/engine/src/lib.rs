@@ -32,7 +32,7 @@ pub use ai::{
 };
 pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
-pub use grammarcraft_core::MAX_DOCUMENT_BYTES;
+pub use grammarcraft_core::{IssueCategory, MAX_DOCUMENT_BYTES};
 pub use grammarcraft_rules::AnalysisReport;
 pub use hotkey::{
     GlobalHotkeyListener, HotkeyBinding, MAX_HOTKEY_BYTES, MockHotkeyListener,
@@ -439,6 +439,98 @@ impl Session {
             .as_ref()
             .ok_or_else(|| CmdError::Failed("analysis report missing".to_owned()))?;
         Ok((report, self.doc.text()))
+    }
+
+    pub fn check_delta_json(
+        &mut self,
+        delta_text: Option<&str>,
+        language_override: Option<&str>,
+        fast_only: bool,
+        byte_offset: usize,
+        char_offset: usize,
+        categories_filter: Option<&[grammarcraft_core::IssueCategory]>,
+    ) -> Result<Value, CmdError> {
+        let (report, owned_text) = match delta_text {
+            Some(text) if fast_only => self.analyze_fast_text(text, language_override)?,
+            Some(text) => {
+                let lang = match language_override {
+                    Some(tag) => {
+                        let trimmed = tag.trim();
+                        if trimmed.is_empty() {
+                            return Err(CmdError::Params(
+                                "`language` must not be empty".to_owned(),
+                            ));
+                        }
+                        trimmed.to_owned()
+                    }
+                    None => self.language_tag.clone(),
+                };
+                let mut doc = Document::new();
+                doc.set_text(text)?;
+                let rep = self.engine.analyze(
+                    &doc,
+                    Some(&lang),
+                    self.goals,
+                    &self.personal_dict,
+                    &self.ignored,
+                    &self.style_guide,
+                )?;
+                (rep, text.to_owned())
+            }
+            None if fast_only => {
+                let current_text = self.doc.text().to_owned();
+                self.analyze_fast_text(&current_text, language_override)?
+            }
+            None => {
+                let (rep, text) = self.analyze(language_override)?;
+                return Ok(cmd::report_json_with_options(
+                    rep,
+                    text,
+                    byte_offset,
+                    char_offset,
+                    categories_filter,
+                ));
+            }
+        };
+        Ok(cmd::report_json_with_options(
+            &report,
+            &owned_text,
+            byte_offset,
+            char_offset,
+            categories_filter,
+        ))
+    }
+
+    pub fn analyze_fast_text(
+        &mut self,
+        text: &str,
+        language_override: Option<&str>,
+    ) -> Result<(AnalysisReport, String), CmdError> {
+        let lang = match language_override {
+            Some(tag) => {
+                let trimmed = tag.trim();
+                if trimmed.is_empty() {
+                    return Err(CmdError::Params("`language` must not be empty".to_owned()));
+                }
+                trimmed.to_owned()
+            }
+            None => self.language_tag.clone(),
+        };
+        let mut doc = Document::new();
+        doc.set_text(text)?;
+        let report = self.engine.analyze_fast(
+            &doc,
+            Some(&lang),
+            self.goals,
+            &self.personal_dict,
+            &self.ignored,
+            &self.style_guide,
+        )?;
+        Ok((report, text.to_owned()))
+    }
+
+    pub fn cache_stats(&self) -> (u64, u64) {
+        (self.engine.cache_hits(), self.engine.cache_misses())
     }
 }
 

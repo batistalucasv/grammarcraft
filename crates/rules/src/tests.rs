@@ -1823,3 +1823,101 @@ fn spellcheck_catches_pt_en_es_typos_and_respects_personal_dictionary() {
         "personal dictionary must suppress custom term"
     );
 }
+
+#[test]
+fn symspell_transposition_declarative_rules_and_fast_check_pipeline() {
+    crate::declarative_rules::validate_all_builtin_rule_examples()
+        .expect("all builtin declarative rules pass positive/negative self-tests");
+
+    let mut engine = AnalysisEngine::new();
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::default();
+
+    // SymSpell transposition (`estamso` -> `estamos`) + fast_only skipping clarity.
+    let mut pt_doc = Document::new();
+    pt_doc
+        .set_text("Nós estamso aqui devido ao fato de que faz tempo.")
+        .expect("valid");
+    let full = engine
+        .analyze(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    let fast = engine
+        .analyze_fast(
+            &pt_doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        fast.issues
+            .iter()
+            .any(|i| i.rule_id == "proof.spelling" && i.replacements[0].text == "estamos"),
+        "expected SymSpell `estamso` -> `estamos`: {:?}",
+        fast.issues
+    );
+    assert!(
+        !fast
+            .issues
+            .iter()
+            .any(|i| i.category == IssueCategory::ClarityAndConciseness),
+        "fast mode must skip clarity/tone"
+    );
+    assert!(
+        full.issues
+            .iter()
+            .any(|i| i.category == IssueCategory::ClarityAndConciseness),
+        "full mode includes clarity"
+    );
+
+    // Sentence-level cache hits when editing only sentence 2 of 2.
+    engine.clear_cache();
+    let mut multi = Document::new();
+    multi
+        .set_text("This are clear. We should of tested.")
+        .expect("ok");
+    let first = engine
+        .analyze_fast(
+            &multi,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        first
+            .issues
+            .iter()
+            .any(|i| i.rule_id == "rule.en.should_of" && i.replacements[0].text == "should have")
+    );
+    let misses_before = engine.cache_misses();
+    multi
+        .set_text("This are clear. They could of waited.")
+        .expect("ok");
+    let _ = engine
+        .analyze_fast(
+            &multi,
+            Some("en-US"),
+            WritingGoals::default(),
+            &dict,
+            &ignored,
+            &guide,
+        )
+        .expect("ok");
+    assert!(
+        engine.cache_hits() >= 1 && engine.cache_misses() == misses_before + 1,
+        "sentence 1 must hit cache while only sentence 2 misses"
+    );
+}

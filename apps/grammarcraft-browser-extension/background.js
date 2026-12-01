@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   formality: "neutral",
   translateTarget: "off",
   autoFix: false,
+  disabledHosts: [],
 };
 
 let wasmExportsPromise = null;
@@ -159,11 +160,18 @@ async function translateWithNative(text, targetLang) {
 async function handleMessage(message) {
   const settings = await getSettings();
   if (message.type === "analyze") {
+    const disabled = Array.isArray(settings.disabledHosts) ? settings.disabledHosts : [];
+    if (message.host && disabled.includes(message.host)) {
+      return { ok: true, disabled: true, issues: [], disabledHosts: disabled };
+    }
     const payload = {
       text: message.text || "",
       lang: message.lang || settings.lang,
       audience: settings.audience,
       formality: settings.formality,
+      fast_only: message.fast_only !== false,
+      offset: Number(message.offset) || 0,
+      char_offset: Number(message.char_offset) || 0,
     };
     let report;
     if (settings.engineMode === "native") {
@@ -174,6 +182,7 @@ async function handleMessage(message) {
     }
     report.translateTarget = settings.translateTarget;
     report.autoFix = Boolean(settings.autoFix);
+    report.disabledHosts = disabled;
     lastReport = report;
     return report;
   }

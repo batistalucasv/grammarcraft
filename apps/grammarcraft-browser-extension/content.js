@@ -12,6 +12,7 @@
   let underlineLayerEl = null;
   let currentIssues = [];
   let dismissedKeys = new Set();
+  let prevParagraphs = null;
 
   function sendMsg(msg) {
     if (isFirefox) {
@@ -412,6 +413,41 @@
     positionUi(activeElement, anchorRect);
   }
 
+  function computeSingleParagraphDelta(text) {
+    const encoder = new TextEncoder();
+    const lines = text.split("\n");
+    if (
+      !prevParagraphs ||
+      prevParagraphs.length !== lines.length ||
+      lines.length <= 1
+    ) {
+      prevParagraphs = lines;
+      return { text, offset: 0, char_offset: 0, isDelta: false };
+    }
+    let changedIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i] !== prevParagraphs[i]) {
+        if (changedIdx !== -1) {
+          prevParagraphs = lines;
+          return { text, offset: 0, char_offset: 0, isDelta: false };
+        }
+        changedIdx = i;
+      }
+    }
+    prevParagraphs = lines;
+    if (changedIdx === -1) {
+      return null;
+    }
+    const prefix = lines.slice(0, changedIdx).join("\n") + (changedIdx > 0 ? "\n" : "");
+    return {
+      text: lines[changedIdx],
+      offset: encoder.encode(prefix).length,
+      char_offset: prefix.length,
+      isDelta: true,
+      lineEndOffset: encoder.encode(prefix + lines[changedIdx]).length,
+    };
+  }
+
   function scheduleAnalyze() {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(async () => {
@@ -420,21 +456,41 @@
       }
       const text = getElementText(activeElement);
       if (!text.trim()) {
+        prevParagraphs = null;
         currentIssues = [];
         renderUnderlines();
         renderPill();
         return;
       }
-      const report = await sendMsg({ type: "analyze", text });
-      if (!report || !report.ok) {
+      const delta = computeSingleParagraphDelta(text);
+      const payload = delta || { text, offset: 0, char_offset: 0, isDelta: false };
+      const report = await sendMsg({
+        type: "analyze",
+        text: payload.text,
+        offset: payload.offset,
+        char_offset: payload.char_offset,
+        fast_only: true,
+        host: window.location.hostname || "",
+      });
+      if (!report || !report.ok || report.disabled) {
         currentIssues = [];
         renderUnderlines();
-        renderPill();
+        if (pillEl) {
+          pillEl.hidden = Boolean(report && report.disabled);
+        }
         return;
       }
-      currentIssues = (report.issues || []).filter(
+      const incoming = (report.issues || []).filter(
         (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
       );
+      if (payload.isDelta) {
+        const kept = currentIssues.filter(
+          (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
+        );
+        currentIssues = [...kept, ...incoming];
+      } else {
+        currentIssues = incoming;
+      }
       if (currentIssues.length === 0 && popoverEl) {
         popoverEl.hidden = true;
       }
@@ -446,6 +502,7 @@
   document.addEventListener("focusin", (event) => {
     if (isEditableTarget(event.target)) {
       activeElement = event.target;
+      prevParagraphs = null;
       dismissedKeys.clear();
       scheduleAnalyze();
     }

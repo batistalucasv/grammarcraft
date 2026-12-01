@@ -48,8 +48,8 @@ pub use glossary::{
 };
 pub use goals::{Audience, Context, Formality, MAX_GOAL_VALUE_BYTES, Purpose, WritingGoals};
 pub use issue::{
-    Confidence, Issue, IssueCategory, IssueId, IssueList, MAX_ISSUES, MAX_SUGGESTIONS_PER_ISSUE,
-    Replacement, Severity,
+    Confidence, Issue, IssueCategory, IssueId, IssueList, IssueSource, MAX_ISSUES,
+    MAX_SUGGESTIONS_PER_ISSUE, Replacement, Severity, byte_span_to_char_offsets,
 };
 pub use metrics::{
     CategoryScoreBreakdown, ReadabilityLevel, ReadabilityMetrics, ToneProfile, ToneSignal,

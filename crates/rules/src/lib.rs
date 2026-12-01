@@ -9,6 +9,8 @@
 
 mod clarity;
 mod contextual;
+pub mod declarative_rules;
+mod fusion;
 mod grammar_deep;
 mod inclusive_formality;
 mod proof_adapter;
@@ -62,10 +64,10 @@ pub(crate) struct RawFinding {
     pub replacements: Vec<Replacement>,
 }
 
-/// Incremental deterministic rule engine with per-paragraph caching.
+/// Incremental deterministic rule engine with per-sentence caching.
 #[derive(Debug, Default)]
 pub struct AnalysisEngine {
-    paragraph_cache: HashMap<u64, Vec<RawFinding>>,
+    sentence_cache: HashMap<u64, Vec<RawFinding>>,
     cache_hits: u64,
     cache_misses: u64,
 }
@@ -84,11 +86,10 @@ impl AnalysisEngine {
     }
 
     pub fn clear_cache(&mut self) {
-        self.paragraph_cache.clear();
+        self.sentence_cache.clear();
     }
 
-    /// Runs the deterministic pipeline over `doc`, reusing cached per-paragraph
-    /// results when text, language, goals, style guide and dictionary generation match.
+    /// Runs the full deterministic pipeline (critical proofing + clarity + tone).
     pub fn analyze(
         &mut self,
         doc: &Document,
@@ -98,11 +99,59 @@ impl AnalysisEngine {
         ignored: &IgnoredIssueSet,
         style_guide: &StyleGuide,
     ) -> CoreResult<AnalysisReport> {
+        self.run_pipeline(
+            doc,
+            language_tag,
+            goals,
+            personal_dict,
+            ignored,
+            style_guide,
+            false,
+        )
+    }
+
+    /// Runs only the low-latency critical proofing pipeline (`spelling` + `grammar` + `style_guide`),
+    /// deferring clarity and tone analysis off the real-time keystroke path.
+    pub fn analyze_fast(
+        &mut self,
+        doc: &Document,
+        language_tag: Option<&str>,
+        goals: WritingGoals,
+        personal_dict: &PersonalDictionary,
+        ignored: &IgnoredIssueSet,
+        style_guide: &StyleGuide,
+    ) -> CoreResult<AnalysisReport> {
+        self.run_pipeline(
+            doc,
+            language_tag,
+            goals,
+            personal_dict,
+            ignored,
+            style_guide,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_pipeline(
+        &mut self,
+        doc: &Document,
+        language_tag: Option<&str>,
+        goals: WritingGoals,
+        personal_dict: &PersonalDictionary,
+        ignored: &IgnoredIssueSet,
+        style_guide: &StyleGuide,
+        fast_only: bool,
+    ) -> CoreResult<AnalysisReport> {
         let (proof_lang, canonical_tag) = proof_adapter::resolve_lang(language_tag);
         let text = doc.text();
         let stats = doc.stats();
         let readability = scoring::compute_readability(text, &stats, proof_lang);
-        let tone = tone::analyze_tone(text);
+        let tone = if fast_only {
+            ToneProfile::default()
+        } else {
+            tone::analyze_tone(text)
+        };
 
         if text.is_empty() {
             return Ok(AnalysisReport {
@@ -120,9 +169,38 @@ impl AnalysisEngine {
         let mut issue_list = IssueList::new();
 
         for (para_start, para_text) in segmentation::paragraph_slices(text) {
-            let key = paragraph_cache_key(para_text, &canonical_tag, goals, dict_gen, guide_hash);
-            let findings = self.cached_or_compute(key, para_text, proof_lang, goals, style_guide);
-            for finding in findings {
+            let mut para_findings = Vec::new();
+            for (sent_rel, sent_text) in sentence_slices(para_text) {
+                let key = sentence_cache_key(
+                    sent_text,
+                    &canonical_tag,
+                    goals,
+                    dict_gen,
+                    guide_hash,
+                    fast_only,
+                );
+                let mut sent_findings = self.cached_or_compute(
+                    key,
+                    sent_text,
+                    proof_lang,
+                    goals,
+                    style_guide,
+                    fast_only,
+                );
+                for finding in &mut sent_findings {
+                    finding.rel_start = finding.rel_start.saturating_add(sent_rel);
+                    finding.rel_end = finding.rel_end.saturating_add(sent_rel);
+                }
+                para_findings.extend(sent_findings);
+            }
+            if !fast_only {
+                para_findings.extend(variants::check_paragraph(para_text, proof_lang, goals));
+                para_findings.extend(clarity::check_paragraph(para_text, proof_lang, goals));
+                para_findings.extend(inclusive_formality::check_paragraph(
+                    para_text, proof_lang, goals,
+                ));
+            }
+            for finding in fusion::fuse_findings(para_findings) {
                 push_raw_finding(
                     &mut issue_list,
                     text,
@@ -134,8 +212,10 @@ impl AnalysisEngine {
             }
         }
 
-        for finding in tone::check_document_tone_shifts(text, proof_lang, goals) {
-            push_raw_finding(&mut issue_list, text, 0, finding, personal_dict, ignored)?;
+        if !fast_only {
+            for finding in tone::check_document_tone_shifts(text, proof_lang, goals) {
+                push_raw_finding(&mut issue_list, text, 0, finding, personal_dict, ignored)?;
+            }
         }
 
         let issues = issue_list.into_vec();
@@ -154,33 +234,70 @@ impl AnalysisEngine {
     fn cached_or_compute(
         &mut self,
         key: u64,
-        para_text: &str,
+        sent_text: &str,
         proof_lang: ProofLang,
         goals: WritingGoals,
         style_guide: &StyleGuide,
+        fast_only: bool,
     ) -> Vec<RawFinding> {
-        if let Some(cached) = self.paragraph_cache.get(&key) {
+        if let Some(cached) = self.sentence_cache.get(&key) {
             self.cache_hits = self.cache_hits.saturating_add(1);
             return cached.clone();
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
-        let computed = compute_paragraph_findings(para_text, proof_lang, goals, style_guide);
-        if self.paragraph_cache.len() >= MAX_CACHE_ENTRIES {
-            self.paragraph_cache.clear();
+        let computed =
+            compute_sentence_findings(sent_text, proof_lang, goals, style_guide, fast_only);
+        if self.sentence_cache.len() >= MAX_CACHE_ENTRIES {
+            self.sentence_cache.clear();
         }
-        self.paragraph_cache.insert(key, computed.clone());
+        self.sentence_cache.insert(key, computed.clone());
         computed
     }
 }
 
-fn compute_paragraph_findings(
-    para_text: &str,
+fn sentence_slices(para_text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let bytes = para_text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(b, b'.' | b'!' | b'?') {
+            let next_i = i + 1;
+            if let Some(&after) = bytes.get(next_i)
+                && after.is_ascii_whitespace()
+            {
+                if let Some(slice) = para_text.get(start..next_i) {
+                    out.push((start, slice));
+                }
+                let mut ws_end = next_i;
+                while bytes.get(ws_end).is_some_and(u8::is_ascii_whitespace) {
+                    ws_end += 1;
+                }
+                start = ws_end;
+                i = ws_end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < para_text.len()
+        && let Some(tail) = para_text.get(start..)
+    {
+        out.push((start, tail));
+    }
+    out
+}
+
+fn compute_sentence_findings(
+    sent_text: &str,
     proof_lang: ProofLang,
     goals: WritingGoals,
     style_guide: &StyleGuide,
+    _fast_only: bool,
 ) -> Vec<RawFinding> {
-    let mut findings = proof_adapter::check_paragraph(para_text, proof_lang);
-    for f in spellcheck::check_paragraph(para_text, proof_lang) {
+    let mut findings = proof_adapter::check_paragraph(sent_text, proof_lang);
+    for f in spellcheck::check_paragraph(sent_text, proof_lang) {
         if !findings
             .iter()
             .any(|existing| existing.rel_start == f.rel_start && existing.rel_end == f.rel_end)
@@ -188,17 +305,12 @@ fn compute_paragraph_findings(
             findings.push(f);
         }
     }
-    findings.extend(upstream_ready::check_paragraph(para_text, proof_lang));
-    findings.extend(contextual::check_paragraph(para_text, proof_lang));
-    findings.extend(grammar_deep::check_paragraph(para_text, proof_lang, goals));
-    findings.extend(variants::check_paragraph(para_text, proof_lang, goals));
-    findings.extend(clarity::check_paragraph(para_text, proof_lang, goals));
-    findings.extend(inclusive_formality::check_paragraph(
-        para_text, proof_lang, goals,
-    ));
-    findings.extend(style_guide_eval::check_paragraph(para_text, style_guide));
-    findings.sort_by_key(|f| (f.rel_start, f.rel_end, f.rule_id));
-    findings
+    findings.extend(upstream_ready::check_paragraph(sent_text, proof_lang));
+    findings.extend(contextual::check_paragraph(sent_text, proof_lang));
+    findings.extend(grammar_deep::check_paragraph(sent_text, proof_lang, goals));
+    findings.extend(declarative_rules::check_paragraph(sent_text, proof_lang));
+    findings.extend(style_guide_eval::check_paragraph(sent_text, style_guide));
+    fusion::fuse_findings(findings)
 }
 
 fn push_raw_finding(
@@ -251,15 +363,16 @@ fn hash_style_guide(style_guide: &StyleGuide) -> u64 {
     hasher.finish()
 }
 
-fn paragraph_cache_key(
-    para_text: &str,
+fn sentence_cache_key(
+    sent_text: &str,
     lang_tag: &str,
     goals: WritingGoals,
     dict_gen: u64,
     guide_hash: u64,
+    fast_only: bool,
 ) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    fnv_mix(&mut hash, para_text.as_bytes());
+    fnv_mix(&mut hash, sent_text.as_bytes());
     fnv_mix(&mut hash, &[0xff]);
     fnv_mix(&mut hash, lang_tag.as_bytes());
     fnv_mix(&mut hash, &[0xff]);
@@ -267,7 +380,10 @@ fn paragraph_cache_key(
     fnv_mix(&mut hash, goals.formality.as_str().as_bytes());
     fnv_mix(&mut hash, goals.context.as_str().as_bytes());
     fnv_mix(&mut hash, goals.purpose.as_str().as_bytes());
-    fnv_mix(&mut hash, &[u8::from(goals.inclusive_language)]);
+    fnv_mix(
+        &mut hash,
+        &[u8::from(goals.inclusive_language), u8::from(fast_only)],
+    );
     fnv_mix(&mut hash, &dict_gen.to_le_bytes());
     fnv_mix(&mut hash, &guide_hash.to_le_bytes());
     hash

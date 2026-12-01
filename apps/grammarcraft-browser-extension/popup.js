@@ -5,8 +5,28 @@
   const api = isFirefox ? browser : chrome;
   const fields = ["engineMode", "lang", "audience", "formality", "translateTarget"];
   const autoFixEl = document.getElementById("autoFix");
+  const toggleSiteBtn = document.getElementById("toggleSiteBtn");
   const metricsEl = document.getElementById("metrics");
   const nativeStatusEl = document.getElementById("nativeStatus");
+  let currentHost = "";
+  let cachedDisabledHosts = [];
+
+  async function resolveCurrentHost() {
+    if (!api.tabs || !api.tabs.query) {
+      return "";
+    }
+    try {
+      const tabs = isFirefox
+        ? await api.tabs.query({ active: true, currentWindow: true })
+        : await new Promise((r) =>
+            api.tabs.query({ active: true, currentWindow: true }, r)
+          );
+      const url = tabs && tabs[0] && tabs[0].url;
+      return url ? new URL(url).hostname : "";
+    } catch {
+      return "";
+    }
+  }
 
   function sendMsg(msg) {
     if (isFirefox) {
@@ -29,6 +49,23 @@
     }
     if (autoFixEl) {
       autoFixEl.checked = Boolean(settings.autoFix);
+    }
+    cachedDisabledHosts = Array.isArray(settings.disabledHosts)
+      ? settings.disabledHosts
+      : [];
+    if (!currentHost) {
+      currentHost = await resolveCurrentHost();
+    }
+    if (toggleSiteBtn) {
+      if (!currentHost) {
+        toggleSiteBtn.hidden = true;
+      } else {
+        toggleSiteBtn.hidden = false;
+        const isDisabled = cachedDisabledHosts.includes(currentHost);
+        toggleSiteBtn.textContent = isDisabled
+          ? `Reativar em ${currentHost}`
+          : `Desativar em ${currentHost}`;
+      }
     }
     if (resp.lastReport && resp.lastReport.ok) {
       const r = resp.lastReport;
@@ -73,6 +110,22 @@
       await sendMsg({
         type: "updateSettings",
         settings: { autoFix: autoFixEl.checked },
+      });
+      await refresh();
+    });
+  }
+
+  if (toggleSiteBtn) {
+    toggleSiteBtn.addEventListener("click", async () => {
+      if (!currentHost) {
+        return;
+      }
+      const next = cachedDisabledHosts.includes(currentHost)
+        ? cachedDisabledHosts.filter((h) => h !== currentHost)
+        : [...cachedDisabledHosts, currentHost];
+      await sendMsg({
+        type: "updateSettings",
+        settings: { disabledHosts: next },
       });
       await refresh();
     });

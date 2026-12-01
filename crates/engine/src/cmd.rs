@@ -388,8 +388,38 @@ fn stats_measure(session: &mut Session, _params: &Value) -> CmdResult {
 fn review_check(session: &mut Session, params: &Value) -> CmdResult {
     p::require_object_or_empty(params)?;
     let lang_override = p::opt_str(params, "language")?;
-    let (report, doc_text) = session.analyze(lang_override)?;
-    Ok(report_json(report, doc_text))
+    let fast_only = params
+        .get("fast_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let categories_filter = parse_category_filter(params)?;
+    session.check_delta_json(
+        None,
+        lang_override,
+        fast_only,
+        0,
+        0,
+        categories_filter.as_deref(),
+    )
+}
+
+fn parse_category_filter(params: &Value) -> Result<Option<Vec<IssueCategory>>, CmdError> {
+    let Some(raw) = params.get("categories") else {
+        return Ok(None);
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| CmdError::Params("`categories` must be an array of strings".to_owned()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| CmdError::Params("`categories` items must be strings".to_owned()))?;
+        let cat = IssueCategory::parse(s)
+            .ok_or_else(|| CmdError::Params(format!("unknown category `{s}`")))?;
+        out.push(cat);
+    }
+    Ok(Some(out))
 }
 
 fn review_apply(session: &mut Session, params: &Value) -> CmdResult {
@@ -1399,11 +1429,24 @@ fn overlay_apply(session: &mut Session, params: &Value) -> CmdResult {
 }
 
 fn report_json(report: &AnalysisReport, doc_text: &str) -> Value {
+    report_json_with_options(report, doc_text, 0, 0, None)
+}
+
+pub(crate) fn report_json_with_options(
+    report: &AnalysisReport,
+    doc_text: &str,
+    byte_offset: usize,
+    char_offset: usize,
+    categories_filter: Option<&[IssueCategory]>,
+) -> Value {
     let issues: Vec<Value> = report
         .issues
         .iter()
+        .filter(|issue| categories_filter.is_none_or(|allowed| allowed.contains(&issue.category)))
         .map(|issue| {
             let excerpt = issue.span.slice(doc_text).unwrap_or("");
+            let (rel_char_start, rel_char_end) =
+                grammarcraft_core::byte_span_to_char_offsets(doc_text, issue.span);
             let replacements: Vec<Value> = issue
                 .replacements
                 .iter()
@@ -1415,8 +1458,12 @@ fn report_json(report: &AnalysisReport, doc_text: &str) -> Value {
                 "category": issue.category.as_str(),
                 "severity": issue.severity.as_str(),
                 "confidence": issue.confidence.as_str(),
-                "start": issue.span.start(),
-                "end": issue.span.end(),
+                "confidence_score": issue.confidence_score(),
+                "source": issue.source().as_str(),
+                "start": issue.span.start().saturating_add(byte_offset),
+                "end": issue.span.end().saturating_add(byte_offset),
+                "char_start": rel_char_start.saturating_add(char_offset),
+                "char_end": rel_char_end.saturating_add(char_offset),
                 "excerpt": excerpt,
                 "title": issue.title,
                 "explanation": issue.explanation,
