@@ -144,7 +144,8 @@ const ES_HEDGING_FILLERS: &[&str] = &["básicamente", "literalmente", "honestame
 const EN_AUXILIARIES: &[&str] = &["is", "are", "was", "were", "be", "been", "being"];
 const EN_IRREGULAR_PARTICIPLES: &[&str] = &[
     "written", "built", "made", "sent", "reviewed", "checked", "given", "taken", "shown", "found",
-    "done", "seen", "known", "broken", "chosen", "spoken",
+    "done", "seen", "known", "broken", "chosen", "spoken", "drawn", "driven", "sold", "told",
+    "kept", "held", "led", "paid", "read", "run", "set",
 ];
 const EN_NOT_PARTICIPLES: &[&str] = &[
     "bed", "red", "need", "speed", "seed", "feed", "shed", "sled", "bleed", "breed", "hundred",
@@ -633,10 +634,13 @@ fn check_passive_voice(
         Severity::Suggestion
     };
     let spans = word_spans(para_text);
-    for pair in spans.windows(2) {
-        let (a_start, a_end, aux) = pair[0];
-        let (_, p_end, part) = pair[1];
-        if !gap_is_plain_spaces(para_text, a_end, pair[1].0) {
+    for idx in 0..spans.len().saturating_sub(1) {
+        let (Some(&(a_start, a_end, aux)), Some(&(p_start, p_end, part))) =
+            (spans.get(idx), spans.get(idx + 1))
+        else {
+            continue;
+        };
+        if !gap_is_plain_spaces(para_text, a_end, p_start) {
             continue;
         }
         let aux_lower = aux.to_lowercase();
@@ -646,30 +650,848 @@ fn check_passive_voice(
         } else {
             EN_AUXILIARIES.contains(&aux_lower.as_str()) && is_en_participle(&part_lower)
         };
-        if matched {
-            out.push(RawFinding {
-                rule_id: "clarity.passive_voice",
-                category: IssueCategory::ClarityAndConciseness,
-                severity,
-                confidence: Confidence::Medium,
-                rel_start: a_start,
-                rel_end: p_end,
-                title: if is_pt {
-                    "Voz passiva".to_owned()
-                } else {
-                    "Passive voice".to_owned()
-                },
-                explanation: if is_pt {
-                    "Construção na voz passiva; considere reescrever na voz ativa para maior clareza."
-                        .to_owned()
-                } else {
-                    "Passive voice construction; consider rewriting in active voice for directness."
-                        .to_owned()
-                },
-                replacements: Vec::new(),
+        if !matched {
+            continue;
+        }
+        let rewrite = if is_pt {
+            try_pt_active_rewrite(para_text, &spans, idx, &aux_lower, &part_lower)
+        } else {
+            try_en_active_rewrite(para_text, &spans, idx, &aux_lower, &part_lower)
+        };
+        let (rel_start, rel_end, replacements) = match rewrite {
+            Some((start, end, active)) => (start, end, vec![Replacement::new(active)]),
+            None => (a_start, p_end, Vec::new()),
+        };
+        out.push(RawFinding {
+            rule_id: "clarity.passive_voice",
+            category: IssueCategory::ClarityAndConciseness,
+            severity,
+            confidence: Confidence::Medium,
+            rel_start,
+            rel_end,
+            title: if is_pt {
+                "Voz passiva".to_owned()
+            } else {
+                "Passive voice".to_owned()
+            },
+            explanation: if is_pt {
+                "Construção na voz passiva; considere reescrever na voz ativa para maior clareza."
+                    .to_owned()
+            } else {
+                "Passive voice construction; consider rewriting in active voice for directness."
+                    .to_owned()
+            },
+            replacements,
+        });
+    }
+}
+
+struct EnVerbForms {
+    participle: &'static str,
+    past: &'static str,
+    present_3sg: &'static str,
+    present_base: &'static str,
+}
+
+const EN_ACTIVE_VERBS: &[EnVerbForms] = &[
+    EnVerbForms {
+        participle: "written",
+        past: "wrote",
+        present_3sg: "writes",
+        present_base: "write",
+    },
+    EnVerbForms {
+        participle: "built",
+        past: "built",
+        present_3sg: "builds",
+        present_base: "build",
+    },
+    EnVerbForms {
+        participle: "made",
+        past: "made",
+        present_3sg: "makes",
+        present_base: "make",
+    },
+    EnVerbForms {
+        participle: "sent",
+        past: "sent",
+        present_3sg: "sends",
+        present_base: "send",
+    },
+    EnVerbForms {
+        participle: "found",
+        past: "found",
+        present_3sg: "finds",
+        present_base: "find",
+    },
+    EnVerbForms {
+        participle: "broken",
+        past: "broke",
+        present_3sg: "breaks",
+        present_base: "break",
+    },
+    EnVerbForms {
+        participle: "chosen",
+        past: "chose",
+        present_3sg: "chooses",
+        present_base: "choose",
+    },
+    EnVerbForms {
+        participle: "taken",
+        past: "took",
+        present_3sg: "takes",
+        present_base: "take",
+    },
+    EnVerbForms {
+        participle: "given",
+        past: "gave",
+        present_3sg: "gives",
+        present_base: "give",
+    },
+    EnVerbForms {
+        participle: "done",
+        past: "did",
+        present_3sg: "does",
+        present_base: "do",
+    },
+    EnVerbForms {
+        participle: "seen",
+        past: "saw",
+        present_3sg: "sees",
+        present_base: "see",
+    },
+    EnVerbForms {
+        participle: "drawn",
+        past: "drew",
+        present_3sg: "draws",
+        present_base: "draw",
+    },
+    EnVerbForms {
+        participle: "driven",
+        past: "drove",
+        present_3sg: "drives",
+        present_base: "drive",
+    },
+    EnVerbForms {
+        participle: "shown",
+        past: "showed",
+        present_3sg: "shows",
+        present_base: "show",
+    },
+    EnVerbForms {
+        participle: "known",
+        past: "knew",
+        present_3sg: "knows",
+        present_base: "know",
+    },
+    EnVerbForms {
+        participle: "sold",
+        past: "sold",
+        present_3sg: "sells",
+        present_base: "sell",
+    },
+    EnVerbForms {
+        participle: "told",
+        past: "told",
+        present_3sg: "tells",
+        present_base: "tell",
+    },
+    EnVerbForms {
+        participle: "kept",
+        past: "kept",
+        present_3sg: "keeps",
+        present_base: "keep",
+    },
+    EnVerbForms {
+        participle: "held",
+        past: "held",
+        present_3sg: "holds",
+        present_base: "hold",
+    },
+    EnVerbForms {
+        participle: "led",
+        past: "led",
+        present_3sg: "leads",
+        present_base: "lead",
+    },
+    EnVerbForms {
+        participle: "paid",
+        past: "paid",
+        present_3sg: "pays",
+        present_base: "pay",
+    },
+    EnVerbForms {
+        participle: "read",
+        past: "read",
+        present_3sg: "reads",
+        present_base: "read",
+    },
+    EnVerbForms {
+        participle: "run",
+        past: "ran",
+        present_3sg: "runs",
+        present_base: "run",
+    },
+    EnVerbForms {
+        participle: "set",
+        past: "set",
+        present_3sg: "sets",
+        present_base: "set",
+    },
+    EnVerbForms {
+        participle: "spoken",
+        past: "spoke",
+        present_3sg: "speaks",
+        present_base: "speak",
+    },
+];
+
+struct PtVerbForms {
+    stem: &'static str,
+    past_3sg: &'static str,
+    past_3pl: &'static str,
+    present_3sg: &'static str,
+    present_3pl: &'static str,
+}
+
+const PT_ACTIVE_VERBS: &[PtVerbForms] = &[
+    PtVerbForms {
+        stem: "escrit",
+        past_3sg: "escreveu",
+        past_3pl: "escreveram",
+        present_3sg: "escreve",
+        present_3pl: "escrevem",
+    },
+    PtVerbForms {
+        stem: "feit",
+        past_3sg: "fez",
+        past_3pl: "fizeram",
+        present_3sg: "faz",
+        present_3pl: "fazem",
+    },
+    PtVerbForms {
+        stem: "enviad",
+        past_3sg: "enviou",
+        past_3pl: "enviaram",
+        present_3sg: "envia",
+        present_3pl: "enviam",
+    },
+    PtVerbForms {
+        stem: "criad",
+        past_3sg: "criou",
+        past_3pl: "criaram",
+        present_3sg: "cria",
+        present_3pl: "criam",
+    },
+    PtVerbForms {
+        stem: "aprovad",
+        past_3sg: "aprovou",
+        past_3pl: "aprovaram",
+        present_3sg: "aprova",
+        present_3pl: "aprovam",
+    },
+    PtVerbForms {
+        stem: "revisad",
+        past_3sg: "revisou",
+        past_3pl: "revisaram",
+        present_3sg: "revisa",
+        present_3pl: "revisam",
+    },
+    PtVerbForms {
+        stem: "corrigid",
+        past_3sg: "corrigiu",
+        past_3pl: "corrigiram",
+        present_3sg: "corrige",
+        present_3pl: "corrigem",
+    },
+    PtVerbForms {
+        stem: "abert",
+        past_3sg: "abriu",
+        past_3pl: "abriram",
+        present_3sg: "abre",
+        present_3pl: "abrem",
+    },
+    PtVerbForms {
+        stem: "fechad",
+        past_3sg: "fechou",
+        past_3pl: "fecharam",
+        present_3sg: "fecha",
+        present_3pl: "fecham",
+    },
+    PtVerbForms {
+        stem: "publicad",
+        past_3sg: "publicou",
+        past_3pl: "publicaram",
+        present_3sg: "publica",
+        present_3pl: "publicam",
+    },
+    PtVerbForms {
+        stem: "construíd",
+        past_3sg: "construiu",
+        past_3pl: "construíram",
+        present_3sg: "constrói",
+        present_3pl: "constroem",
+    },
+    PtVerbForms {
+        stem: "dit",
+        past_3sg: "disse",
+        past_3pl: "disseram",
+        present_3sg: "diz",
+        present_3pl: "dizem",
+    },
+    PtVerbForms {
+        stem: "vist",
+        past_3sg: "viu",
+        past_3pl: "viram",
+        present_3sg: "vê",
+        present_3pl: "veem",
+    },
+    PtVerbForms {
+        stem: "post",
+        past_3sg: "pôs",
+        past_3pl: "puseram",
+        present_3sg: "põe",
+        present_3pl: "põem",
+    },
+    PtVerbForms {
+        stem: "recebid",
+        past_3sg: "recebeu",
+        past_3pl: "receberam",
+        present_3sg: "recebe",
+        present_3pl: "recebem",
+    },
+    PtVerbForms {
+        stem: "produzid",
+        past_3sg: "produziu",
+        past_3pl: "produziram",
+        present_3sg: "produz",
+        present_3pl: "produzem",
+    },
+    PtVerbForms {
+        stem: "definid",
+        past_3sg: "definiu",
+        past_3pl: "definiram",
+        present_3sg: "define",
+        present_3pl: "definem",
+    },
+    PtVerbForms {
+        stem: "concluíd",
+        past_3sg: "concluiu",
+        past_3pl: "concluíram",
+        present_3sg: "conclui",
+        present_3pl: "concluem",
+    },
+];
+
+const EN_FALSE_AGENT_WORDS: &[&str] = &[
+    "tomorrow",
+    "today",
+    "tonight",
+    "yesterday",
+    "noon",
+    "midnight",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "next",
+    "now",
+    "then",
+    "hand",
+    "email",
+    "e-mail",
+    "mail",
+    "phone",
+    "fax",
+    "post",
+    "mistake",
+    "accident",
+    "chance",
+    "default",
+    "design",
+    "far",
+    "heart",
+    "law",
+    "nature",
+    "proxy",
+    "force",
+    "virtue",
+    "means",
+    "way",
+    "example",
+    "car",
+    "bus",
+    "train",
+    "plane",
+    "foot",
+    "air",
+    "sea",
+    "land",
+    "water",
+    "fire",
+    "definition",
+    "contrast",
+    "comparison",
+    "extension",
+    "all",
+];
+
+const PT_FALSE_AGENT_WORDS: &[&str] = &[
+    "acaso",
+    "acidente",
+    "engano",
+    "erro",
+    "exemplo",
+    "favor",
+    "fim",
+    "hora",
+    "isso",
+    "aqui",
+    "ali",
+    "lá",
+    "meio",
+    "completo",
+    "extenso",
+    "escrito",
+    "telefone",
+    "email",
+    "e-mail",
+    "carta",
+    "correio",
+    "mão",
+    "lei",
+    "definição",
+    "natureza",
+    "amanhã",
+    "hoje",
+    "ontem",
+];
+
+const EN_CLAUSE_CONJUNCTIONS: &[&str] = &[
+    "because", "when", "while", "if", "although", "though", "since", "after", "before", "unless",
+    "and", "but", "or", "so", "yet", "that",
+];
+
+const PT_CLAUSE_CONJUNCTIONS: &[&str] = &[
+    "porque", "quando", "enquanto", "se", "embora", "como", "depois", "antes", "e", "mas", "ou",
+    "que",
+];
+
+const LOWERCASE_SUBJECT_LEADERS: &[&str] = &[
+    "the", "a", "an", "this", "that", "these", "those", "my", "our", "your", "his", "her", "their",
+    "its", "some", "each", "every", "all", "many", "several", "both", "i", "he", "she", "we",
+    "they", "o", "a", "os", "as", "um", "uma", "uns", "umas", "este", "esta", "estes", "estas",
+    "esse", "essa", "esses", "essas", "isto", "isso", "meu", "minha", "meus", "minhas", "nosso",
+    "nossa", "nossos", "nossas", "seu", "sua", "seus", "suas", "eu", "ele", "ela", "nós", "eles",
+    "elas",
+];
+
+fn try_en_active_rewrite(
+    para_text: &str,
+    spans: &[(usize, usize, &str)],
+    aux_idx: usize,
+    aux_lower: &str,
+    part_lower: &str,
+) -> Option<(usize, usize, String)> {
+    let is_past = match aux_lower {
+        "was" | "were" => true,
+        "is" | "are" => false,
+        _ => return None,
+    };
+    let (subj_start, subj_raw) = extract_clause_subject(para_text, spans, aux_idx, false)?;
+    let (_, part_end, _) = spans.get(aux_idx + 1).copied()?;
+    let (prep_start, prep_end, prep) = spans.get(aux_idx + 2).copied()?;
+    if !gap_is_plain_spaces(para_text, part_end, prep_start) || !prep.eq_ignore_ascii_case("by") {
+        return None;
+    }
+    let (agent_end, agent_raw) = extract_agent_phrase(para_text, spans, aux_idx + 3, false)?;
+    if is_false_agent(para_text, prep_end, agent_raw, false) {
+        return None;
+    }
+
+    let (active_subject, agent_plural_or_first) = en_agent_to_subject(agent_raw);
+    let active_verb = conjugate_en_active(part_lower, is_past, agent_plural_or_first)?;
+    let active_object = en_subject_to_object(subj_raw);
+
+    let clause_upper = subj_raw.chars().next().is_some_and(char::is_uppercase);
+    let formatted_subject = if clause_upper {
+        capitalize_leading_if_lower(&active_subject)
+    } else {
+        active_subject
+    };
+    Some((
+        subj_start,
+        agent_end,
+        format!("{formatted_subject} {active_verb} {active_object}"),
+    ))
+}
+
+fn try_pt_active_rewrite(
+    para_text: &str,
+    spans: &[(usize, usize, &str)],
+    aux_idx: usize,
+    aux_lower: &str,
+    part_lower: &str,
+) -> Option<(usize, usize, String)> {
+    let is_past = match aux_lower {
+        "foi" | "foram" | "era" | "eram" => true,
+        "é" | "são" => false,
+        _ => return None,
+    };
+    let (subj_start, subj_raw) = extract_clause_subject(para_text, spans, aux_idx, true)?;
+    let (_, part_end, _) = spans.get(aux_idx + 1).copied()?;
+    let (prep_start, prep_end, prep) = spans.get(aux_idx + 2).copied()?;
+    if !gap_is_plain_spaces(para_text, part_end, prep_start) {
+        return None;
+    }
+    let prep_lower = prep.to_lowercase();
+    let article = match prep_lower.as_str() {
+        "por" => None,
+        "pelo" => Some(("o", false)),
+        "pela" => Some(("a", false)),
+        "pelos" => Some(("os", true)),
+        "pelas" => Some(("as", true)),
+        _ => return None,
+    };
+    let (agent_end, agent_raw) = extract_agent_phrase(para_text, spans, aux_idx + 3, true)?;
+    if is_false_agent(para_text, prep_end, agent_raw, true) {
+        return None;
+    }
+
+    let agent_plural = article.is_some_and(|(_, pl)| pl)
+        || matches!(agent_raw.to_lowercase().as_str(), "eles" | "elas");
+    let active_verb = conjugate_pt_active(part_lower, is_past, agent_plural)?;
+    let raw_subject = match article {
+        Some((art, _)) => format!("{art} {agent_raw}"),
+        None => agent_raw.to_owned(),
+    };
+    let clause_upper = subj_raw.chars().next().is_some_and(char::is_uppercase);
+    let formatted_subject = if clause_upper {
+        capitalize_leading_if_lower(&raw_subject)
+    } else {
+        raw_subject
+    };
+    let active_object = lowercase_subject_leader(subj_raw);
+    Some((
+        subj_start,
+        agent_end,
+        format!("{formatted_subject} {active_verb} {active_object}"),
+    ))
+}
+
+fn extract_clause_subject<'a>(
+    para_text: &'a str,
+    spans: &[(usize, usize, &'a str)],
+    aux_idx: usize,
+    is_pt: bool,
+) -> Option<(usize, &'a str)> {
+    if aux_idx == 0 {
+        return None;
+    }
+    let aux_start = spans.get(aux_idx)?.0;
+    let boundary = para_text
+        .get(..aux_start)?
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| {
+            matches!(
+                ch,
+                '.' | '!'
+                    | '?'
+                    | '…'
+                    | '\n'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '('
+                    | ')'
+                    | '—'
+                    | '–'
+                    | '"'
+                    | '“'
+                    | '”'
+                    | '['
+                    | ']'
+            )
+        })
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+
+    let mut subj_idx = spans.partition_point(|&(s, _, _)| s < boundary);
+    let conjunctions = if is_pt {
+        PT_CLAUSE_CONJUNCTIONS
+    } else {
+        EN_CLAUSE_CONJUNCTIONS
+    };
+    if let Some(&(_, _, first_w)) = spans.get(subj_idx)
+        && subj_idx < aux_idx
+        && conjunctions.contains(&first_w.to_lowercase().as_str())
+    {
+        subj_idx += 1;
+    }
+    if subj_idx >= aux_idx || aux_idx - subj_idx > 6 {
+        return None;
+    }
+    if let Some(&(_, _, last_w)) = spans.get(aux_idx - 1)
+        && matches!(
+            last_w.to_lowercase().as_str(),
+            "that" | "which" | "who" | "que" | "quem"
+        )
+    {
+        return None;
+    }
+    let start = spans.get(subj_idx)?.0;
+    let end = spans.get(aux_idx - 1)?.1;
+    let slice = para_text.get(start..end)?.trim();
+    if slice.is_empty() {
+        return None;
+    }
+    Some((start, slice))
+}
+
+fn extract_agent_phrase<'a>(
+    para_text: &'a str,
+    spans: &[(usize, usize, &'a str)],
+    start_idx: usize,
+    is_pt: bool,
+) -> Option<(usize, &'a str)> {
+    let first = spans.get(start_idx)?;
+    let prev_prep_end = spans.get(start_idx.checked_sub(1)?)?.1;
+    if !gap_is_plain_spaces(para_text, prev_prep_end, first.0) {
+        return None;
+    }
+    let mut end_idx = start_idx;
+    let tail_stops: &[&str] = if is_pt {
+        &[
+            "em", "no", "na", "nos", "nas", "com", "para", "ontem", "hoje", "amanhã", "quando",
+            "porque", "mas", "e",
+        ]
+    } else {
+        &[
+            "in",
+            "on",
+            "at",
+            "for",
+            "from",
+            "with",
+            "without",
+            "during",
+            "before",
+            "after",
+            "yesterday",
+            "today",
+            "tomorrow",
+            "recently",
+            "when",
+            "because",
+            "but",
+            "and",
+        ]
+    };
+    while end_idx + 1 < spans.len() && end_idx - start_idx < 4 {
+        let prev_end = spans.get(end_idx)?.1;
+        let &(next_start, _, next_word) = spans.get(end_idx + 1)?;
+        if !gap_is_plain_spaces(para_text, prev_end, next_start) {
+            break;
+        }
+        if tail_stops.contains(&next_word.to_lowercase().as_str()) {
+            break;
+        }
+        end_idx += 1;
+    }
+    let start = first.0;
+    let end = spans.get(end_idx)?.1;
+    let phrase = para_text.get(start..end)?.trim();
+    if phrase.is_empty() {
+        return None;
+    }
+    Some((end, phrase))
+}
+
+fn is_false_agent(para_text: &str, prep_end: usize, agent_raw: &str, is_pt: bool) -> bool {
+    let after_prep = para_text.get(prep_end..).unwrap_or("").trim_start();
+    if after_prep
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    let Some(first_word) = agent_raw.split_whitespace().next() else {
+        return true;
+    };
+    let lower = first_word.to_lowercase();
+    if is_pt {
+        PT_FALSE_AGENT_WORDS.contains(&lower.as_str())
+            || lower.ends_with("ndo")
+            || lower.ends_with("ar")
+            || lower.ends_with("er")
+            || lower.ends_with("ir")
+    } else {
+        EN_FALSE_AGENT_WORDS.contains(&lower.as_str()) || lower.ends_with("ing")
+    }
+}
+
+fn en_agent_to_subject(agent: &str) -> (String, bool) {
+    let lower = agent.to_lowercase();
+    match lower.as_str() {
+        "me" => ("I".to_owned(), true),
+        "him" => ("he".to_owned(), false),
+        "her" => ("she".to_owned(), false),
+        "us" => ("we".to_owned(), true),
+        "them" => ("they".to_owned(), true),
+        "you" => ("you".to_owned(), true),
+        _ => (agent.to_owned(), false),
+    }
+}
+
+fn en_subject_to_object(subject: &str) -> String {
+    match subject.to_lowercase().as_str() {
+        "i" => "me".to_owned(),
+        "he" => "him".to_owned(),
+        "she" => "her".to_owned(),
+        "we" => "us".to_owned(),
+        "they" => "them".to_owned(),
+        "you" => "you".to_owned(),
+        _ => lowercase_subject_leader(subject),
+    }
+}
+
+fn conjugate_en_active(part_lower: &str, is_past: bool, plural_or_first: bool) -> Option<String> {
+    if let Some(entry) = EN_ACTIVE_VERBS.iter().find(|v| v.participle == part_lower) {
+        let form = if is_past {
+            entry.past
+        } else if plural_or_first {
+            entry.present_base
+        } else {
+            entry.present_3sg
+        };
+        return Some(form.to_owned());
+    }
+    let stem_ed = part_lower.strip_suffix("ed")?;
+    if is_past {
+        return Some(part_lower.to_owned());
+    }
+    let base = en_base_from_ed(part_lower, stem_ed);
+    if plural_or_first {
+        Some(base)
+    } else {
+        Some(en_third_person_singular(&base))
+    }
+}
+
+fn en_base_from_ed(part_lower: &str, stem_ed: &str) -> String {
+    if let Some(root) = part_lower.strip_suffix("ied")
+        && !root.is_empty()
+    {
+        return format!("{root}y");
+    }
+    let bytes = stem_ed.as_bytes();
+    if let (Some(&last), Some(&prev)) = (
+        bytes.last(),
+        bytes.len().checked_sub(2).and_then(|i| bytes.get(i)),
+    ) && last.is_ascii_alphabetic()
+        && last == prev
+        && !matches!(last, b's' | b'l' | b'f' | b'z')
+        && let Some(shortened) = stem_ed.get(..stem_ed.len() - 1)
+    {
+        return shortened.to_owned();
+    }
+    const KEEP_E_SUFFIXES: &[&str] = &[
+        "at", "iz", "is", "ut", "id", "od", "ud", "ac", "ag", "ic", "os", "us", "as", "av", "ov",
+        "ur", "ir", "ar", "ng", "typ", "not", "mov", "lov", "sav", "nam", "cod", "cit", "gat",
+        "lat", "rat", "mat", "dat", "duc", "clud", "quir", "prov", "solv", "serv", "delet", "merg",
+        "pars", "clos", "chang", "manag", "archiv", "enabl", "handl", "shar", "car",
+    ];
+    if KEEP_E_SUFFIXES.iter().any(|suf| stem_ed.ends_with(suf)) {
+        return format!("{stem_ed}e");
+    }
+    stem_ed.to_owned()
+}
+
+fn en_third_person_singular(base: &str) -> String {
+    if base.ends_with("sh")
+        || base.ends_with("ch")
+        || base.ends_with('s')
+        || base.ends_with('x')
+        || base.ends_with('z')
+        || base.ends_with('o')
+    {
+        return format!("{base}es");
+    }
+    if let Some(prefix) = base.strip_suffix('y')
+        && prefix
+            .chars()
+            .next_back()
+            .is_some_and(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'))
+    {
+        return format!("{prefix}ies");
+    }
+    format!("{base}s")
+}
+
+fn conjugate_pt_active(part_lower: &str, is_past: bool, plural: bool) -> Option<String> {
+    for entry in PT_ACTIVE_VERBS {
+        if let Some(rest) = part_lower.strip_prefix(entry.stem)
+            && matches!(rest, "o" | "a" | "os" | "as")
+        {
+            let form = match (is_past, plural) {
+                (true, false) => entry.past_3sg,
+                (true, true) => entry.past_3pl,
+                (false, false) => entry.present_3sg,
+                (false, true) => entry.present_3pl,
+            };
+            return Some(form.to_owned());
+        }
+    }
+    for suf in ["ado", "ada", "ados", "adas"] {
+        if let Some(stem) = part_lower.strip_suffix(suf)
+            && !stem.is_empty()
+        {
+            return Some(match (is_past, plural) {
+                (true, false) => format!("{stem}ou"),
+                (true, true) => format!("{stem}aram"),
+                (false, false) => format!("{stem}a"),
+                (false, true) => format!("{stem}am"),
             });
         }
     }
+    None
+}
+
+fn capitalize_leading_if_lower(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => first.to_uppercase().chain(chars).collect(),
+        _ => text.to_owned(),
+    }
+}
+
+fn lowercase_subject_leader(subject: &str) -> String {
+    let Some(first_word) = subject.split_whitespace().next() else {
+        return subject.to_owned();
+    };
+    if LOWERCASE_SUBJECT_LEADERS.contains(&first_word.to_lowercase().as_str()) {
+        let mut chars = subject.chars();
+        if let Some(first) = chars.next() {
+            return first.to_lowercase().chain(chars).collect();
+        }
+    }
+    subject.to_owned()
 }
 
 fn check_long_sentences(
