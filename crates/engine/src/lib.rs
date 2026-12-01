@@ -23,6 +23,7 @@ mod io;
 mod onnx_manifest;
 pub mod os_bridge;
 mod translate;
+pub mod wordcraft_bridge;
 
 pub use ai::{
     AiBackend, CraftProviderBackend, HttpModelTransport, InstalledOnnxModel, LocalOfflineBackend,
@@ -41,6 +42,7 @@ pub use os_bridge::{
     AnchorRect, MockOsTextBridge, OsOverlayCapabilities, OsSelection, OsTextBridge,
     PlatformOsBridge,
 };
+pub use wordcraft_bridge::WordCraftControlBridge;
 
 use std::collections::VecDeque;
 
