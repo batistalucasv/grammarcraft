@@ -333,9 +333,11 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         use_scaler = False
         prec_label = "fp32"
 
+    grad_accum = max(1, int(args.grad_accum_steps))
     print(
         f"Training on device={device} ({gpu_name}, precision={prec_label}, "
-        f"batch_size={args.batch_size}, max_length={args.max_length}, workers={args.num_workers})",
+        f"batch_size={args.batch_size}, grad_accum={grad_accum}, eff_batch={args.batch_size * grad_accum}, "
+        f"max_length={args.max_length}, workers={args.num_workers})",
         flush=True,
     )
 
@@ -361,7 +363,8 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         )
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
         total_batches = len(loader)
-        total_steps = max(1, total_batches * epochs)
+        opt_steps_per_epoch = max(1, math.ceil(total_batches / grad_accum))
+        total_steps = max(1, opt_steps_per_epoch * epochs)
         warmup_steps = int(total_steps * max(0.0, min(0.5, args.warmup_ratio)))
 
         def lr_lambda(step: int) -> float:
@@ -375,8 +378,8 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         for epoch in range(epochs):
             total_loss = 0.0
             steps = 0
-            for batch in loader:
-                optimizer.zero_grad(set_to_none=True)
+            optimizer.zero_grad(set_to_none=True)
+            for batch_idx, batch in enumerate(loader, start=1):
                 input_ids = batch["input_ids"].to(device, non_blocking=True)
                 attn_mask = batch["attention_mask"].to(device, non_blocking=True)
                 y_edit = batch["edit_targets"].to(device, non_blocking=True)
@@ -389,18 +392,26 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                     raw_d = detect_loss_fn(detect_logits.squeeze(-1), y_det) * m_det
                     loss_d = raw_d.sum() / m_det.sum().clamp_min(1.0)
                     loss = loss_e + 0.5 * loss_d
+                    scaled_loss = loss / grad_accum
 
                 if use_scaler:
-                    scaler.scale(loss).backward()
-                    scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    scaler.step(optimizer)
-                    scaler.update()
+                    scaler.scale(scaled_loss).backward()
                 else:
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    optimizer.step()
-                scheduler.step()
+                    scaled_loss.backward()
+
+                is_step = (batch_idx % grad_accum == 0) or (batch_idx == total_batches)
+                if is_step:
+                    if use_scaler:
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    scheduler.step()
+
                 total_loss += float(loss.item())
                 steps += 1
                 if steps % 500 == 0:
@@ -761,6 +772,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-vocab", type=int, default=5000, help="Maximum GECToR edit tag vocabulary size")
     parser.add_argument("--min-tag-freq", type=int, default=2, help="Minimum edit tag frequency in Train split")
     parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size")
+    parser.add_argument("--grad-accum-steps", type=int, default=1, help="Gradient accumulation steps (effective batch = batch_size * grad_accum_steps)")
     parser.add_argument("--num-workers", type=int, default=2, help="DataLoader worker processes")
     parser.add_argument(
         "--precision",
