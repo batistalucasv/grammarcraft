@@ -5,6 +5,7 @@ const WASM_ASSET_PATH = "grammarcraft_wasm.wasm";
 
 const DEFAULT_SETTINGS = {
   engineMode: "wasm",
+  modelProfile: "gector-compact-int8",
   lang: "auto",
   audience: "general",
   formality: "neutral",
@@ -106,6 +107,9 @@ function sendNativeCommand(command, params = {}) {
 }
 
 async function analyzeWithNative(payload) {
+  await sendNativeCommand("ai.selectModel", {
+    profile: payload.model_profile || "gector-compact-int8",
+  });
   await sendNativeCommand("doc.set_text", { text: payload.text });
   await sendNativeCommand("goals.set", {
     audience: payload.audience || "general",
@@ -175,6 +179,7 @@ async function handleMessage(message) {
       audience: settings.audience,
       formality: settings.formality,
       fast_only: message.fast_only !== false,
+      model_profile: message.model_profile || settings.modelProfile || "gector-compact-int8",
       offset: Number(message.offset) || 0,
       char_offset: Number(message.char_offset) || 0,
     };

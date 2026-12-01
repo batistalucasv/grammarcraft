@@ -956,6 +956,22 @@ impl TokenScorer for CompactGectorTagger {
 }
 
 impl QuantizedGectorTagger {
+    /// Builds the default clean-room PT-BR + EN distilled & INT8-quantized local GECToR tagger
+    /// directly from the built-in seed corpus (`wasm32`-clean, deterministic, zero network).
+    pub fn builtin_default() -> Self {
+        let seeds = crate::synthetic::builtin_seed_sentences();
+        let dataset = crate::synthetic::generate_synthetic_dataset(
+            &seeds,
+            &crate::synthetic::CorruptionConfig::default(),
+        );
+        let bundle =
+            CompactGectorTagger::train_and_calibrate(&dataset, StagedTrainConfig::default());
+        let (student, _) = bundle
+            .tagger
+            .distill_student(&dataset, DistillationConfig::default());
+        student.quantize_int8(0.01)
+    }
+
     pub fn recompute_digest(&mut self) {
         let mut h = 0xcbf2_9ce4_8422_2325_u64;
         h = fnv_extend(h, b"int8-v2:");

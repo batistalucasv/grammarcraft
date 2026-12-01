@@ -3,7 +3,7 @@
 (() => {
   const isFirefox = typeof browser !== "undefined";
   const api = isFirefox ? browser : chrome;
-  const fields = ["engineMode", "lang", "audience", "formality", "translateTarget"];
+  const fields = ["engineMode", "modelProfile", "lang", "audience", "formality", "translateTarget"];
   const autoFixEl = document.getElementById("autoFix");
   const clarityToneEl = document.getElementById("clarityToneOptIn");
   const toggleSiteBtn = document.getElementById("toggleSiteBtn");
@@ -78,9 +78,13 @@
         typeof r.flesch_reading_ease === "number"
           ? r.flesch_reading_ease.toFixed(1)
           : "-";
+      const modelLabel =
+        r.gector_quantized || settings.modelProfile === "gector-compact-int8"
+          ? "GECToR INT8"
+          : "Rules";
       metricsEl.textContent = `Score: ${r.score ?? "-"}/100 | Words: ${
         r.word_count ?? "-"
-      } | Flesch: ${flesch} | Issues: ${count}`;
+      } | Flesch: ${flesch} | Issues: ${count} | Model: ${modelLabel}`;
     }
     nativeStatusEl.textContent =
       settings.engineMode === "native"

@@ -7,12 +7,15 @@
     clippy::unreachable
 )]
 
+use std::sync::{Mutex, OnceLock};
+
 use grammarcraft_core::{
     Audience, Context, Document, Formality, IgnoredIssueSet, MAX_DOCUMENT_BYTES,
     PersonalDictionary, Purpose, StyleGuide, WritingGoals, byte_span_to_char_offsets,
 };
 use grammarcraft_rules::AnalysisEngine;
 use grammarcraft_rules::clarity_tone::{ClarityToneAnalyzer, ClarityToneOptions};
+use grammarcraft_rules::gector_model::QuantizedGectorTagger;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +35,8 @@ struct AnalyzeRequest {
     inclusive_language: bool,
     #[serde(default)]
     fast_only: bool,
+    #[serde(default)]
+    model_profile: Option<String>,
     #[serde(default)]
     offset: usize,
     #[serde(default)]
@@ -68,6 +73,10 @@ struct AnalyzeResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     flesch_reading_ease: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    model_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gector_quantized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     issues: Option<Vec<IssueDto>>,
 }
 
@@ -79,6 +88,8 @@ fn error_response(msg: impl Into<String>) -> String {
         score: None,
         word_count: None,
         flesch_reading_ease: None,
+        model_profile: None,
+        gector_quantized: None,
         issues: None,
     };
     serde_json::to_string(&resp)
@@ -140,6 +151,23 @@ fn detect_language(text: &str) -> &'static str {
     }
 }
 
+fn cached_builtin_int8() -> QuantizedGectorTagger {
+    static BUILTIN_INT8: OnceLock<QuantizedGectorTagger> = OnceLock::new();
+    BUILTIN_INT8
+        .get_or_init(QuantizedGectorTagger::builtin_default)
+        .clone()
+}
+
+fn want_gector_int8(profile: Option<&str>) -> bool {
+    matches!(
+        profile
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("gector-compact-int8" | "gector-balanced-int8" | "compact" | "int8")
+    )
+}
+
 /// Pure-Rust JSON analyzer used by both the `wasm32` ABI and native unit tests.
 pub fn analyze_request_json(input: &str) -> String {
     if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
@@ -158,7 +186,25 @@ pub fn analyze_request_json(input: &str) -> String {
         Some(explicit) => explicit,
     };
     let goals = parse_goals(&req);
-    let mut engine = AnalysisEngine::new();
+    let use_gector = want_gector_int8(req.model_profile.as_deref());
+
+    static ENGINE_STATE: OnceLock<Mutex<AnalysisEngine>> = OnceLock::new();
+    let engine_lock = ENGINE_STATE.get_or_init(|| Mutex::new(AnalysisEngine::new()));
+    let Ok(mut engine) = engine_lock.lock() else {
+        return error_response("analysis engine lock poisoned");
+    };
+    if use_gector && !engine.gector_is_quantized() {
+        engine.set_quantized_gector_tagger(Some(cached_builtin_int8()));
+    } else if !use_gector && engine.has_gector_tagger() {
+        engine.set_gector_tagger(None);
+    }
+    let gector_quantized = engine.gector_is_quantized();
+    let active_profile = if gector_quantized {
+        "gector-compact-int8"
+    } else {
+        "deterministic"
+    };
+
     let analyze_res = if req.fast_only {
         engine.analyze_fast(
             &doc,
@@ -214,6 +260,8 @@ pub fn analyze_request_json(input: &str) -> String {
         score: Some(report.score.score),
         word_count: Some(report.stats.words),
         flesch_reading_ease: Some(report.readability.flesch_reading_ease),
+        model_profile: Some(active_profile.to_owned()),
+        gector_quantized: Some(gector_quantized),
         issues: Some(issues),
     };
     serde_json::to_string(&resp)
@@ -307,6 +355,7 @@ pub fn analyze_clarity_tone_json(input: &str) -> String {
         purpose: req.purpose,
         inclusive_language: req.inclusive_language,
         fast_only: false,
+        model_profile: None,
         offset: req.offset,
         char_offset: req.char_offset,
     });
@@ -520,5 +569,24 @@ mod tests {
                 .expect("tones")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn model_profile_activates_and_toggles_builtin_int8_gector() {
+        let on = analyze_request_json(
+            r#"{"text":"Voce nao pode revisar o relatorio?","lang":"pt-BR","fast_only":true,"model_profile":"gector-compact-int8"}"#,
+        );
+        let on_parsed: Value = serde_json::from_str(&on).expect("valid json");
+        assert_eq!(on_parsed["ok"], true);
+        assert_eq!(on_parsed["model_profile"], "gector-compact-int8");
+        assert_eq!(on_parsed["gector_quantized"], true);
+
+        let off = analyze_request_json(
+            r#"{"text":"Voce nao pode revisar o relatorio?","lang":"pt-BR","fast_only":true,"model_profile":"deterministic"}"#,
+        );
+        let off_parsed: Value = serde_json::from_str(&off).expect("valid json");
+        assert_eq!(off_parsed["ok"], true);
+        assert_eq!(off_parsed["model_profile"], "deterministic");
+        assert_eq!(off_parsed["gector_quantized"], false);
     }
 }

@@ -43,34 +43,68 @@ const ALLOWED_METHODS: &[&str] = &[
     "translate.configure",
     "translate.live",
     "translate.status",
+    "ai.selectModel",
+    "model.quantize",
 ];
+
+struct ApiConfig {
+    mode: ApiMode,
+    model_profile: Option<String>,
+    model_file: Option<String>,
+}
 
 enum ApiMode {
     Stdio,
     Listen { addr: SocketAddr, token: String },
 }
 
+fn build_session(model_profile: Option<&str>, model_file: Option<&str>) -> Result<Session, String> {
+    let mut session = Session::new();
+    let env_file = std::env::var("GRAMMARCRAFT_MODEL_FILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let env_profile = std::env::var("GRAMMARCRAFT_MODEL_PROFILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if let Some(path) = model_file.or(env_file.as_deref()) {
+        session
+            .load_gector_artifact_file(Path::new(path))
+            .map_err(|e| format!("failed loading GECToR model file `{path}`: {e}"))?;
+        return Ok(session);
+    }
+    if let Some(profile) = model_profile.or(env_profile.as_deref()) {
+        session
+            .run("ai.selectModel", &json!({ "profile": profile }))
+            .map_err(|e| format!("failed selecting model profile `{profile}`: {e}"))?;
+    }
+    Ok(session)
+}
+
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    match parse_args(args)? {
+    let cfg = parse_args(args)?;
+    let session = build_session(cfg.model_profile.as_deref(), cfg.model_file.as_deref())?;
+    match cfg.mode {
         ApiMode::Stdio => {
             let stdin = io::stdin();
             let stdout = io::stdout();
             let mut reader = BufReader::new(stdin.lock());
             let mut writer = BufWriter::new(stdout.lock());
-            serve_ndjson(&mut reader, &mut writer, None)?;
+            serve_ndjson_with_session(session, &mut reader, &mut writer, None)?;
             Ok(ExitCode::SUCCESS)
         }
         ApiMode::Listen { addr, token } => {
-            serve_tcp_listener(addr, token)?;
+            serve_tcp_listener(session, addr, token)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn parse_args(args: &[String]) -> Result<ApiMode, String> {
+fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
     let mut listen: Option<SocketAddr> = None;
     let mut token: Option<String> = None;
     let mut token_file: Option<String> = None;
+    let mut model_profile: Option<String> = None;
+    let mut model_file: Option<String> = None;
     let mut saw_stdio = false;
     let mut i = 0usize;
     while let Some(arg) = args.get(i).map(String::as_str) {
@@ -109,9 +143,23 @@ fn parse_args(args: &[String]) -> Result<ApiMode, String> {
                 token_file = Some(raw.clone());
                 i += 2;
             }
+            "--model" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing profile after `--model`".to_owned())?;
+                model_profile = Some(raw.trim().to_owned());
+                i += 2;
+            }
+            "--model-file" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing path after `--model-file`".to_owned())?;
+                model_file = Some(raw.clone());
+                i += 2;
+            }
             other => {
                 return Err(format!(
-                    "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN>`)"
+                    "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN> [--model <PROFILE>] [--model-file <PATH>]`)"
                 ));
             }
         }
@@ -123,7 +171,11 @@ fn parse_args(args: &[String]) -> Result<ApiMode, String> {
         if token.is_some() || token_file.is_some() {
             return Err("`--token` / `--token-file` require `--listen`".to_owned());
         }
-        return Ok(ApiMode::Stdio);
+        return Ok(ApiConfig {
+            mode: ApiMode::Stdio,
+            model_profile,
+            model_file,
+        });
     };
     let resolved_token = match (token, token_file) {
         (Some(_), Some(_)) => {
@@ -140,9 +192,13 @@ fn parse_args(args: &[String]) -> Result<ApiMode, String> {
     if resolved_token.is_empty() {
         return Err("api token cannot be empty".to_owned());
     }
-    Ok(ApiMode::Listen {
-        addr,
-        token: resolved_token,
+    Ok(ApiConfig {
+        mode: ApiMode::Listen {
+            addr,
+            token: resolved_token,
+        },
+        model_profile,
+        model_file,
     })
 }
 
@@ -160,7 +216,7 @@ fn read_token_file(path: &Path) -> Result<String, String> {
     Ok(trimmed)
 }
 
-fn serve_tcp_listener(addr: SocketAddr, token: String) -> Result<(), String> {
+fn serve_tcp_listener(session: Session, addr: SocketAddr, token: String) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .map_err(|e| format!("failed to bind api loopback socket `{addr}`: {e}"))?;
     let bound = listener
@@ -172,9 +228,11 @@ fn serve_tcp_listener(addr: SocketAddr, token: String) -> Result<(), String> {
             "api_version": API_VERSION,
             "status": "listening",
             "addr": bound.to_string(),
+            "model_profile": session.selected_model_profile().as_str(),
+            "gector_quantized": session.gector_is_quantized(),
         })
     );
-    let session = Arc::new(Mutex::new(Session::new()));
+    let session = Arc::new(Mutex::new(session));
     let expected_token = Arc::new(token);
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else {
@@ -352,12 +410,13 @@ fn write_http_response(stream: &mut TcpStream, status: &str, body: &Value) -> Re
         .map_err(|e| format!("failed writing HTTP response: {e}"))
 }
 
-pub fn serve_ndjson<R: BufRead, W: Write>(
+fn serve_ndjson_with_session<R: BufRead, W: Write>(
+    session: Session,
     reader: &mut R,
     writer: &mut W,
     expected_token: Option<&str>,
 ) -> Result<(), String> {
-    let session = Arc::new(Mutex::new(Session::new()));
+    let session = Arc::new(Mutex::new(session));
     while let Some(line) = read_bounded_line(reader)? {
         if line.trim().is_empty() {
             continue;
@@ -432,6 +491,9 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
                 "status": "ok",
                 "version": env!("CARGO_PKG_VERSION"),
                 "commands": registry().all().len(),
+                "model_profile": session.selected_model_profile().as_str(),
+                "gector_active": session.has_gector_tagger(),
+                "gector_quantized": session.gector_is_quantized(),
             }),
         );
     }
