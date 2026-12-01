@@ -71,10 +71,12 @@ fn the_registry_reports_every_command() {
         "dataset.generate",
         "dataset.tag",
         "dataset.eval_frozen",
+        "model.train_calibrate",
+        "model.infer",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 51);
+    assert_eq!(ids.len(), 53);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2340,4 +2342,183 @@ fn dataset_commands_generate_tag_eval_and_enforce_spdx() {
             .and_then(Value::as_u64)
             .is_some_and(|n| n > 0)
     );
+}
+
+#[test]
+fn model_train_calibrate_infer_and_artifact_roundtrip() {
+    use crate::gector_onnx::GectorArtifact;
+
+    let mut session = Session::new();
+    // Fails transparently when no GECToR model is active.
+    assert!(
+        run(
+            &mut session,
+            "model.infer",
+            json!({ "text": "Voce nao veio." })
+        )
+        .is_err()
+    );
+
+    let trained = run(
+        &mut session,
+        "model.train_calibrate",
+        json!({ "lang": "all", "variants": 2, "activate": true }),
+    )
+    .expect("train & calibrate succeeds");
+    assert_eq!(trained["activated"], true);
+    assert_eq!(trained["stages"].as_array().map(Vec::len), Some(3));
+    assert!(
+        trained["frozen_evaluation"]["hybrid_phase3"]["f05"]
+            .as_f64()
+            .is_some()
+    );
+
+    let inferred = run(
+        &mut session,
+        "model.infer",
+        json!({ "text": "Voce nao pode revisar o relatorio?", "lang": "pt-BR" }),
+    )
+    .expect("model.infer works after activation");
+    assert!(inferred["iterations_run"].as_u64().unwrap_or(0) >= 1);
+
+    // Artifact atomic round-trip persistence.
+    let dir = std::env::temp_dir().join(format!("gc-gector-art-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let art_path = dir.join("gector.json");
+    let tagger = session.gector_tagger().expect("active tagger");
+    let artifact = GectorArtifact::from_tagger(tagger, "49450dcdd2afcc4d");
+    artifact.save_atomic(&art_path).expect("save artifact");
+    let loaded = GectorArtifact::load_bounded(&art_path).expect("load artifact");
+    assert_eq!(loaded.vocab, artifact.vocab);
+    assert_eq!(loaded.model_digest, artifact.model_digest);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Switching profile back to deterministic clears active GECToR tagger.
+    let switched = run(
+        &mut session,
+        "ai.selectModel",
+        json!({ "profile": "deterministic" }),
+    )
+    .expect("switch to deterministic");
+    assert_eq!(switched["gector_active"], false);
+    assert!(session.gector_tagger().is_none());
+}
+
+#[test]
+fn rten_gector_onnx_runner_executes_two_head_graph_with_sha256_and_calibration() {
+    use std::fmt::Write as _;
+
+    use grammarcraft_rules::edit_tags::GectorEditTag;
+    use grammarcraft_rules::gector_model::GectorCalibrationConfig;
+    use rten_tensor::Tensor;
+    use sha2::{Digest, Sha256};
+
+    use crate::gector_onnx::RtenGectorOnnxRunner;
+
+    fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+        loop {
+            let mut byte = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+    fn write_field_bytes(buf: &mut Vec<u8>, field: u64, payload: &[u8]) {
+        write_varint(buf, (field << 3) | 2);
+        write_varint(buf, payload.len() as u64);
+        buf.extend_from_slice(payload);
+    }
+    fn write_field_varint(buf: &mut Vec<u8>, field: u64, val: u64) {
+        write_varint(buf, field << 3);
+        write_varint(buf, val);
+    }
+    fn value_info(name: &str) -> Vec<u8> {
+        let mut tt = Vec::new();
+        write_field_varint(&mut tt, 1, 1); // FLOAT
+        let mut tp = Vec::new();
+        write_field_bytes(&mut tp, 1, &tt);
+        let mut vi = Vec::new();
+        write_field_bytes(&mut vi, 1, name.as_bytes());
+        write_field_bytes(&mut vi, 2, &tp);
+        vi
+    }
+    fn identity_node(inp: &str, out: &str) -> Vec<u8> {
+        let mut node = Vec::new();
+        write_field_bytes(&mut node, 1, inp.as_bytes());
+        write_field_bytes(&mut node, 2, out.as_bytes());
+        write_field_bytes(&mut node, 4, b"Identity");
+        node
+    }
+
+    let mut graph = Vec::new();
+    write_field_bytes(&mut graph, 1, &identity_node("edit_in", "edit_out"));
+    write_field_bytes(&mut graph, 1, &identity_node("det_in", "det_out"));
+    write_field_bytes(&mut graph, 11, &value_info("edit_in"));
+    write_field_bytes(&mut graph, 11, &value_info("det_in"));
+    write_field_bytes(&mut graph, 12, &value_info("edit_out"));
+    write_field_bytes(&mut graph, 12, &value_info("det_out"));
+
+    let mut opset = Vec::new();
+    write_field_varint(&mut opset, 2, 17);
+    let mut model = Vec::new();
+    write_field_varint(&mut model, 1, 8);
+    write_field_bytes(&mut model, 7, &graph);
+    write_field_bytes(&mut model, 8, &opset);
+
+    let dir = std::env::temp_dir().join(format!("gc-rten-gector-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("gector-two-head.onnx");
+    std::fs::write(&path, &model).expect("write two-head onnx");
+
+    let mut sha = String::with_capacity(64);
+    for b in Sha256::digest(&model) {
+        let _ = write!(sha, "{b:02x}");
+    }
+
+    let vocab = vec!["$KEEP".to_owned(), "$REPLACE_não".to_owned()];
+    // Wrong SHA-256 is rejected.
+    assert!(RtenGectorOnnxRunner::load(&path, Some(&"0".repeat(64)), vocab.clone(), 0).is_err());
+
+    let runner = RtenGectorOnnxRunner::load(&path, Some(&sha), vocab, 0).expect("load onnx");
+    // [1, 2, 2]: token 0 favors $KEEP, token 1 favors $REPLACE_não.
+    let edit_t = Tensor::from_data(&[1, 2, 2], vec![3.0_f32, -1.0, 0.1, 2.5]);
+    let det_high = Tensor::from_data(&[1, 2], vec![0.05_f32, 0.92]);
+    let decoded = runner
+        .run_two_head_pass(
+            edit_t.clone(),
+            Some(det_high),
+            GectorCalibrationConfig {
+                keep_bias: 0.10,
+                min_error_prob: 0.40,
+                min_edit_confidence: 0.45,
+                max_iterations: 3,
+            },
+        )
+        .expect("run rten two-head pass");
+    assert!(!decoded.gated_by_min_error_prob);
+    assert_eq!(decoded.tags[0], GectorEditTag::Keep);
+    assert_eq!(decoded.tags[1], GectorEditTag::Replace("não".to_owned()));
+
+    // Below min_error_prob -> entire sentence gated to $KEEP.
+    let det_low = Tensor::from_data(&[1, 2], vec![0.05_f32, 0.20]);
+    let gated = runner
+        .run_two_head_pass(
+            edit_t,
+            Some(det_low),
+            GectorCalibrationConfig {
+                keep_bias: 0.10,
+                min_error_prob: 0.40,
+                min_edit_confidence: 0.45,
+                max_iterations: 3,
+            },
+        )
+        .expect("run gated pass");
+    assert!(gated.gated_by_min_error_prob);
+    assert!(gated.tags.iter().all(GectorEditTag::is_keep));
+    let _ = std::fs::remove_dir_all(&dir);
 }

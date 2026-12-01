@@ -265,6 +265,11 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dataset.eval_frozen", "Evaluate Baseline on Frozen Split (F0.5)", "Dataset › Phase 2", dataset_eval_frozen)
             .params(r#"{"lang"?: "pt-BR"|"en-US"|"all", "seed"?: number}"#)
             .pure(),
+        CommandSpec::new("model.train_calibrate", "Train & Calibrate Local GECToR Model", "AI › Local GECToR", model_train_calibrate)
+            .params(r#"{"lang"?: "pt-BR"|"en-US"|"all", "seed"?: number, "variants"?: number, "activate"?: boolean}"#),
+        CommandSpec::new("model.infer", "Run Iterative Local GECToR Inference", "AI › Local GECToR", model_infer)
+            .params(r#"{"text": string, "lang"?: string, "keep_bias"?: number, "min_error_prob"?: number, "max_iterations"?: number}"#)
+            .pure(),
     ]
 }
 
@@ -1116,11 +1121,15 @@ fn ai_models(session: &mut Session, _params: &Value) -> CmdResult {
 fn ai_select_model(session: &mut Session, params: &Value) -> CmdResult {
     let profile = p::req_str(params, "profile")?;
     session.ai.select_model_profile(profile)?;
+    if session.ai.selected_profile == crate::LocalModelProfile::Deterministic {
+        session.set_gector_tagger(None);
+    }
     Ok(json!({
         "selected_profile": session.ai.selected_profile.as_str(),
         "selected_label": session.ai.selected_profile.display_label(),
         "footprint": session.ai.selected_profile.estimated_footprint(),
         "selected_onnx_model": session.ai.selected_onnx_model,
+        "gector_active": session.gector_tagger().is_some(),
         "local_engines": session.ai.local_engines(),
     }))
 }
@@ -1484,6 +1493,51 @@ fn dataset_eval_frozen(_session: &mut Session, params: &Value) -> CmdResult {
     Ok(crate::dataset::eval_frozen_json(filter, seed))
 }
 
+fn model_train_calibrate(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
+    let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
+    let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
+    let variants = p::opt_u64(params, "variants")?
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(defaults.variants_per_sentence)
+        .clamp(1, 6);
+    let activate = p::opt_bool(params, "activate")?.unwrap_or(false);
+    let (tagger, _artifact, mut report) =
+        crate::gector_onnx::train_calibrate_and_eval(filter, seed, variants);
+    if activate {
+        session.set_gector_tagger(Some(tagger));
+        session.ai.selected_profile = crate::LocalModelProfile::GectorCompactInt8;
+    }
+    if let Some(obj) = report.as_object_mut() {
+        obj.insert("activated".to_owned(), json!(activate));
+    }
+    Ok(report)
+}
+
+fn model_infer(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object(params)?;
+    let text = p::req_str(params, "text")?;
+    let lang = p::opt_str(params, "lang")?.unwrap_or_else(|| session.language_tag());
+    let Some(tagger) = session.gector_tagger() else {
+        return Err(CmdError::Failed(
+            "no local GECToR model active; run `model.train_calibrate` with `activate: true` first"
+                .to_owned(),
+        ));
+    };
+    let mut cfg = tagger.calibration;
+    if let Some(kb) = p::opt_f64(params, "keep_bias")? {
+        cfg.keep_bias = (kb as f32).clamp(-1.0, 1.0);
+    }
+    if let Some(mep) = p::opt_f64(params, "min_error_prob")? {
+        cfg.min_error_prob = (mep as f32).clamp(0.0, 1.0);
+    }
+    if let Some(iters) = p::opt_u64(params, "max_iterations")? {
+        cfg.max_iterations = usize::try_from(iters).unwrap_or(3).clamp(1, 3);
+    }
+    crate::gector_onnx::infer_to_json(tagger, text, lang, Some(cfg))
+}
+
 pub(crate) fn report_json_with_options(
     report: &AnalysisReport,
     doc_text: &str,
@@ -1640,5 +1694,18 @@ pub mod p {
     pub fn req_u64(value: &Value, key: &str) -> Result<u64, CmdError> {
         u64(value, key)
             .ok_or_else(|| CmdError::Params(format!("`{key}` (non-negative integer) is required")))
+    }
+
+    pub fn opt_f64(value: &Value, key: &str) -> Result<Option<f64>, CmdError> {
+        let Some(raw) = value.get(key) else {
+            return Ok(None);
+        };
+        if raw.is_null() {
+            return Ok(None);
+        }
+        raw.as_f64()
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or_else(|| CmdError::Params(format!("`{key}` must be a finite number")))
     }
 }

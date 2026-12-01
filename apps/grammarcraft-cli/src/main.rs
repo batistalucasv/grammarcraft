@@ -16,6 +16,7 @@ mod api;
 mod dataset_cmd;
 mod hotkey_overlay;
 mod mcp;
+mod model_cmd;
 mod native_messaging;
 mod output;
 mod quick_review;
@@ -39,6 +40,7 @@ USAGE:
   grammarcraft-cli hotkey-overlay [--hotkey <BINDING>] [--once] [--mock-trigger] [--mock-text <TEXT>]
   grammarcraft-cli stats                                                   measure text stats in a fresh session
   grammarcraft-cli dataset (generate|tag|eval-frozen) [options]            Phase 2 clean-room synthetic data & GECToR edit-tag pipeline
+  grammarcraft-cli model (train|infer) [options]                           Phase 3 local GECToR training, Dev calibration & inference
   grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
   grammarcraft-cli api [--stdio | --listen <127.0.0.1:PORT> (--token <TOKEN> | --token-file <PATH>)]
   grammarcraft-cli native-messaging                                        WebExtension Native Messaging stdio host (4-byte LE framing)
@@ -81,6 +83,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode, String> {
         "translate" => translate_cmd::run(&args[1..]),
         "hotkey-overlay" => hotkey_overlay::run(&args[1..]),
         "dataset" => dataset_cmd::run(&args[1..]),
+        "model" => model_cmd::run(&args[1..]),
         "stats" => run_command(Some("stats.measure"), None),
         "mcp" => mcp::run(&args[1..]),
         "api" => api::run(&args[1..]),
