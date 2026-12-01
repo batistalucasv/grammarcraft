@@ -28,6 +28,59 @@ const BUILTIN_RTEN_MICRO_ONNX_SHA256: &str =
 const MAX_MANIFEST_BYTES: usize = 262_144;
 pub const ENV_ONNX_MANIFEST: &str = "GRAMMARCRAFT_ONNX_MANIFEST";
 
+/// Selectable local execution profile for grammar/proofing models.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalModelProfile {
+    #[default]
+    Deterministic,
+    GectorCompactInt8,
+    GectorBalancedInt8,
+}
+
+impl LocalModelProfile {
+    pub const ALL: [Self; 3] = [
+        Self::Deterministic,
+        Self::GectorCompactInt8,
+        Self::GectorBalancedInt8,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deterministic => "deterministic",
+            Self::GectorCompactInt8 => "gector-compact-int8",
+            Self::GectorBalancedInt8 => "gector-balanced-int8",
+        }
+    }
+
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Deterministic => "Deterministic Rules Only (0 MB · <5 ms)",
+            Self::GectorCompactInt8 => "Compact GECToR INT8 (~28 MB · ~25 ms)",
+            Self::GectorBalancedInt8 => "Balanced GECToR INT8 (~92 MB · ~80 ms)",
+        }
+    }
+
+    pub const fn estimated_footprint(self) -> &'static str {
+        match self {
+            Self::Deterministic => "0 MB weights · <5 ms CPU (deterministic rules only)",
+            Self::GectorCompactInt8 => "~28 MB INT8 ONNX · ~150 MB RAM · ~15-50 ms CPU",
+            Self::GectorBalancedInt8 => "~92 MB INT8 ONNX · ~350 MB RAM · ~40-120 ms CPU",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CmdError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deterministic" | "rules" | "none" => Ok(Self::Deterministic),
+            "gector-compact-int8" | "compact" => Ok(Self::GectorCompactInt8),
+            "gector-balanced-int8" | "balanced" => Ok(Self::GectorBalancedInt8),
+            other => Err(CmdError::Params(format!(
+                "unknown local model profile `{other}` (expected `deterministic`, `gector-compact-int8`, `gector-balanced-int8`, or manifest model id)"
+            ))),
+        }
+    }
+}
+
 /// Permissive open ONNX model specification for on-demand `RtenTextModelRunner` installation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnnxModelSpec {

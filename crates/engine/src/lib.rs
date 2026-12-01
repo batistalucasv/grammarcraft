@@ -26,9 +26,9 @@ mod translate;
 pub mod wordcraft_bridge;
 
 pub use ai::{
-    AiBackend, CraftProviderBackend, HttpModelTransport, InstalledOnnxModel, LocalOfflineBackend,
-    MockModelTransport, ModelTransport, OnnxModelManifest, OnnxModelSpec, OnnxModelStatus,
-    RtenTextModelRunner,
+    AiBackend, CraftProviderBackend, HttpModelTransport, InstalledOnnxModel, LocalModelProfile,
+    LocalOfflineBackend, MockModelTransport, ModelTransport, OnnxModelManifest, OnnxModelSpec,
+    OnnxModelStatus, RtenTextModelRunner,
 };
 pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
@@ -215,6 +215,14 @@ impl Session {
 
     pub fn has_ai_secret(&self, key_ref: &str) -> Result<bool, CmdError> {
         self.ai.has_secret(key_ref)
+    }
+
+    pub fn selected_model_profile(&self) -> LocalModelProfile {
+        self.ai.selected_profile
+    }
+
+    pub fn selected_onnx_model(&self) -> Option<&str> {
+        self.ai.selected_onnx_model.as_deref()
     }
 
     pub fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {
