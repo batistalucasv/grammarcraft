@@ -3,6 +3,7 @@
 (() => {
   const api = typeof browser !== "undefined" ? browser : chrome;
   const fields = ["engineMode", "lang", "audience", "formality", "translateTarget"];
+  const autoFixEl = document.getElementById("autoFix");
   const metricsEl = document.getElementById("metrics");
   const nativeStatusEl = document.getElementById("nativeStatus");
 
@@ -17,6 +18,9 @@
         if (el && settings[id]) {
           el.value = settings[id];
         }
+      }
+      if (autoFixEl) {
+        autoFixEl.checked = Boolean(settings.autoFix);
       }
       if (resp.lastReport && resp.lastReport.ok) {
         const r = resp.lastReport;
@@ -54,6 +58,15 @@
         return;
       }
       api.runtime.sendMessage({ type: "updateSettings", settings: patch }, refresh);
+    });
+  }
+
+  if (autoFixEl) {
+    autoFixEl.addEventListener("change", () => {
+      api.runtime.sendMessage(
+        { type: "updateSettings", settings: { autoFix: autoFixEl.checked } },
+        refresh
+      );
     });
   }
 

@@ -102,6 +102,31 @@ fn parse_goals(req: &AnalyzeRequest) -> WritingGoals {
     goals
 }
 
+fn detect_language(text: &str) -> &'static str {
+    let lower = text.to_lowercase();
+    let pt_chars = ['ç', 'ã', 'õ', 'ê', 'â', 'ô', 'à'];
+    let es_chars = ['ñ', '¿', '¡'];
+    let mut pt_score = lower.chars().filter(|c| pt_chars.contains(c)).count() * 2;
+    let mut es_score = lower.chars().filter(|c| es_chars.contains(c)).count() * 3;
+    for word in lower.split(|c: char| !c.is_alphabetic()) {
+        match word {
+            "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
+            | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
+            | "projeto" | "documento" | "reunião" => pt_score += 2,
+            "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
+            | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
+            _ => {}
+        }
+    }
+    if pt_score > es_score && pt_score >= 2 {
+        "pt-BR"
+    } else if es_score > pt_score && es_score >= 2 {
+        "es-ES"
+    } else {
+        "en-US"
+    }
+}
+
 /// Pure-Rust JSON analyzer used by both the `wasm32` ABI and native unit tests.
 pub fn analyze_request_json(input: &str) -> String {
     if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
@@ -115,11 +140,15 @@ pub fn analyze_request_json(input: &str) -> String {
     if let Err(e) = doc.set_text(&req.text) {
         return error_response(format!("document error: {e}"));
     }
+    let resolved_lang = match req.lang.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => detect_language(&req.text),
+        Some(explicit) => explicit,
+    };
     let goals = parse_goals(&req);
     let mut engine = AnalysisEngine::new();
     let report = match engine.analyze(
         &doc,
-        req.lang.as_deref(),
+        Some(resolved_lang),
         goals,
         &PersonalDictionary::new(),
         &IgnoredIssueSet::new(),
@@ -233,9 +262,10 @@ mod tests {
         assert!(!issues.is_empty(), "expected issues: {parsed}");
 
         let pt =
-            analyze_request_json(r#"{"text":"Ficou cada vez mas claro a anos.","lang":"pt-BR"}"#);
+            analyze_request_json(r#"{"text":"Ficou cada vez mas claro a anos.","lang":"auto"}"#);
         let parsed_pt: Value = serde_json::from_str(&pt).expect("valid json");
         assert_eq!(parsed_pt["ok"], true);
+        assert_eq!(parsed_pt["language_tag"], "pt-BR");
         let pt_issues = parsed_pt["issues"].as_array().expect("issues array");
         assert_eq!(pt_issues.len(), 2, "expected 2 deduped issues: {parsed_pt}");
     }

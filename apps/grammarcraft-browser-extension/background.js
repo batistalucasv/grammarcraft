@@ -5,10 +5,11 @@ const WASM_ASSET_PATH = "grammarcraft_wasm.wasm";
 
 const DEFAULT_SETTINGS = {
   engineMode: "wasm",
-  lang: "en-US",
+  lang: "auto",
   audience: "general",
   formality: "neutral",
   translateTarget: "off",
+  autoFix: false,
 };
 
 let wasmExportsPromise = null;
@@ -174,6 +175,7 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         report.engine = "wasm";
       }
       report.translateTarget = settings.translateTarget;
+      report.autoFix = Boolean(settings.autoFix);
       lastReport = report;
       sendResponse(report);
       return;
