@@ -834,3 +834,52 @@ fn dataset_subcommands_generate_tag_eval_and_enforce_corpus_license() {
     assert_eq!(rejected.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_subcommands_train_save_artifact_and_run_inference() {
+    let dir = std::env::temp_dir().join(format!("grammarcraft-model-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let model_file = dir.join("gector-calibrated.json");
+
+    let train_out = cli(&[
+        "model",
+        "train",
+        "--lang",
+        "all",
+        "--variants",
+        "2",
+        "--out",
+        &model_file.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert!(
+        train_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&train_out.stderr)
+    );
+    let train_json: serde_json::Value =
+        serde_json::from_slice(&train_out.stdout).expect("valid model train JSON");
+    assert_eq!(train_json["calibration"]["tuned_on"], "dev");
+    assert!(model_file.is_file());
+
+    let infer_out = cli(&[
+        "model",
+        "infer",
+        "--model",
+        &model_file.to_string_lossy(),
+        "--lang",
+        "pt-BR",
+        "--text",
+        "Voce nao pode revisar o relatorio?",
+    ]);
+    assert!(
+        infer_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&infer_out.stderr)
+    );
+    let infer_json: serde_json::Value =
+        serde_json::from_slice(&infer_out.stdout).expect("valid model infer JSON");
+    assert!(infer_json["iterations_run"].as_u64().unwrap_or(0) >= 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

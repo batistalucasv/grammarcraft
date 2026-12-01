@@ -19,6 +19,7 @@ pub mod dataset;
 mod docx_sync;
 mod error;
 pub mod file_access;
+pub mod gector_onnx;
 pub mod hotkey;
 mod io;
 mod onnx_manifest;
@@ -224,6 +225,17 @@ impl Session {
 
     pub fn selected_onnx_model(&self) -> Option<&str> {
         self.ai.selected_onnx_model.as_deref()
+    }
+
+    pub fn set_gector_tagger(
+        &mut self,
+        tagger: Option<grammarcraft_rules::gector_model::CompactGectorTagger>,
+    ) {
+        self.engine.set_gector_tagger(tagger);
+    }
+
+    pub fn gector_tagger(&self) -> Option<&grammarcraft_rules::gector_model::CompactGectorTagger> {
+        self.engine.gector_tagger()
     }
 
     pub fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {

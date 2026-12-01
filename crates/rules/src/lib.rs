@@ -12,6 +12,7 @@ mod contextual;
 pub mod declarative_rules;
 pub mod edit_tags;
 mod fusion;
+pub mod gector_model;
 mod grammar_deep;
 mod inclusive_formality;
 mod proof_adapter;
@@ -66,17 +67,27 @@ pub(crate) struct RawFinding {
     pub replacements: Vec<Replacement>,
 }
 
-/// Incremental deterministic rule engine with per-sentence caching.
+/// Incremental deterministic rule engine with per-sentence caching and optional local GECToR tagger.
 #[derive(Debug, Default)]
 pub struct AnalysisEngine {
     sentence_cache: HashMap<u64, Vec<RawFinding>>,
     cache_hits: u64,
     cache_misses: u64,
+    gector_tagger: Option<gector_model::CompactGectorTagger>,
 }
 
 impl AnalysisEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_gector_tagger(&mut self, tagger: Option<gector_model::CompactGectorTagger>) {
+        self.gector_tagger = tagger;
+        self.sentence_cache.clear();
+    }
+
+    pub fn gector_tagger(&self) -> Option<&gector_model::CompactGectorTagger> {
+        self.gector_tagger.as_ref()
     }
 
     pub const fn cache_hits(&self) -> u64 {
@@ -168,6 +179,7 @@ impl AnalysisEngine {
 
         let dict_gen = craft_proof::dictionary_generation();
         let guide_hash = hash_style_guide(style_guide);
+        let model_digest = self.gector_tagger.as_ref().map_or(0, |t| t.model_digest);
         let mut issue_list = IssueList::new();
 
         for (para_start, para_text) in segmentation::paragraph_slices(text) {
@@ -180,14 +192,15 @@ impl AnalysisEngine {
                     dict_gen,
                     guide_hash,
                     fast_only,
+                    model_digest,
                 );
                 let mut sent_findings = self.cached_or_compute(
                     key,
                     sent_text,
                     proof_lang,
+                    &canonical_tag,
                     goals,
                     style_guide,
-                    fast_only,
                 );
                 for finding in &mut sent_findings {
                     finding.rel_start = finding.rel_start.saturating_add(sent_rel);
@@ -238,17 +251,23 @@ impl AnalysisEngine {
         key: u64,
         sent_text: &str,
         proof_lang: ProofLang,
+        canonical_tag: &str,
         goals: WritingGoals,
         style_guide: &StyleGuide,
-        fast_only: bool,
     ) -> Vec<RawFinding> {
         if let Some(cached) = self.sentence_cache.get(&key) {
             self.cache_hits = self.cache_hits.saturating_add(1);
             return cached.clone();
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
-        let computed =
-            compute_sentence_findings(sent_text, proof_lang, goals, style_guide, fast_only);
+        let computed = compute_sentence_findings(
+            sent_text,
+            proof_lang,
+            canonical_tag,
+            goals,
+            style_guide,
+            self.gector_tagger.as_ref(),
+        );
         if self.sentence_cache.len() >= MAX_CACHE_ENTRIES {
             self.sentence_cache.clear();
         }
@@ -294,9 +313,10 @@ fn sentence_slices(para_text: &str) -> Vec<(usize, &str)> {
 fn compute_sentence_findings(
     sent_text: &str,
     proof_lang: ProofLang,
+    canonical_tag: &str,
     goals: WritingGoals,
     style_guide: &StyleGuide,
-    _fast_only: bool,
+    gector_tagger: Option<&gector_model::CompactGectorTagger>,
 ) -> Vec<RawFinding> {
     let mut findings = proof_adapter::check_paragraph(sent_text, proof_lang);
     for f in spellcheck::check_paragraph(sent_text, proof_lang) {
@@ -312,6 +332,9 @@ fn compute_sentence_findings(
     findings.extend(grammar_deep::check_paragraph(sent_text, proof_lang, goals));
     findings.extend(declarative_rules::check_paragraph(sent_text, proof_lang));
     findings.extend(style_guide_eval::check_paragraph(sent_text, style_guide));
+    if let Some(tagger) = gector_tagger {
+        findings.extend(tagger.findings_for_sentence(sent_text, canonical_tag));
+    }
     fusion::fuse_findings(findings)
 }
 
@@ -352,7 +375,9 @@ fn is_suppressed(
     personal_dict: &PersonalDictionary,
     ignored: &IgnoredIssueSet,
 ) -> CoreResult<bool> {
-    if finding.rule_id == "proof.spelling" && personal_dict.contains(snippet) {
+    if matches!(finding.rule_id, "proof.spelling" | "model.gector")
+        && personal_dict.contains(snippet)
+    {
         return Ok(true);
     }
     let key = IgnoredIssueKey::new(finding.rule_id, abs_start, snippet)?;
@@ -372,6 +397,7 @@ fn sentence_cache_key(
     dict_gen: u64,
     guide_hash: u64,
     fast_only: bool,
+    model_digest: u64,
 ) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     fnv_mix(&mut hash, sent_text.as_bytes());
@@ -388,6 +414,7 @@ fn sentence_cache_key(
     );
     fnv_mix(&mut hash, &dict_gen.to_le_bytes());
     fnv_mix(&mut hash, &guide_hash.to_le_bytes());
+    fnv_mix(&mut hash, &model_digest.to_le_bytes());
     hash
 }
 

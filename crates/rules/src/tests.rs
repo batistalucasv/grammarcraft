@@ -2029,3 +2029,83 @@ fn synthetic_pipeline_produces_leak_free_splits_zero_roundtrip_failures_and_froz
     assert_eq!(eval.frozen_manifest_digest, ds1.frozen_manifest_digest);
     assert!(eval.overall.precision >= 0.0 && eval.overall.f05 >= 0.0);
 }
+
+#[test]
+fn gector_two_head_decoder_calibration_and_hybrid_fusion_work_end_to_end() {
+    use crate::edit_tags::GectorEditTag;
+    use crate::gector_model::{
+        CompactGectorTagger, GectorCalibrationConfig, StagedTrainConfig, decode_two_head_logits,
+    };
+    use crate::synthetic::{
+        CorruptionConfig, builtin_seed_sentences, evaluate_baseline_on_frozen,
+        generate_synthetic_dataset,
+    };
+
+    // 1. Two-head decoder enforces min_error_prob gate and keep_bias precision preference.
+    let vocab = vec!["$KEEP".to_owned(), "$REPLACE_não".to_owned()];
+    let edit_logits = vec![vec![2.0, -2.0], vec![0.1, 0.4]];
+    let low_err = decode_two_head_logits(
+        &vocab,
+        0,
+        &edit_logits,
+        &[0.05, 0.20],
+        GectorCalibrationConfig {
+            keep_bias: 0.0,
+            min_error_prob: 0.35,
+            min_edit_confidence: 0.40,
+            max_iterations: 3,
+        },
+    );
+    assert!(low_err.gated_by_min_error_prob);
+    assert!(low_err.tags.iter().all(GectorEditTag::is_keep));
+
+    let biased = decode_two_head_logits(
+        &vocab,
+        0,
+        &edit_logits,
+        &[0.10, 0.90],
+        GectorCalibrationConfig {
+            keep_bias: 0.30,
+            min_error_prob: 0.35,
+            min_edit_confidence: 0.40,
+            max_iterations: 3,
+        },
+    );
+    assert!(!biased.gated_by_min_error_prob);
+    assert_eq!(biased.tags[1], GectorEditTag::Keep);
+
+    let active = decode_two_head_logits(
+        &vocab,
+        0,
+        &edit_logits,
+        &[0.10, 0.90],
+        GectorCalibrationConfig {
+            keep_bias: 0.0,
+            min_error_prob: 0.35,
+            min_edit_confidence: 0.40,
+            max_iterations: 3,
+        },
+    );
+    assert_eq!(active.tags[1], GectorEditTag::Replace("não".to_owned()));
+
+    // 2. Staged 3-stage training + Dev-only calibration + hybrid frozen evaluation.
+    let dataset =
+        generate_synthetic_dataset(&builtin_seed_sentences(), &CorruptionConfig::default());
+    let bundle = CompactGectorTagger::train_and_calibrate(&dataset, StagedTrainConfig::default());
+    assert_eq!(bundle.stages.len(), 3);
+    assert!(bundle.calibration_report.grid_candidates_evaluated >= 20);
+    assert!(bundle.tagger.model_digest != 0);
+
+    // Hybrid engine keeps Spelling/Rule precedence while allowing Model findings.
+    let mut engine = AnalysisEngine::new();
+    let baseline = evaluate_baseline_on_frozen(&mut engine, &dataset);
+    engine.set_gector_tagger(Some(bundle.tagger.clone()));
+    let hybrid = evaluate_baseline_on_frozen(&mut engine, &dataset);
+    assert_eq!(hybrid.evaluated_samples, baseline.evaluated_samples);
+    assert!(
+        hybrid.overall.f05 >= baseline.overall.f05 - 0.05,
+        "hybrid F0.5 ({:.4}) should stay competitive with baseline ({:.4})",
+        hybrid.overall.f05,
+        baseline.overall.f05
+    );
+}
