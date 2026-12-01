@@ -82,9 +82,9 @@ A milestone is done only when every checkbox is verified in a fresh clone (and o
 ## M7 — Standalone API Surface & ArtCraft Plugin Integration
 
 - [x] Define standalone-app + API-surface integration architecture ([`docs/api-surface.md`](api-surface.md)) aligned with maintainer direction (`WordCraft`, `MailCraft`, and ArtCraft plugin runtime connect via API rather than embedding GrammarCraft internals into app cores)
-- [x] Implement persistent `grammarcraft-cli api` daemon (stdio NDJSON) with versioned `v1.*` envelopes (`v1.health`, `v1.doc.*`, `v1.goals.set`, `v1.style.*`, `v1.review.*`, `v1.translate.*`) reusing a live `Session` & `AnalysisEngine` paragraph cache without per-keystroke process spawns
+- [x] Implement persistent `grammarcraft-cli api` daemon (stdio NDJSON + token-authenticated loopback `--listen 127.0.0.1:<port>`) with versioned `v1.*` envelopes (`v1.health`, `v1.doc.*`, `v1.goals.set`, `v1.style.*`, `v1.review.*`, `v1.translate.*`) reusing a live `Session` & `AnalysisEngine` paragraph cache without per-keystroke process spawns
 - [ ] Align thin ArtCraft plugin connector contract with `@ashup1`'s plugin runtime so `WordCraft`, `MailCraft`, and future Craft apps consume standalone GrammarCraft cleanly
-- [ ] Migrate `batistalucasv/wordcraft` validation prototype from one-shot `quick-review`/`translate` spawns to the persistent `grammarcraft-cli api` transport
+- [x] Migrate `batistalucasv/wordcraft` validation prototype (`#212` `e7d6923`) from one-shot `quick-review`/`translate` spawns to the persistent `grammarcraft-cli api` transport
 
 ## Deliberately not planned (without dedicated RFC)
 
