@@ -234,8 +234,25 @@ impl Session {
         self.engine.set_gector_tagger(tagger);
     }
 
+    pub fn set_quantized_gector_tagger(
+        &mut self,
+        tagger: Option<grammarcraft_rules::gector_model::QuantizedGectorTagger>,
+    ) {
+        self.engine.set_quantized_gector_tagger(tagger);
+    }
+
     pub fn gector_tagger(&self) -> Option<&grammarcraft_rules::gector_model::CompactGectorTagger> {
         self.engine.gector_tagger()
+    }
+
+    pub fn quantized_gector_tagger(
+        &self,
+    ) -> Option<&grammarcraft_rules::gector_model::QuantizedGectorTagger> {
+        self.engine.quantized_gector_tagger()
+    }
+
+    pub const fn gector_is_quantized(&self) -> bool {
+        self.engine.gector_is_quantized()
     }
 
     pub fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {
@@ -544,6 +561,17 @@ impl Session {
 
     pub fn cache_stats(&self) -> (u64, u64) {
         (self.engine.cache_hits(), self.engine.cache_misses())
+    }
+
+    pub fn gector_cache_stats(&self) -> (u64, u64) {
+        (
+            self.engine.gector_cache_hits(),
+            self.engine.gector_cache_misses(),
+        )
+    }
+
+    pub fn estimated_memory_bytes(&self) -> usize {
+        self.engine.estimated_memory_bytes()
     }
 }
 

@@ -72,11 +72,13 @@ fn the_registry_reports_every_command() {
         "dataset.tag",
         "dataset.eval_frozen",
         "model.train_calibrate",
+        "model.quantize",
+        "model.benchmark_latency",
         "model.infer",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 53);
+    assert_eq!(ids.len(), 55);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2521,4 +2523,84 @@ fn rten_gector_onnx_runner_executes_two_head_graph_with_sha256_and_calibration()
     assert!(gated.gated_by_min_error_prob);
     assert!(gated.tags.iter().all(GectorEditTag::is_keep));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase4_model_quantize_artifact_roundtrip_and_cpu_latency_budget() {
+    use crate::gector_onnx::{
+        LoadedGectorArtifact, QuantizedGectorArtifact, distill_and_quantize_report,
+    };
+    use grammarcraft_rules::synthetic::LanguageFilter;
+
+    // 1. Engine commands: model.quantize activates INT8 tagger and model.infer runs on INT8.
+    let mut session = Session::new();
+    let q_res = run(
+        &mut session,
+        "model.quantize",
+        json!({"lang": "all", "variants": 2, "max_features": 400, "activate": true}),
+    )
+    .expect("model.quantize succeeds");
+    assert_eq!(q_res["activated"], json!(true));
+    assert!(session.gector_is_quantized());
+    let fp32_bytes = q_res["footprint"]["fp32_artifact_bytes"]
+        .as_u64()
+        .expect("fp32 bytes");
+    let int8_bytes = q_res["footprint"]["int8_artifact_bytes"]
+        .as_u64()
+        .expect("int8 bytes");
+    assert!(
+        int8_bytes < fp32_bytes,
+        "expected INT8 artifact ({int8_bytes} B) < FP32 artifact ({fp32_bytes} B)"
+    );
+
+    let infer_res = run(
+        &mut session,
+        "model.infer",
+        json!({"text": "Voce nao pode revisar o relatorio?", "lang": "pt-BR"}),
+    )
+    .expect("model.infer works on quantized INT8 tagger");
+    assert_eq!(
+        infer_res["precision_mode"].as_str(),
+        Some("int8_sparse_per_feature")
+    );
+
+    // 2. Quantized artifact save_atomic + LoadedGectorArtifact::load_any round-trip.
+    let (_tagger, artifact, _rep) =
+        distill_and_quantize_report(LanguageFilter::All, 20261201, 2, 400, 0.01);
+    let dir = std::env::temp_dir().join(format!("gc-phase4-qartifact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("gector-int8.json");
+    artifact.save_atomic(&path).expect("save int8 artifact");
+    let reloaded = QuantizedGectorArtifact::load_bounded(&path).expect("load int8 artifact");
+    assert_eq!(reloaded.schema_version, 2);
+    let any = LoadedGectorArtifact::load_any(&path).expect("load_any detects v2");
+    let any_infer = any
+        .infer_to_json("Voce nao pode revisar o relatorio?", "pt-BR", None)
+        .expect("infer via load_any");
+    assert_eq!(
+        any_infer["precision_mode"].as_str(),
+        Some("int8_sparse_per_feature")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 3. CPU latency benchmark verifies p95 < 300ms and GECToR sentence cache hits on goal change.
+    let bench = run(
+        &mut session,
+        "model.benchmark_latency",
+        json!({"lang": "all", "iterations": 12, "budget_ms": 300.0, "quantized": true}),
+    )
+    .expect("model.benchmark_latency succeeds");
+    assert_eq!(bench["all_within_budget"], json!(true));
+    assert!(
+        bench["scenarios"]["cold_fast_only"]["p95_ms"]
+            .as_f64()
+            .expect("cold p95")
+            < 300.0
+    );
+    assert!(
+        bench["cache"]["goals_change_gector_hits"]
+            .as_u64()
+            .expect("goals_change_gector_hits")
+            > 0
+    );
 }

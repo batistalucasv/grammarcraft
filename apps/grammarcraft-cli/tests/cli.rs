@@ -883,3 +883,83 @@ fn model_subcommands_train_save_artifact_and_run_inference() {
     assert!(infer_json["iterations_run"].as_u64().unwrap_or(0) >= 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_phase4_quantize_infer_and_benchmark_cli_succeed() {
+    let dir = std::env::temp_dir().join(format!("grammarcraft-model-p4-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let q_file = dir.join("gector-int8.json");
+
+    let q_out = cli(&[
+        "model",
+        "quantize",
+        "--lang",
+        "all",
+        "--variants",
+        "2",
+        "--max-features",
+        "400",
+        "--out",
+        &q_file.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert!(
+        q_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&q_out.stderr)
+    );
+    let q_json: serde_json::Value =
+        serde_json::from_slice(&q_out.stdout).expect("valid quantize JSON");
+    assert_eq!(q_json["quantization"], "int8_sparse_per_feature");
+    assert!(
+        q_json["footprint"]["int8_artifact_bytes"]
+            .as_u64()
+            .unwrap_or(u64::MAX)
+            < q_json["footprint"]["fp32_artifact_bytes"]
+                .as_u64()
+                .unwrap_or(0)
+    );
+    assert!(q_file.is_file());
+
+    let infer_out = cli(&[
+        "model",
+        "infer",
+        "--model",
+        &q_file.to_string_lossy(),
+        "--lang",
+        "pt-BR",
+        "--text",
+        "Voce nao pode revisar o relatorio?",
+    ]);
+    assert!(
+        infer_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&infer_out.stderr)
+    );
+    let infer_json: serde_json::Value =
+        serde_json::from_slice(&infer_out.stdout).expect("valid infer JSON");
+    assert_eq!(infer_json["precision_mode"], "int8_sparse_per_feature");
+
+    let bench_out = cli(&[
+        "model",
+        "benchmark",
+        "--lang",
+        "all",
+        "--iterations",
+        "10",
+        "--budget-ms",
+        "300",
+        "--format",
+        "json",
+    ]);
+    assert!(
+        bench_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
+    let bench_json: serde_json::Value =
+        serde_json::from_slice(&bench_out.stdout).expect("valid benchmark JSON");
+    assert_eq!(bench_json["all_within_budget"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}

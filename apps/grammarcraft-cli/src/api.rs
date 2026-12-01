@@ -488,6 +488,7 @@ fn run_v1_check(session: &mut Session, id: Value, params: &Value) -> Value {
     ) {
         Ok(mut result) => {
             let (hits, misses) = session.cache_stats();
+            let (gector_hits, gector_misses) = session.gector_cache_stats();
             if let Some(obj) = result.as_object_mut() {
                 obj.insert(
                     "latency_ms".to_owned(),
@@ -495,6 +496,16 @@ fn run_v1_check(session: &mut Session, id: Value, params: &Value) -> Value {
                 );
                 obj.insert("cache_hits".to_owned(), json!(hits));
                 obj.insert("cache_misses".to_owned(), json!(misses));
+                obj.insert("gector_cache_hits".to_owned(), json!(gector_hits));
+                obj.insert("gector_cache_misses".to_owned(), json!(gector_misses));
+                obj.insert(
+                    "gector_quantized".to_owned(),
+                    json!(session.gector_is_quantized()),
+                );
+                obj.insert(
+                    "estimated_memory_bytes".to_owned(),
+                    json!(session.estimated_memory_bytes()),
+                );
             }
             ok_reply(id, result)
         }
