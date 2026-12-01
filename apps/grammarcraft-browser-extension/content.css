@@ -30,6 +30,32 @@
   color: #ffa198;
 }
 
+.gc-ext-underline-layer {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2147483645;
+  overflow: hidden;
+}
+
+.gc-ext-underline {
+  position: absolute;
+  pointer-events: auto;
+  border-bottom: 2px solid #f85149;
+  background: rgba(248, 81, 73, 0.12);
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.gc-ext-underline-clarity {
+  border-bottom-color: #58a6ff;
+  background: rgba(88, 166, 255, 0.12);
+}
+
+.gc-ext-underline-style {
+  border-bottom-color: #bc8cff;
+  background: rgba(188, 140, 255, 0.12);
+}
+
 .gc-ext-popover {
   position: absolute;
   z-index: 2147483647;
