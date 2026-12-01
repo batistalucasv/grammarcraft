@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import random
 from collections import Counter
@@ -205,7 +206,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             self.edit_head = nn.Linear(hidden, num_tags)
             self.detect_head = nn.Linear(hidden, 1)
 
-        def forward(
+        def forward_logits(
             self, input_ids: torch.Tensor, attention_mask: torch.Tensor
         ) -> tuple[torch.Tensor, torch.Tensor]:
             # Cast to long inside graph so ONNX accepts int32 inputs cleanly on `rten` 0.28.
@@ -216,8 +217,14 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             hidden = out.last_hidden_state
             dropped = self.dropout(hidden)
             edit_logits = self.edit_head(dropped)
-            detect_probs = torch.sigmoid(self.detect_head(dropped))
-            return edit_logits, detect_probs
+            detect_logits = self.detect_head(dropped)
+            return edit_logits, detect_logits
+
+        def forward(
+            self, input_ids: torch.Tensor, attention_mask: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            edit_logits, detect_logits = self.forward_logits(input_ids, attention_mask)
+            return edit_logits, torch.sigmoid(detect_logits)
 
     tokenizer = AutoTokenizer.from_pretrained(args.encoder)
     pad_id = int(getattr(tokenizer, "pad_token_id", 0) or 0)
@@ -289,8 +296,8 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     class_weights = torch.ones(len(vocab), dtype=torch.float32, device=device)
     class_weights[0] = 0.35
     edit_loss_fn = nn.CrossEntropyLoss(weight=class_weights, ignore_index=-100)
-    detect_loss_fn = nn.BCELoss(reduction="none")
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    detect_loss_fn = nn.BCEWithLogitsLoss(reduction="none")
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     def run_stage(stage_rows: list[SampleRow], epochs: int, lr: float, label: str) -> None:
         if not stage_rows or epochs <= 0:
@@ -303,6 +310,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         )
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
         model.train()
+        total_batches = len(loader)
         for epoch in range(epochs):
             total_loss = 0.0
             steps = 0
@@ -314,10 +322,10 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 y_det = batch["det_targets"].to(device)
                 m_det = batch["det_mask"].to(device)
 
-                with torch.cuda.amp.autocast(enabled=use_amp):
-                    edit_logits, detect_probs = model(input_ids, attn_mask)
+                with torch.amp.autocast("cuda", enabled=use_amp):
+                    edit_logits, detect_logits = model.forward_logits(input_ids, attn_mask)
                     loss_e = edit_loss_fn(edit_logits.view(-1, len(vocab)), y_edit.view(-1))
-                    raw_d = detect_loss_fn(detect_probs.squeeze(-1).float(), y_det) * m_det
+                    raw_d = detect_loss_fn(detect_logits.squeeze(-1), y_det) * m_det
                     loss_d = raw_d.sum() / m_det.sum().clamp_min(1.0)
                     loss = loss_e + 0.5 * loss_d
 
@@ -328,8 +336,10 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 scaler.update()
                 total_loss += float(loss.item())
                 steps += 1
+                if steps % 500 == 0:
+                    print(f"[{label}] epoch {epoch + 1}/{epochs} step {steps}/{total_batches} loss={total_loss / steps:.4f}", flush=True)
             avg = total_loss / max(steps, 1)
-            print(f"[{label}] epoch {epoch + 1}/{epochs} steps={steps} avg_loss={avg:.4f}")
+            print(f"[{label}] epoch {epoch + 1}/{epochs} steps={steps} avg_loss={avg:.4f}", flush=True)
 
     # Stage 1: synthetic errors; Stage 2: multi-error focus; Stage 3: full precision mix
     stage1_rows = [r for r in train_rows if r.error_kinds]
@@ -350,20 +360,20 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     model.eval().to("cpu")
     dummy_ids = torch.ones((1, 16), dtype=torch.int32)
     dummy_mask = torch.ones((1, 16), dtype=torch.int32)
-    torch.onnx.export(
-        model,
-        (dummy_ids, dummy_mask),
-        str(fp32_onnx),
-        input_names=["input_ids", "attention_mask"],
-        output_names=["edit_logits", "detect_probs"],
-        dynamic_axes={
+    export_kwargs: dict[str, Any] = {
+        "input_names": ["input_ids", "attention_mask"],
+        "output_names": ["edit_logits", "detect_probs"],
+        "dynamic_axes": {
             "input_ids": {0: "batch", 1: "seq"},
             "attention_mask": {0: "batch", 1: "seq"},
             "edit_logits": {0: "batch", 1: "seq"},
             "detect_probs": {0: "batch", 1: "seq"},
         },
-        opset_version=17,
-    )
+        "opset_version": 17,
+    }
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        export_kwargs["dynamo"] = False
+    torch.onnx.export(model, (dummy_ids, dummy_mask), str(fp32_onnx), **export_kwargs)
 
     if args.quantize_int8:
         try:
