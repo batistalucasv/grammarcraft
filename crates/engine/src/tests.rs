@@ -2162,3 +2162,46 @@ fn wordcraft_control_bridge_authenticates_captures_replaces_and_handles_errors()
     let dead_bridge = WordCraftControlBridge::with_port(dead_port, Some("deadbeef".to_owned()));
     assert!(dead_bridge.capture_from_wordcraft().is_err());
 }
+
+#[test]
+fn offline_translator_handles_academic_phrases_and_lexicon() {
+    use crate::translate::LocalOfflineTranslator;
+
+    let (src_lang, translated) =
+        LocalOfflineTranslator::translate("Para concluir, o resultado.", None, "en")
+            .expect("translates academic phrase");
+    assert_eq!(src_lang, "pt");
+    assert!(translated.starts_with("To conclude,"), "got {translated}");
+    assert!(translated.contains("result"), "got {translated}");
+
+    let (src_es, es_text) = LocalOfflineTranslator::translate("Por exemplo, o modelo.", None, "es")
+        .expect("translates pt to es");
+    assert_eq!(src_es, "pt");
+    assert_eq!(es_text, "Por ejemplo, el modelo.");
+}
+
+#[test]
+fn onnx_manifest_from_json_validates_spdx_and_rejects_copyleft() {
+    use crate::onnx_manifest::OnnxModelManifest;
+
+    let valid = r#"{
+        "schema_version": 1,
+        "models": [{
+            "id": "custom-gec-apache",
+            "label": "Custom Apache GEC",
+            "task": "text.complete",
+            "version": "1.0.0",
+            "spdx_license": "Apache-2.0",
+            "source_url": "https://example.org/models/custom.onnx",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size_bytes": 1024,
+            "filename": "custom.onnx",
+            "rten_compat": "0.28"
+        }]
+    }"#;
+    let parsed = OnnxModelManifest::from_json(valid).expect("valid permissive manifest");
+    assert_eq!(parsed.models.len(), 1);
+
+    let copyleft = valid.replace("Apache-2.0", "GPL-3.0");
+    assert!(OnnxModelManifest::from_json(&copyleft).is_err());
+}

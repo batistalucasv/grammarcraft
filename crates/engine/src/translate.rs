@@ -296,6 +296,71 @@ const PHRASEBOOK: &[PhraseEntry] = &[
         en: "after",
         es: "después de",
     },
+    PhraseEntry {
+        pt: "para concluir",
+        en: "to conclude",
+        es: "para concluir",
+    },
+    PhraseEntry {
+        pt: "por exemplo",
+        en: "for example",
+        es: "por ejemplo",
+    },
+    PhraseEntry {
+        pt: "em resumo",
+        en: "in summary",
+        es: "en resumen",
+    },
+    PhraseEntry {
+        pt: "por outro lado",
+        en: "on the other hand",
+        es: "por otro lado",
+    },
+    PhraseEntry {
+        pt: "como resultado",
+        en: "as a result",
+        es: "como resultado",
+    },
+    PhraseEntry {
+        pt: "além disso",
+        en: "in addition",
+        es: "además",
+    },
+    PhraseEntry {
+        pt: "neste documento",
+        en: "in this document",
+        es: "en este documento",
+    },
+    PhraseEntry {
+        pt: "preciso de ajuda",
+        en: "I need help",
+        es: "necesito ayuda",
+    },
+    PhraseEntry {
+        pt: "obrigado pela ajuda",
+        en: "thank you for your help",
+        es: "gracias por tu ayuda",
+    },
+    PhraseEntry {
+        pt: "sem problema",
+        en: "no problem",
+        es: "sin problema",
+    },
+    PhraseEntry {
+        pt: "faz sentido",
+        en: "it makes sense",
+        es: "tiene sentido",
+    },
+    PhraseEntry {
+        pt: "está correto",
+        en: "it is correct",
+        es: "es correcto",
+    },
+    PhraseEntry {
+        pt: "vamos começar",
+        en: "let's get started",
+        es: "empecemos",
+    },
 ];
 
 const WORD_LEXICON: &[PhraseEntry] = &[
@@ -1183,6 +1248,127 @@ const WORD_LEXICON: &[PhraseEntry] = &[
         pt: "plano",
         en: "plan",
         es: "plan",
+    },
+    // Academic, technical & general vocabulary
+    PhraseEntry {
+        pt: "resultado",
+        en: "result",
+        es: "resultado",
+    },
+    PhraseEntry {
+        pt: "objetivo",
+        en: "goal",
+        es: "objetivo",
+    },
+    PhraseEntry {
+        pt: "método",
+        en: "method",
+        es: "método",
+    },
+    PhraseEntry {
+        pt: "análise",
+        en: "analysis",
+        es: "análisis",
+    },
+    PhraseEntry {
+        pt: "dados",
+        en: "data",
+        es: "datos",
+    },
+    PhraseEntry {
+        pt: "sistema",
+        en: "system",
+        es: "sistema",
+    },
+    PhraseEntry {
+        pt: "modelo",
+        en: "model",
+        es: "modelo",
+    },
+    PhraseEntry {
+        pt: "processo",
+        en: "process",
+        es: "proceso",
+    },
+    PhraseEntry {
+        pt: "qualidade",
+        en: "quality",
+        es: "calidad",
+    },
+    PhraseEntry {
+        pt: "versão",
+        en: "version",
+        es: "versión",
+    },
+    PhraseEntry {
+        pt: "exemplo",
+        en: "example",
+        es: "ejemplo",
+    },
+    PhraseEntry {
+        pt: "resumo",
+        en: "summary",
+        es: "resumen",
+    },
+    PhraseEntry {
+        pt: "conclusão",
+        en: "conclusion",
+        es: "conclusión",
+    },
+    PhraseEntry {
+        pt: "solução",
+        en: "solution",
+        es: "solución",
+    },
+    PhraseEntry {
+        pt: "detalhe",
+        en: "detail",
+        es: "detalle",
+    },
+    PhraseEntry {
+        pt: "equipe",
+        en: "team",
+        es: "equipo",
+    },
+    PhraseEntry {
+        pt: "usuário",
+        en: "user",
+        es: "usuario",
+    },
+    PhraseEntry {
+        pt: "idioma",
+        en: "language",
+        es: "idioma",
+    },
+    PhraseEntry {
+        pt: "correto",
+        en: "correct",
+        es: "correcto",
+    },
+    PhraseEntry {
+        pt: "simples",
+        en: "simple",
+        es: "simple",
+    },
+    PhraseEntry {
+        pt: "seguro",
+        en: "safe",
+        es: "seguro",
+    },
+    PhraseEntry {
+        pt: "importante",
+        en: "important",
+        es: "importante",
+    },
+    PhraseEntry {
+        pt: "possível",
+        en: "possible",
+        es: "posible",
+    },
+    PhraseEntry {
+        pt: "necessário",
+        en: "necessary",
+        es: "necesario",
     },
 ];
 
