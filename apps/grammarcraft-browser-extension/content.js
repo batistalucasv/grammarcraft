@@ -9,6 +9,9 @@
   let pillEl = null;
   let popoverEl = null;
   let currentIssues = [];
+  let currentEngine = "wasm";
+  let currentTranslateTarget = "off";
+  let lastTranslatedText = "";
   let dismissedKeys = new Set();
 
   function isEditableTarget(el) {
@@ -94,18 +97,68 @@
     }
   }
 
+  function applyAllFixes(text, issues) {
+    const sorted = [...issues]
+      .filter((i) => Array.isArray(i.replacements) && i.replacements.length > 0)
+      .sort((a, b) => b.start - a.start);
+    let updated = text;
+    let lastStart = Infinity;
+    for (const issue of sorted) {
+      if (issue.end > lastStart) {
+        continue;
+      }
+      updated = applyUtf8ByteReplacement(
+        updated,
+        issue.start,
+        issue.end,
+        issue.replacements[0]
+      );
+      lastStart = issue.start;
+    }
+    return updated;
+  }
+
   function renderPill() {
     ensureUi();
-    if (!activeElement || currentIssues.length === 0) {
+    if (
+      !activeElement ||
+      (currentIssues.length === 0 && currentTranslateTarget === "off")
+    ) {
       pillEl.hidden = true;
       if (popoverEl) {
         popoverEl.hidden = true;
       }
       return;
     }
-    pillEl.textContent = `GrammarCraft: ${currentIssues.length}`;
+    pillEl.textContent =
+      currentIssues.length > 0
+        ? `GrammarCraft: ${currentIssues.length}`
+        : `GrammarCraft · ${currentTranslateTarget.toUpperCase()}`;
     pillEl.hidden = false;
     positionUi(activeElement);
+  }
+
+  function triggerFieldTranslation() {
+    if (!activeElement || currentTranslateTarget === "off") {
+      return;
+    }
+    const text = getElementText(activeElement);
+    if (!text.trim() || text === lastTranslatedText) {
+      return;
+    }
+    api.runtime.sendMessage(
+      { type: "translate", text, targetLang: currentTranslateTarget },
+      (reply) => {
+        if (!reply || !reply.ok || !reply.translated_text || !activeElement) {
+          return;
+        }
+        const trailingSpace = /\s$/.test(text) ? text.slice(-1) : "";
+        const nextText = `${reply.translated_text}${trailingSpace}`;
+        lastTranslatedText = nextText;
+        setElementText(activeElement, nextText);
+        scheduleAnalyze();
+      }
+    );
   }
 
   function renderPopover() {
@@ -118,6 +171,39 @@
     header.className = "gc-ext-popover-header";
     header.textContent = `GrammarCraft (${currentIssues.length})`;
     popoverEl.appendChild(header);
+
+    if (currentIssues.length > 1 || currentTranslateTarget !== "off") {
+      const topActions = document.createElement("div");
+      topActions.className = "gc-ext-issue-actions";
+      topActions.style.marginBottom = "8px";
+      if (currentIssues.length > 1) {
+        const applyAllBtn = document.createElement("button");
+        applyAllBtn.type = "button";
+        applyAllBtn.className = "gc-ext-btn-primary";
+        applyAllBtn.textContent = "Apply All";
+        applyAllBtn.addEventListener("click", () => {
+          if (!activeElement) {
+            return;
+          }
+          const nextText = applyAllFixes(
+            getElementText(activeElement),
+            currentIssues
+          );
+          setElementText(activeElement, nextText);
+          scheduleAnalyze();
+        });
+        topActions.appendChild(applyAllBtn);
+      }
+      if (currentTranslateTarget !== "off") {
+        const translateBtn = document.createElement("button");
+        translateBtn.type = "button";
+        translateBtn.className = "gc-ext-btn-secondary";
+        translateBtn.textContent = `Translate → ${currentTranslateTarget.toUpperCase()}`;
+        translateBtn.addEventListener("click", triggerFieldTranslation);
+        topActions.appendChild(translateBtn);
+      }
+      popoverEl.appendChild(topActions);
+    }
 
     for (const issue of currentIssues.slice(0, 6)) {
       const card = document.createElement("div");
@@ -197,11 +283,21 @@
           renderPill();
           return;
         }
+        currentEngine = report.engine || "wasm";
+        currentTranslateTarget = report.translateTarget || "off";
         currentIssues = (report.issues || []).filter(
           (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
         );
         renderPill();
         renderPopover();
+        if (
+          currentEngine === "native" &&
+          currentTranslateTarget !== "off" &&
+          /[.!?]\s$|\n$/.test(text) &&
+          text !== lastTranslatedText
+        ) {
+          triggerFieldTranslation();
+        }
       });
     }, DEBOUNCE_MS);
   }

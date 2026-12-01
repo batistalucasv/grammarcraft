@@ -138,7 +138,21 @@ async function translateWithNative(text, targetLang) {
     target_lang: targetLang,
     allow_remote: false,
   });
-  return sendNativeCommand("translate.live", { text });
+  const reply = await sendNativeCommand("translate.live", {
+    text,
+    target_lang: targetLang,
+    apply: false,
+  });
+  if (!reply || !reply.ok) {
+    throw new Error((reply && reply.error) || "Native translate.live failed");
+  }
+  const result = reply.result || {};
+  return {
+    ok: true,
+    translated_text: result.translated_text || "",
+    source_lang: result.source_lang || "",
+    target_lang: result.target_lang || targetLang,
+  };
 }
 
 const api = getApi();
@@ -159,6 +173,7 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         report = await analyzeWithWasm(payload);
         report.engine = "wasm";
       }
+      report.translateTarget = settings.translateTarget;
       lastReport = report;
       sendResponse(report);
       return;
