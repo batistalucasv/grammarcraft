@@ -38,7 +38,7 @@ USAGE:
   grammarcraft-cli hotkey-overlay [--hotkey <BINDING>] [--once] [--mock-trigger] [--mock-text <TEXT>]
   grammarcraft-cli stats                                                   measure text stats in a fresh session
   grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
-  grammarcraft-cli api [--stdio]                                             persistent NDJSON v1 API daemon for external apps & plugins
+  grammarcraft-cli api [--stdio | --listen <127.0.0.1:PORT> (--token <TOKEN> | --token-file <PATH>)]
   grammarcraft-cli native-messaging                                        WebExtension Native Messaging stdio host (4-byte LE framing)
   grammarcraft-cli -h | --help                                             this text
   grammarcraft-cli -V | --version                                          print version

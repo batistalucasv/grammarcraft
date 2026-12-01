@@ -648,3 +648,79 @@ fn api_serves_stateful_v1_ndjson_requests_and_rejects_disallowed_calls() {
     assert_eq!(lines[7]["ok"], false);
     assert_eq!(lines[8]["ok"], false);
 }
+
+#[test]
+fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpStream;
+
+    let non_loopback = cli(&["api", "--listen", "0.0.0.0:9999", "--token", "secret"]);
+    assert_eq!(non_loopback.status.code(), Some(2));
+
+    let missing_token = cli(&["api", "--listen", "127.0.0.1:0"]);
+    assert_eq!(missing_token.status.code(), Some(2));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_grammarcraft-cli"))
+        .args(["api", "--listen", "127.0.0.1:0", "--token", "test-secret"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn api --listen");
+
+    let mut stdout_reader = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut ready_line = String::new();
+    stdout_reader
+        .read_line(&mut ready_line)
+        .expect("read listening line");
+    let ready: serde_json::Value = serde_json::from_str(ready_line.trim()).expect("listening JSON");
+    assert_eq!(ready["status"], "listening");
+    let addr = ready["addr"].as_str().expect("bound addr");
+
+    // Client 1: rejected without token, then sets text with valid token.
+    let mut client1 = TcpStream::connect(addr).expect("connect client1");
+    writeln!(
+        client1,
+        r#"{{"api_version":"1","id":1,"method":"v1.health"}}"#
+    )
+    .expect("write");
+    client1.flush().expect("flush");
+    let mut r1 = BufReader::new(client1.try_clone().expect("clone"));
+    let mut line1 = String::new();
+    r1.read_line(&mut line1).expect("read unauth");
+    let unauth: serde_json::Value = serde_json::from_str(line1.trim()).expect("json");
+    assert_eq!(unauth["ok"], false);
+
+    writeln!(
+        client1,
+        r#"{{"api_version":"1","token":"test-secret","id":2,"method":"v1.doc.set_text","params":{{"text":"Teh cat recieve teh package."}}}}"#
+    )
+    .expect("write set_text");
+    client1.flush().expect("flush");
+    line1.clear();
+    r1.read_line(&mut line1).expect("read set_text");
+    let set_rep: serde_json::Value = serde_json::from_str(line1.trim()).expect("json");
+    assert_eq!(set_rep["ok"], true);
+
+    // Client 2: shares the persistent Session and reads issues from Client 1's text.
+    let mut client2 = TcpStream::connect(addr).expect("connect client2");
+    writeln!(
+        client2,
+        r#"{{"api_version":"1","token":"test-secret","id":3,"method":"v1.review.check","params":{{"language":"en-US"}}}}"#
+    )
+    .expect("write check");
+    client2.flush().expect("flush");
+    let mut r2 = BufReader::new(client2);
+    let mut line2 = String::new();
+    r2.read_line(&mut line2).expect("read check");
+    let check_rep: serde_json::Value = serde_json::from_str(line2.trim()).expect("json");
+    assert_eq!(check_rep["ok"], true);
+    assert!(
+        !check_rep["result"]["issues"]
+            .as_array()
+            .expect("issues")
+            .is_empty()
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

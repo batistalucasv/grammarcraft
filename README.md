@@ -21,6 +21,7 @@ cargo run -p grammarcraft-cli -- quick-review --text "Their going to the office.
 cargo run -p grammarcraft-cli -- translate --target en --text "Olá, bom dia." --format json
 cargo run -p grammarcraft-cli -- mcp --automation-read-root ./docs --automation-write-root ./docs
 cargo run -p grammarcraft-cli -- api --stdio
+cargo run -p grammarcraft-cli -- api --listen 127.0.0.1:7985 --token local-dev-token
 cargo run -p grammarcraft-cli -- native-messaging
 cargo run -p grammarcraft-cli -- hotkey-overlay --hotkey Ctrl+Shift+G --once --mock-trigger --mock-text "Their going."
 ```
