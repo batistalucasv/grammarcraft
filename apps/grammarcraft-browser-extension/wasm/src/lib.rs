@@ -112,7 +112,9 @@ fn detect_language(text: &str) -> &'static str {
         match word {
             "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
             | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
-            | "projeto" | "documento" | "reunião" => pt_score += 2,
+            | "projeto" | "documento" | "reunião" | "como" | "nós" | "estamos" | "aqui"
+            | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também"
+            | "então" | "quando" => pt_score += 2,
             "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
             | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
             _ => {}

@@ -30,10 +30,24 @@ function analyze(payload) {
   }
 }
 
-const en = analyze({ text: "This are very unique.", lang: "en-US" });
+const en = analyze({ text: "This are vry unique.", lang: "en-US" });
 assert.equal(en.ok, true);
 assert.equal(en.language_tag, "en-US");
-assert.ok(Array.isArray(en.issues) && en.issues.length > 0, "expected EN issues");
+assert.ok(
+  en.issues.some((i) => i.replacements?.[0] === "very"),
+  "expected `vry` -> `very`"
+);
+
+const ptCasual = analyze({
+  text: "Como nós estamos aqui fazendo oque",
+  lang: "auto",
+});
+assert.equal(ptCasual.ok, true);
+assert.equal(ptCasual.language_tag, "pt-BR");
+assert.ok(
+  ptCasual.issues.some((i) => i.replacements?.[0] === "o que"),
+  "expected `oque` -> `o que`"
+);
 
 const pt = analyze({ text: "Ficou cada vez mas claro a anos.", lang: "auto" });
 assert.equal(pt.ok, true);
