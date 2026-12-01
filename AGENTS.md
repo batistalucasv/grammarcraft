@@ -81,7 +81,7 @@ Workspace crates follow strict downward dependencies enforced by `cargo xtask la
 ## Start every session here
 
 Read [`docs/architecture.md`](docs/architecture.md), [`docs/gaps.md`](docs/gaps.md) and
-[`docs/roadmap.md`](docs/roadmap.md). `plan/` is an optional gitignored notebook: do not ask for it
+[`docs/roadmap.md`](docs/roadmap.md) (including M6.2 WordCraft `Writing` ribbon tab, real-time proofing/tuning, and in-app `translate.live` milestones). `plan/` is an optional gitignored notebook: do not ask for it
 and do not stop when it is absent.
 
 ## Never crash
