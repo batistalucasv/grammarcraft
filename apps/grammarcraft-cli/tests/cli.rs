@@ -721,6 +721,46 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
             .is_empty()
     );
 
+    // Client 3: HTTP POST /v1/check with Bearer auth, delta offset, char_offset & latency_ms.
+    let body = r#"{"text":"Como nós estamos aqui fazendo oque?","lang":"pt-BR","fast_only":true,"offset":10,"char_offset":8,"categories":["spelling"]}"#;
+    let mut http_client = TcpStream::connect(addr).expect("connect http");
+    let req = format!(
+        "POST /v1/check HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    http_client.write_all(req.as_bytes()).expect("write http");
+    http_client.flush().expect("flush");
+    let mut http_resp = String::new();
+    std::io::Read::read_to_string(&mut http_client, &mut http_resp).expect("read http");
+    assert!(http_resp.starts_with("HTTP/1.1 200 OK"), "{http_resp}");
+    let (_, json_part) = http_resp.split_once("\r\n\r\n").expect("http body");
+    let parsed: serde_json::Value = serde_json::from_str(json_part).expect("valid JSON");
+    assert_eq!(parsed["ok"], true);
+    assert!(parsed["result"]["latency_ms"].as_f64().is_some());
+    let issues = parsed["result"]["issues"].as_array().expect("issues");
+    assert!(
+        !issues.is_empty(),
+        "expected shifted spelling issue: {parsed}"
+    );
+    assert!(issues[0]["start"].as_u64().unwrap_or(0) >= 10);
+    assert!(issues[0]["char_start"].as_u64().unwrap_or(0) >= 8);
+    assert_eq!(issues[0]["source"], "spelling");
+
+    // Wrong token on HTTP returns 401 Unauthorized.
+    let mut unauth_http = TcpStream::connect(addr).expect("connect unauth http");
+    let bad_req = format!(
+        "POST /v1/check HTTP/1.1\r\nHost: {addr}\r\nX-GrammarCraft-Token: wrong\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    unauth_http.write_all(bad_req.as_bytes()).expect("write");
+    unauth_http.flush().expect("flush");
+    let mut unauth_resp = String::new();
+    std::io::Read::read_to_string(&mut unauth_http, &mut unauth_resp).expect("read");
+    assert!(
+        unauth_resp.starts_with("HTTP/1.1 401 Unauthorized"),
+        "{unauth_resp}"
+    );
+
     let _ = child.kill();
     let _ = child.wait();
 }

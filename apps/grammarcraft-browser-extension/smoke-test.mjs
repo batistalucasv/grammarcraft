@@ -30,13 +30,24 @@ function analyze(payload) {
   }
 }
 
-const en = analyze({ text: "This are vry unique.", lang: "en-US" });
+const en = analyze({ text: "This are vry unique.", lang: "en-US", fast_only: true });
 assert.equal(en.ok, true);
 assert.equal(en.language_tag, "en-US");
 assert.ok(
-  en.issues.some((i) => i.replacements?.[0] === "very"),
-  "expected `vry` -> `very`"
+  en.issues.some((i) => i.replacements?.[0] === "very" && i.source === "spelling"),
+  "expected `vry` -> `very` from spelling source"
 );
+
+const ptDelta = analyze({
+  text: "Como nós estamos aqui fazendo oque",
+  lang: "auto",
+  fast_only: true,
+  offset: 10,
+  char_offset: 8,
+});
+assert.equal(ptDelta.ok, true);
+assert.equal(ptDelta.language_tag, "pt-BR");
+assert.ok(ptDelta.issues[0].start >= 10 && ptDelta.issues[0].char_start >= 8);
 
 const ptCasual = analyze({
   text: "Como nós estamos aqui fazendo oque",

@@ -18,7 +18,7 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 | **MCP Stdio Server** | `grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>` | JSON-RPC 2.0 over stdio (root-confined) | AI & automation agents |
 | **WebExtension Native Messaging** | `grammarcraft-cli native-messaging` | 4-byte LE `u32` + JSON (`MAX_NATIVE_MESSAGE_BYTES = 1 MiB`, strict `ALLOWED_COMMANDS`) | Browser extension (`apps/grammarcraft-browser-extension`) |
 | **WASM Kernel** | `apps/grammarcraft-browser-extension/wasm` (`gc_alloc`, `gc_dealloc`, `gc_analyze_json`) | UTF-8 JSON over linear memory (`wasm32-unknown-unknown`) | Offline WebExtension default mode |
-| **Persistent Plugin & App API** | `grammarcraft-cli api [--stdio \| --listen 127.0.0.1:PORT]` | NDJSON `v1.*` envelopes (`MAX_API_LINE_BYTES = 2 MiB`, loopback token auth on `--listen`, shared `Session` + `AnalysisEngine` cache) | External apps (`WordCraft`, `MailCraft`, ArtCraft plugins) |
+| **Persistent Plugin & App API** | `grammarcraft-cli api [--stdio \| --listen 127.0.0.1:PORT]` | NDJSON `v1.*` (`v1.check`, etc.) + HTTP `POST /v1/check` (`Bearer`/header token auth, delta offsets, `char_start`/`char_end`, `source`, `latency_ms`) | External apps (`WordCraft`, `MailCraft`, ArtCraft plugins, web clients) |
 
 | **Authenticated Loopback Control** | `grammarcraft --control <port>` | Loopback TCP (`127.0.0.1`) + 4 KiB bounded `control-key.local-*` token | UI/document inspection & automation |
 

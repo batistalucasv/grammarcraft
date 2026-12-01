@@ -504,3 +504,23 @@ fn live_translation_config_validates_tags_and_defaults() {
     let doc = Document::new();
     assert_eq!(doc.live_translation, LiveTranslationConfig::default());
 }
+
+#[test]
+fn issue_source_priority_and_char_offsets_handle_multibyte_utf8() {
+    use crate::{IssueSource, byte_span_to_char_offsets};
+
+    assert!(IssueSource::Spelling.priority() > IssueSource::Rule.priority());
+    assert!(IssueSource::Rule.priority() > IssueSource::Model.priority());
+    assert_eq!(
+        IssueSource::from_rule_id("proof.spelling"),
+        IssueSource::Spelling
+    );
+
+    let text = "Olá, não sei.";
+    let byte_start = text.find("não").expect("needle");
+    let byte_end = byte_start + "não".len();
+    let span = TextSpan::new(text, byte_start, byte_end).expect("valid span");
+    let (char_start, char_end) = byte_span_to_char_offsets(text, span);
+    assert_eq!(char_start, 5);
+    assert_eq!(char_end, 8);
+}

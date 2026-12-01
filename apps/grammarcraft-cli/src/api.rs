@@ -4,13 +4,14 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use grammarcraft_engine::{Session, registry};
+use grammarcraft_engine::{IssueCategory, Session, registry};
 use serde_json::{Value, json};
 
-/// Maximum UTF-8 NDJSON request line size (2 MiB).
+/// Maximum UTF-8 NDJSON request line or HTTP body size (2 MiB).
 pub const MAX_API_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_TOKEN_FILE_BYTES: u64 = 4_096;
 const API_VERSION: &str = "1";
 
@@ -194,6 +195,13 @@ fn handle_tcp_client(
 ) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let mut peek = [0u8; 5];
+    let peeked = stream
+        .peek(&mut peek)
+        .map_err(|e| format!("failed to peek api tcp stream: {e}"))?;
+    if peeked >= 5 && &peek == b"POST " {
+        return handle_http_check(stream, session, expected_token);
+    }
     let read_stream = stream
         .try_clone()
         .map_err(|e| format!("failed to clone api tcp stream: {e}"))?;
@@ -207,6 +215,136 @@ fn handle_tcp_client(
         write_reply_line(&mut writer, &reply)?;
     }
     Ok(())
+}
+
+fn handle_http_check(
+    mut stream: TcpStream,
+    session: &Arc<Mutex<Session>>,
+    expected_token: &str,
+) -> Result<(), String> {
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("failed to clone http stream: {e}"))?,
+    );
+    let head = read_http_head(&mut reader)?;
+    if head.path != "/v1/check" {
+        return write_http_response(
+            &mut stream,
+            "404 Not Found",
+            &json!({ "ok": false, "error": "unknown endpoint" }),
+        );
+    }
+    let provided = head.token.as_deref().unwrap_or("");
+    if !constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
+        return write_http_response(
+            &mut stream,
+            "401 Unauthorized",
+            &json!({ "ok": false, "error": "unauthorized" }),
+        );
+    }
+    if head.content_length > MAX_API_LINE_BYTES {
+        return write_http_response(
+            &mut stream,
+            "413 Payload Too Large",
+            &json!({ "ok": false, "error": "payload too large" }),
+        );
+    }
+    let mut body = vec![0u8; head.content_length];
+    reader
+        .read_exact(&mut body)
+        .map_err(|e| format!("failed reading http body: {e}"))?;
+    let Ok(params) = serde_json::from_slice::<Value>(&body) else {
+        return write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            &json!({ "ok": false, "error": "invalid JSON body" }),
+        );
+    };
+    let Ok(mut guard) = session.lock() else {
+        return write_http_response(
+            &mut stream,
+            "500 Internal Server Error",
+            &json!({ "ok": false, "error": "session lock poisoned" }),
+        );
+    };
+    let reply = run_v1_check(&mut guard, Value::Null, &params);
+    let status = if reply.get("ok") == Some(&Value::Bool(true)) {
+        "200 OK"
+    } else {
+        "400 Bad Request"
+    };
+    write_http_response(&mut stream, status, &reply)
+}
+
+struct HttpHead {
+    path: String,
+    content_length: usize,
+    token: Option<String>,
+}
+
+fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
+    let mut raw = Vec::new();
+    loop {
+        if raw.len() >= MAX_HTTP_HEADER_BYTES {
+            return Err("HTTP headers exceed maximum size".to_owned());
+        }
+        let mut line = Vec::new();
+        let n = reader
+            .take((MAX_HTTP_HEADER_BYTES - raw.len()) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| format!("failed reading HTTP headers: {e}"))?;
+        if n == 0 || line == b"\r\n" || line == b"\n" {
+            break;
+        }
+        raw.extend_from_slice(&line);
+    }
+    let text = String::from_utf8(raw).map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
+    let mut lines = text.lines();
+    let request_line = lines.next().unwrap_or("");
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_owned();
+    let mut content_length = 0usize;
+    let mut token = None;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            let key = name.trim().to_ascii_lowercase();
+            let v = val.trim();
+            if key == "content-length" {
+                content_length = v.parse::<usize>().unwrap_or(usize::MAX);
+            } else if key == "x-grammarcraft-token" {
+                token = Some(v.to_owned());
+            } else if key == "authorization"
+                && let Some(bearer) = v
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            {
+                token = Some(bearer.trim().to_owned());
+            }
+        }
+    }
+    Ok(HttpHead {
+        path,
+        content_length,
+        token,
+    })
+}
+
+fn write_http_response(stream: &mut TcpStream, status: &str, body: &Value) -> Result<(), String> {
+    let json_bytes =
+        serde_json::to_vec(body).map_err(|e| format!("failed serializing HTTP response: {e}"))?;
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        json_bytes.len()
+    );
+    stream
+        .write_all(header.as_bytes())
+        .and_then(|()| stream.write_all(&json_bytes))
+        .and_then(|()| stream.flush())
+        .map_err(|e| format!("failed writing HTTP response: {e}"))
 }
 
 pub fn serve_ndjson<R: BufRead, W: Write>(
@@ -292,12 +430,74 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
             }),
         );
     }
+    if method == "check" {
+        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        return run_v1_check(session, id, &params);
+    }
     if !ALLOWED_METHODS.contains(&method) {
         return err_reply(id, format!("method `{raw_method}` is not allowed in api"));
     }
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
     match session.run(method, &params) {
         Ok(result) => ok_reply(id, result),
+        Err(err) => err_reply(id, err.to_string()),
+    }
+}
+
+fn run_v1_check(session: &mut Session, id: Value, params: &Value) -> Value {
+    let started = Instant::now();
+    let delta_text = params.get("text").and_then(Value::as_str);
+    let language = params
+        .get("language")
+        .or_else(|| params.get("lang"))
+        .and_then(Value::as_str);
+    let fast_only = params
+        .get("fast_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let byte_offset = params
+        .get("offset")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let char_offset = params
+        .get("char_offset")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let categories = match params.get("categories").and_then(Value::as_array) {
+        Some(arr) => {
+            let mut parsed = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(cat) = item.as_str().and_then(IssueCategory::parse) else {
+                    return err_reply(id, "invalid category in `categories`".to_owned());
+                };
+                parsed.push(cat);
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+    match session.check_delta_json(
+        delta_text,
+        language,
+        fast_only,
+        byte_offset,
+        char_offset,
+        categories.as_deref(),
+    ) {
+        Ok(mut result) => {
+            let (hits, misses) = session.cache_stats();
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert(
+                    "latency_ms".to_owned(),
+                    json!(started.elapsed().as_secs_f64() * 1000.0),
+                );
+                obj.insert("cache_hits".to_owned(), json!(hits));
+                obj.insert("cache_misses".to_owned(), json!(misses));
+            }
+            ok_reply(id, result)
+        }
         Err(err) => err_reply(id, err.to_string()),
     }
 }

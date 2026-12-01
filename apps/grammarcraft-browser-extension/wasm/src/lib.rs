@@ -9,7 +9,7 @@
 
 use grammarcraft_core::{
     Audience, Context, Document, Formality, IgnoredIssueSet, MAX_DOCUMENT_BYTES,
-    PersonalDictionary, Purpose, StyleGuide, WritingGoals,
+    PersonalDictionary, Purpose, StyleGuide, WritingGoals, byte_span_to_char_offsets,
 };
 use grammarcraft_rules::AnalysisEngine;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,12 @@ struct AnalyzeRequest {
     purpose: Option<String>,
     #[serde(default)]
     inclusive_language: bool,
+    #[serde(default)]
+    fast_only: bool,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    char_offset: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,8 +42,12 @@ struct IssueDto {
     rule_id: String,
     category: String,
     severity: String,
+    source: String,
+    confidence_score: f32,
     start: usize,
     end: usize,
+    char_start: usize,
+    char_end: usize,
     title: String,
     explanation: String,
     replacements: Vec<String>,
@@ -148,14 +158,26 @@ pub fn analyze_request_json(input: &str) -> String {
     };
     let goals = parse_goals(&req);
     let mut engine = AnalysisEngine::new();
-    let report = match engine.analyze(
-        &doc,
-        Some(resolved_lang),
-        goals,
-        &PersonalDictionary::new(),
-        &IgnoredIssueSet::new(),
-        &StyleGuide::default(),
-    ) {
+    let analyze_res = if req.fast_only {
+        engine.analyze_fast(
+            &doc,
+            Some(resolved_lang),
+            goals,
+            &PersonalDictionary::new(),
+            &IgnoredIssueSet::new(),
+            &StyleGuide::default(),
+        )
+    } else {
+        engine.analyze(
+            &doc,
+            Some(resolved_lang),
+            goals,
+            &PersonalDictionary::new(),
+            &IgnoredIssueSet::new(),
+            &StyleGuide::default(),
+        )
+    };
+    let report = match analyze_res {
         Ok(r) => r,
         Err(e) => return error_response(format!("analysis error: {e}")),
     };
@@ -163,15 +185,24 @@ pub fn analyze_request_json(input: &str) -> String {
     let issues = report
         .issues
         .into_iter()
-        .map(|issue| IssueDto {
-            rule_id: issue.rule_id,
-            category: format!("{:?}", issue.category),
-            severity: format!("{:?}", issue.severity),
-            start: issue.span.start(),
-            end: issue.span.end(),
-            title: issue.title,
-            explanation: issue.explanation,
-            replacements: issue.replacements.into_iter().map(|r| r.text).collect(),
+        .map(|issue| {
+            let source = issue.source().as_str().to_owned();
+            let confidence_score = issue.confidence_score();
+            let (rel_c_start, rel_c_end) = byte_span_to_char_offsets(doc.text(), issue.span);
+            IssueDto {
+                rule_id: issue.rule_id,
+                category: format!("{:?}", issue.category),
+                severity: format!("{:?}", issue.severity),
+                source,
+                confidence_score,
+                start: issue.span.start().saturating_add(req.offset),
+                end: issue.span.end().saturating_add(req.offset),
+                char_start: rel_c_start.saturating_add(req.char_offset),
+                char_end: rel_c_end.saturating_add(req.char_offset),
+                title: issue.title,
+                explanation: issue.explanation,
+                replacements: issue.replacements.into_iter().map(|r| r.text).collect(),
+            }
         })
         .collect();
 

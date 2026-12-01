@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
 use craft_proof::ProofLang;
 use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
 
@@ -142,16 +145,6 @@ const EN_TYPOS: &[(&str, &str)] = &[
     ("realy", "really"),
     ("alway", "always"),
     ("alot", "a lot"),
-    ("dont", "don't"),
-    ("didnt", "didn't"),
-    ("doesnt", "doesn't"),
-    ("isnt", "isn't"),
-    ("wasnt", "wasn't"),
-    ("werent", "weren't"),
-    ("wont", "won't"),
-    ("wouldnt", "wouldn't"),
-    ("couldnt", "couldn't"),
-    ("shouldnt", "shouldn't"),
 ];
 
 const ES_TYPOS: &[(&str, &str)] = &[
@@ -211,6 +204,274 @@ const EN_GRAMMAR_PHRASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Curated clean-room PT-BR core words for O(1) SymSpell transposition lookup.
+const PT_SYMSPELL_WORDS: &[&str] = &[
+    "estamos",
+    "fazendo",
+    "preciso",
+    "precisamos",
+    "podemos",
+    "quero",
+    "queremos",
+    "temos",
+    "concordo",
+    "discordo",
+    "enviar",
+    "receber",
+    "revisar",
+    "atualizar",
+    "melhorar",
+    "explicar",
+    "confirmar",
+    "agendar",
+    "reunião",
+    "documento",
+    "projeto",
+    "prazo",
+    "resultado",
+    "objetivo",
+    "método",
+    "análise",
+    "sistema",
+    "modelo",
+    "processo",
+    "qualidade",
+    "versão",
+    "exemplo",
+    "resumo",
+    "conclusão",
+    "problema",
+    "solução",
+    "detalhe",
+    "equipe",
+    "cliente",
+    "usuário",
+    "mensagem",
+    "idioma",
+    "correto",
+    "simples",
+    "rápido",
+    "seguro",
+    "importante",
+    "possível",
+    "necessário",
+    "obrigado",
+    "trabalho",
+    "empresa",
+    "pesquisa",
+    "relatório",
+    "contexto",
+    "clareza",
+    "escrita",
+    "sugestão",
+    "correção",
+    "mudança",
+    "sempre",
+    "nunca",
+    "porque",
+    "quando",
+    "agora",
+    "depois",
+    "antes",
+    "mesmo",
+    "muito",
+    "pouco",
+    "sobre",
+    "entre",
+    "ainda",
+    "também",
+    "então",
+    "talvez",
+];
+
+/// Curated clean-room EN core words for O(1) SymSpell transposition lookup.
+const EN_SYMSPELL_WORDS: &[&str] = &[
+    "about",
+    "actually",
+    "address",
+    "always",
+    "analysis",
+    "another",
+    "answer",
+    "because",
+    "before",
+    "between",
+    "business",
+    "change",
+    "clarity",
+    "client",
+    "conclusion",
+    "confirm",
+    "correct",
+    "create",
+    "deadline",
+    "decision",
+    "detail",
+    "different",
+    "document",
+    "during",
+    "engine",
+    "enough",
+    "example",
+    "explain",
+    "first",
+    "friend",
+    "general",
+    "grammar",
+    "important",
+    "improve",
+    "include",
+    "information",
+    "instead",
+    "issue",
+    "language",
+    "local",
+    "meeting",
+    "message",
+    "method",
+    "model",
+    "necessary",
+    "office",
+    "other",
+    "people",
+    "please",
+    "possible",
+    "present",
+    "problem",
+    "process",
+    "project",
+    "quality",
+    "question",
+    "really",
+    "receive",
+    "recommend",
+    "report",
+    "result",
+    "review",
+    "schedule",
+    "second",
+    "section",
+    "sentence",
+    "should",
+    "simple",
+    "solution",
+    "something",
+    "spelling",
+    "style",
+    "suggestion",
+    "summary",
+    "system",
+    "thanks",
+    "their",
+    "there",
+    "these",
+    "thing",
+    "think",
+    "those",
+    "though",
+    "through",
+    "today",
+    "together",
+    "tomorrow",
+    "update",
+    "version",
+    "without",
+    "writing",
+    "written",
+];
+
+/// Symmetric Delete (SymSpell) index (Wolf Garbe, MIT algorithm) supporting
+/// O(1) single-character-deletion bucket lookup for adjacent transpositions.
+struct SymSpellIndex {
+    words: HashSet<&'static str>,
+    deletes: HashMap<String, Vec<&'static str>>,
+}
+
+impl SymSpellIndex {
+    fn build(lexicon: &[&'static str]) -> Self {
+        let mut words = HashSet::with_capacity(lexicon.len());
+        let mut deletes: HashMap<String, Vec<&'static str>> = HashMap::new();
+        for &word in lexicon {
+            words.insert(word);
+            let chars: Vec<char> = word.chars().collect();
+            for skip in 0..chars.len() {
+                let mut key = String::with_capacity(word.len());
+                for (i, &ch) in chars.iter().enumerate() {
+                    if i != skip {
+                        key.push(ch);
+                    }
+                }
+                let entry = deletes.entry(key).or_default();
+                if !entry.contains(&word) {
+                    entry.push(word);
+                }
+            }
+        }
+        Self { words, deletes }
+    }
+
+    fn suggest_transposition(&self, lower: &str) -> Option<&'static str> {
+        if self.words.contains(lower) {
+            return None;
+        }
+        let query_chars: Vec<char> = lower.chars().collect();
+        if query_chars.len() < 5 || query_chars.len() > 40 {
+            return None;
+        }
+        let mut best: Option<&'static str> = None;
+        for skip in 0..query_chars.len() {
+            let mut key = String::with_capacity(lower.len());
+            for (i, &ch) in query_chars.iter().enumerate() {
+                if i != skip {
+                    key.push(ch);
+                }
+            }
+            let Some(candidates) = self.deletes.get(&key) else {
+                continue;
+            };
+            for &cand in candidates {
+                if is_single_adjacent_transposition(&query_chars, cand) {
+                    if let Some(prev) = best {
+                        if prev != cand {
+                            return None;
+                        }
+                    } else {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+fn is_single_adjacent_transposition(query: &[char], candidate: &str) -> bool {
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    if query.len() != cand_chars.len() {
+        return false;
+    }
+    let mut diffs = [0usize; 3];
+    let mut diff_count = 0usize;
+    for i in 0..query.len() {
+        if query[i] != cand_chars[i] {
+            if diff_count >= 2 {
+                return false;
+            }
+            diffs[diff_count] = i;
+            diff_count += 1;
+        }
+    }
+    diff_count == 2
+        && diffs[1] == diffs[0] + 1
+        && query[diffs[0]] == cand_chars[diffs[1]]
+        && query[diffs[1]] == cand_chars[diffs[0]]
+}
+
+static PT_SYMSPELL: LazyLock<SymSpellIndex> =
+    LazyLock::new(|| SymSpellIndex::build(PT_SYMSPELL_WORDS));
+static EN_SYMSPELL: LazyLock<SymSpellIndex> =
+    LazyLock::new(|| SymSpellIndex::build(EN_SYMSPELL_WORDS));
+
 pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFinding> {
     let mut out = Vec::new();
     let is_pt = is_portuguese(lang);
@@ -259,7 +520,26 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
             && !matches!(next_char, Some('\'' | '’' | '-' | '_'));
         if isolated && let Some(word) = para_text.get(start..end) {
             let lower = word.to_lowercase();
-            if let Some((_, fixed)) = table.iter().find(|(typo, _)| *typo == lower) {
+            let direct = table
+                .iter()
+                .find(|(typo, _)| *typo == lower)
+                .map(|(_, f)| *f);
+            let symspell = if direct.is_none() {
+                let is_mid_sentence_proper =
+                    start > 0 && word.chars().next().is_some_and(char::is_uppercase);
+                if is_mid_sentence_proper {
+                    None
+                } else if is_pt {
+                    PT_SYMSPELL.suggest_transposition(&lower)
+                } else if is_en {
+                    EN_SYMSPELL.suggest_transposition(&lower)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(fixed) = direct.or(symspell) {
                 let cased = match_case(word, fixed);
                 if cased != word {
                     out.push(RawFinding {

@@ -107,6 +107,60 @@ impl Confidence {
             Self::Low => "low",
         }
     }
+
+    pub const fn score(self) -> f32 {
+        match self {
+            Self::High => 0.95,
+            Self::Medium => 0.78,
+            Self::Low => 0.55,
+        }
+    }
+}
+
+/// Origin pipeline stage that emitted an issue, ordered by fusion priority (`Spelling > Rule > Model`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSource {
+    Model,
+    Rule,
+    Spelling,
+}
+
+impl IssueSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spelling => "spelling",
+            Self::Rule => "rule",
+            Self::Model => "model",
+        }
+    }
+
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::Spelling => 3,
+            Self::Rule => 2,
+            Self::Model => 1,
+        }
+    }
+
+    pub fn from_rule_id(rule_id: &str) -> Self {
+        if rule_id.starts_with("proof.spelling") {
+            Self::Spelling
+        } else if rule_id.starts_with("ai.") || rule_id.starts_with("model.") {
+            Self::Model
+        } else {
+            Self::Rule
+        }
+    }
+}
+
+/// Maps a UTF-8 byte [`TextSpan`] in `text` to `(start_char, end_char)` Unicode scalar offsets.
+pub fn byte_span_to_char_offsets(text: &str, span: TextSpan) -> (usize, usize) {
+    let start_char = text
+        .get(..span.start())
+        .map_or(0, |prefix| prefix.chars().count());
+    let span_chars = span.slice(text).map_or(0, |slice| slice.chars().count());
+    (start_char, start_char.saturating_add(span_chars))
 }
 
 /// One candidate replacement for an [`Issue`]'s [`TextSpan`].
@@ -144,6 +198,16 @@ pub struct Issue {
     pub title: String,
     pub explanation: String,
     pub replacements: Vec<Replacement>,
+}
+
+impl Issue {
+    pub fn source(&self) -> IssueSource {
+        IssueSource::from_rule_id(&self.rule_id)
+    }
+
+    pub const fn confidence_score(&self) -> f32 {
+        self.confidence.score()
+    }
 }
 
 /// Bounded builder for assigning monotonic [`IssueId`]s without exceeding [`MAX_ISSUES`].
