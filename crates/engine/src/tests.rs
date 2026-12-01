@@ -68,10 +68,13 @@ fn the_registry_reports_every_command() {
         "ai.models",
         "ai.selectModel",
         "ai.installModel",
+        "dataset.generate",
+        "dataset.tag",
+        "dataset.eval_frozen",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 48);
+    assert_eq!(ids.len(), 51);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2273,4 +2276,68 @@ fn offline_translator_handles_workplace_verbs_and_email_phrases() {
     assert_eq!(src_es, "pt");
     assert!(es_out.contains("Necesitamos"), "got {es_out}");
     assert!(es_out.contains("proyecto"), "got {es_out}");
+}
+
+#[test]
+fn dataset_commands_generate_tag_eval_and_enforce_spdx() {
+    use crate::dataset::{parse_corpus_lines, validate_dataset_license};
+
+    assert!(validate_dataset_license("CC-BY-4.0").is_ok());
+    assert!(validate_dataset_license("CC-BY-NC-4.0").is_err());
+    assert!(validate_dataset_license("GPL-3.0").is_err());
+
+    let parsed = parse_corpus_lines(
+        "# comment\nOlá mundo!\n\nA equipe testou.\n",
+        "pt-BR",
+        "CC0-1.0",
+    )
+    .expect("valid permissive corpus");
+    assert_eq!(parsed.len(), 2);
+
+    let mut session = Session::new();
+    let generated = run(
+        &mut session,
+        "dataset.generate",
+        json!({ "lang": "pt-BR", "variants": 2, "include_samples": true }),
+    )
+    .expect("dataset.generate works");
+    assert_eq!(
+        generated
+            .get("summary")
+            .and_then(|s| s.get("round_trip_failures"))
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert!(
+        generated
+            .get("samples")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+    );
+
+    let tagged = run(
+        &mut session,
+        "dataset.tag",
+        json!({
+            "src": "brasil nao tem errro",
+            "tgt": "O Brasil não tem erro."
+        }),
+    )
+    .expect("dataset.tag works");
+    assert_eq!(
+        tagged.get("exact_match").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let eval = run(
+        &mut session,
+        "dataset.eval_frozen",
+        json!({ "lang": "all" }),
+    )
+    .expect("dataset.eval_frozen works");
+    assert!(
+        eval.get("evaluated_samples")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+    );
 }
