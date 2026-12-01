@@ -205,6 +205,8 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("ai.models", "List Local ONNX Models", "AI › Models", ai_models)
             .params("{}")
             .pure(),
+        CommandSpec::new("ai.selectModel", "Select Local Model Profile", "AI › Models", ai_select_model)
+            .params(r#"{"profile": string}"#),
         CommandSpec::new("ai.installModel", "Install Local ONNX Model", "AI › Models", ai_install_model)
             .params(r#"{"model_id": string}"#),
         CommandSpec::new("ai.consent", "Configure AI Consent", "AI › Privacy", ai_consent)
@@ -1049,6 +1051,8 @@ fn ai_status(session: &mut Session, _params: &Value) -> CmdResult {
         "endpoint": session.ai.endpoint,
         "consent": consent,
         "local_engines": session.ai.local_engines(),
+        "selected_profile": session.ai.selected_profile.as_str(),
+        "selected_onnx_model": session.ai.selected_onnx_model,
         "has_pending_proposal": proposal.is_some(),
         "pending_proposal": proposal,
     }))
@@ -1058,8 +1062,27 @@ fn ai_models(session: &mut Session, _params: &Value) -> CmdResult {
     let models = session.ai.list_onnx_models();
     Ok(json!({
         "cache_dir": session.ai.model_cache_dir.to_string_lossy(),
+        "selected_profile": session.ai.selected_profile.as_str(),
+        "selected_onnx_model": session.ai.selected_onnx_model,
+        "profiles": crate::LocalModelProfile::ALL.iter().map(|p| json!({
+            "id": p.as_str(),
+            "label": p.display_label(),
+            "footprint": p.estimated_footprint(),
+        })).collect::<Vec<_>>(),
         "count": models.len(),
         "models": models,
+    }))
+}
+
+fn ai_select_model(session: &mut Session, params: &Value) -> CmdResult {
+    let profile = p::req_str(params, "profile")?;
+    session.ai.select_model_profile(profile)?;
+    Ok(json!({
+        "selected_profile": session.ai.selected_profile.as_str(),
+        "selected_label": session.ai.selected_profile.display_label(),
+        "footprint": session.ai.selected_profile.estimated_footprint(),
+        "selected_onnx_model": session.ai.selected_onnx_model,
+        "local_engines": session.ai.local_engines(),
     }))
 }
 

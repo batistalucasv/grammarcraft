@@ -26,8 +26,8 @@ use sha2::{Digest, Sha256};
 
 use crate::CmdError;
 pub use crate::onnx_manifest::{
-    HttpModelTransport, InstalledOnnxModel, MockModelTransport, ModelTransport, OnnxModelManifest,
-    OnnxModelSpec, OnnxModelStatus,
+    HttpModelTransport, InstalledOnnxModel, LocalModelProfile, MockModelTransport, ModelTransport,
+    OnnxModelManifest, OnnxModelSpec, OnnxModelStatus,
 };
 
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.openai.com/v1";
@@ -313,6 +313,8 @@ pub struct AiSessionState {
     secret_store: Arc<dyn SecretStore>,
     pub(crate) model_cache_dir: PathBuf,
     pub(crate) onnx_manifest: OnnxModelManifest,
+    pub(crate) selected_profile: LocalModelProfile,
+    pub(crate) selected_onnx_model: Option<String>,
     model_transport: Arc<dyn ModelTransport>,
 }
 
@@ -346,12 +348,29 @@ impl Default for AiSessionState {
             secret_store: Arc::new(MemoryStore::default()),
             model_cache_dir: crate::onnx_manifest::default_model_cache_dir(),
             onnx_manifest: OnnxModelManifest::load_from_env_or_builtin(),
+            selected_profile: LocalModelProfile::default(),
+            selected_onnx_model: None,
             model_transport: Arc::new(HttpModelTransport),
         }
     }
 }
 
 impl AiSessionState {
+    pub fn select_model_profile(&mut self, raw: &str) -> Result<(), CmdError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(CmdError::Params("`profile` must not be empty".to_owned()));
+        }
+        if let Some(spec) = self.onnx_manifest.find(trimmed) {
+            self.selected_profile = LocalModelProfile::GectorCompactInt8;
+            self.selected_onnx_model = Some(spec.id.clone());
+            return Ok(());
+        }
+        let profile = LocalModelProfile::parse(trimmed)?;
+        self.selected_profile = profile;
+        self.selected_onnx_model = None;
+        Ok(())
+    }
     pub fn configure_storage(
         &mut self,
         consent_path: Option<PathBuf>,

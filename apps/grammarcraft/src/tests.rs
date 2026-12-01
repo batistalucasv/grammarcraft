@@ -214,6 +214,28 @@ fn ai_cloud_consent_rewrite_apply_and_undo_flow() {
 }
 
 #[test]
+fn ai_local_model_profile_picker_updates_session_via_command() {
+    let mut h = harness_with_text("Hello world.");
+
+    h.get_by_label("AI Assist").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Local Model Profile").is_some());
+    assert!(
+        h.query_by_label_contains("Deterministic Rust rules (active)")
+            .is_some()
+    );
+
+    h.state_mut()
+        .set_local_model_profile(grammarcraft_engine::LocalModelProfile::GectorCompactInt8);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().session.selected_model_profile(),
+        grammarcraft_engine::LocalModelProfile::GectorCompactInt8
+    );
+    assert!(h.query_by_label_contains("~28 MB INT8 ONNX").is_some());
+}
+
+#[test]
 fn citations_tab_formats_bibliography_and_inclusive_toggle_updates_alerts() {
     let mut h = harness_with_text("We inform the chairman.");
 

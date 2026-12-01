@@ -66,11 +66,12 @@ fn the_registry_reports_every_command() {
         "overlay.capture",
         "overlay.apply",
         "ai.models",
+        "ai.selectModel",
         "ai.installModel",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 47);
+    assert_eq!(ids.len(), 48);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2178,6 +2179,55 @@ fn offline_translator_handles_academic_phrases_and_lexicon() {
         .expect("translates pt to es");
     assert_eq!(src_es, "pt");
     assert_eq!(es_text, "Por ejemplo, el modelo.");
+}
+
+#[test]
+fn ai_select_model_validates_profile_and_rejects_unknown_values() {
+    let mut session = Session::new();
+    assert_eq!(
+        session.selected_model_profile(),
+        crate::LocalModelProfile::Deterministic
+    );
+
+    let compact = run(
+        &mut session,
+        "ai.selectModel",
+        json!({ "profile": "gector-compact-int8" }),
+    )
+    .expect("select compact");
+    assert_eq!(compact["selected_profile"], "gector-compact-int8");
+    assert_eq!(
+        session.selected_model_profile(),
+        crate::LocalModelProfile::GectorCompactInt8
+    );
+
+    let balanced = run(
+        &mut session,
+        "ai.selectModel",
+        json!({ "profile": "gector-balanced-int8" }),
+    )
+    .expect("select balanced");
+    assert_eq!(balanced["selected_profile"], "gector-balanced-int8");
+
+    let by_manifest_id = run(
+        &mut session,
+        "ai.selectModel",
+        json!({ "profile": "grammar-rten-gec-tiny" }),
+    )
+    .expect("select manifest entry");
+    assert_eq!(
+        by_manifest_id["selected_onnx_model"],
+        "grammar-rten-gec-tiny"
+    );
+
+    assert!(
+        run(
+            &mut session,
+            "ai.selectModel",
+            json!({ "profile": "unknown" })
+        )
+        .is_err()
+    );
 }
 
 #[test]

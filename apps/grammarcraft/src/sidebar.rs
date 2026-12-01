@@ -652,6 +652,34 @@ fn show_ai_assist_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     }
 
     ui.add_space(app.colors.space_inline);
+    let mut selected_profile = app.session.selected_model_profile();
+    let original_profile = selected_profile;
+    let profile_entries: Vec<_> = grammarcraft_engine::LocalModelProfile::ALL
+        .iter()
+        .map(|&profile| Entry::new(profile, profile.display_label()))
+        .collect();
+    Select::new(
+        "Local Model Profile",
+        Bind::bound(&mut selected_profile),
+        &profile_entries,
+    )
+    .show(ui);
+    if selected_profile != original_profile {
+        app.set_local_model_profile(selected_profile);
+    }
+    let engines = app.session.local_engines();
+    let runtime_note = if selected_profile == grammarcraft_engine::LocalModelProfile::Deterministic
+    {
+        "Runtime: Deterministic Rust rules (active)"
+    } else if engines.is_empty() {
+        "Runtime: Weights not downloaded yet (deterministic fallback active)"
+    } else {
+        "Runtime: Local RTen ONNX weights active"
+    };
+    ui.small(selected_profile.estimated_footprint());
+    ui.small(runtime_note);
+
+    ui.add_space(app.colors.space_inline);
     ui.label("Instruction / Draft Prompt");
     TextField::new(
         "AI Instruction or Prompt",

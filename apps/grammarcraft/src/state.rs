@@ -549,6 +549,15 @@ impl GrammarCraftApp {
         }
     }
 
+    pub fn set_local_model_profile(&mut self, profile: grammarcraft_engine::LocalModelProfile) {
+        if self.run_and_report("ai.selectModel", json!({ "profile": profile.as_str() })) {
+            self.status_notice = Some((
+                format!("Local model profile: {}", profile.display_label()),
+                false,
+            ));
+        }
+    }
+
     pub fn run_ai_action(&mut self, mode: AiMode) {
         let (id, params) = match mode {
             AiMode::Rewrite => (
