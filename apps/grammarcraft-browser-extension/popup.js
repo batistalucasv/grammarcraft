@@ -5,6 +5,7 @@
   const api = isFirefox ? browser : chrome;
   const fields = ["engineMode", "lang", "audience", "formality", "translateTarget"];
   const autoFixEl = document.getElementById("autoFix");
+  const clarityToneEl = document.getElementById("clarityToneOptIn");
   const toggleSiteBtn = document.getElementById("toggleSiteBtn");
   const metricsEl = document.getElementById("metrics");
   const nativeStatusEl = document.getElementById("nativeStatus");
@@ -49,6 +50,9 @@
     }
     if (autoFixEl) {
       autoFixEl.checked = Boolean(settings.autoFix);
+    }
+    if (clarityToneEl) {
+      clarityToneEl.checked = Boolean(settings.clarityToneOptIn);
     }
     cachedDisabledHosts = Array.isArray(settings.disabledHosts)
       ? settings.disabledHosts
@@ -110,6 +114,16 @@
       await sendMsg({
         type: "updateSettings",
         settings: { autoFix: autoFixEl.checked },
+      });
+      await refresh();
+    });
+  }
+
+  if (clarityToneEl) {
+    clarityToneEl.addEventListener("change", async () => {
+      await sendMsg({
+        type: "updateSettings",
+        settings: { clarityToneOptIn: clarityToneEl.checked },
       });
       await refresh();
     });

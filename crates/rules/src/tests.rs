@@ -2187,3 +2187,119 @@ fn gector_distillation_int8_quantization_and_sentence_cache_work() {
     assert_eq!(engine.gector_cache_hits(), 1);
     assert!(engine.estimated_memory_bytes() >= engine.gector_memory_bytes());
 }
+
+#[test]
+fn phase5_clarity_tone_module_is_decoupled_and_off_realtime_hot_path() {
+    use crate::clarity_tone::{ClarityToneAnalyzer, ClarityToneOptions};
+
+    let mut doc = Document::new();
+    doc.set_text(
+        "Maybe the report was written by the team in order to make a decision. \
+         Please note that we must ship immediately, thanks!",
+    )
+    .expect("valid text");
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+    let goals = WritingGoals::default();
+
+    // 1. Real-time hot path (`analyze_fast`) NEVER runs clarity/tone rules.
+    let mut fast_engine = AnalysisEngine::new();
+    let fast_rep = fast_engine
+        .analyze_fast(&doc, Some("en-US"), goals, &dict, &ignored, &guide)
+        .expect("fast analysis succeeds");
+    assert!(fast_rep.tone.dominant.is_empty());
+    assert!(
+        !fast_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id.starts_with("clarity.")
+                || i.rule_id.starts_with("style.")
+                || i.rule_id.starts_with("tone.")
+                || i.rule_id.starts_with("inclusive.")
+                || i.rule_id.starts_with("variant.")),
+        "analyze_fast leaked clarity/tone findings onto critical path: {:?}",
+        fast_rep.issues
+    );
+
+    // 2. Separate optional `ClarityToneAnalyzer` produces clarity issues + tone profile + independent cache.
+    let mut ct = ClarityToneAnalyzer::new();
+    let ct_rep = ct
+        .analyze(
+            &doc,
+            Some("en-US"),
+            goals,
+            &dict,
+            &ignored,
+            ClarityToneOptions::default(),
+        )
+        .expect("clarity_tone succeeds");
+    assert_eq!(ct.cache_misses(), 1);
+    assert_eq!(ct.cache_hits(), 0);
+    assert!(
+        !ct_rep.issues.is_empty(),
+        "expected clarity findings from decoupled analyzer"
+    );
+    assert!(
+        !ct_rep.tone.dominant.is_empty(),
+        "expected tone signals from decoupled analyzer"
+    );
+    assert!(
+        !ct_rep
+            .issues
+            .iter()
+            .any(|i| i.rule_id.starts_with("proof.") || i.rule_id.starts_with("model.")),
+        "clarity_tone analyzer must not run hot-path spelling/model checks"
+    );
+
+    // Second call hits independent clarity_tone cache without touching AnalysisEngine.
+    let ct_rep2 = ct
+        .analyze(
+            &doc,
+            Some("en-US"),
+            goals,
+            &dict,
+            &ignored,
+            ClarityToneOptions::default(),
+        )
+        .expect("cached clarity_tone succeeds");
+    assert_eq!(ct_rep2, ct_rep);
+    assert_eq!(ct.cache_hits(), 1);
+
+    // 3. Options can selectively disable clarity or tone (or both).
+    let tone_only = ct
+        .analyze(
+            &doc,
+            Some("en-US"),
+            goals,
+            &dict,
+            &ignored,
+            ClarityToneOptions {
+                include_clarity: false,
+                include_tone: true,
+                include_inclusive_formality: false,
+                include_regional_variants: false,
+            },
+        )
+        .expect("tone-only succeeds");
+    assert!(!tone_only.tone.dominant.is_empty());
+    assert!(
+        !tone_only
+            .issues
+            .iter()
+            .any(|i| i.rule_id.starts_with("clarity."))
+    );
+
+    let off = ct
+        .analyze(
+            &doc,
+            Some("en-US"),
+            goals,
+            &dict,
+            &ignored,
+            ClarityToneOptions::disabled(),
+        )
+        .expect("disabled clarity_tone succeeds");
+    assert!(off.issues.is_empty());
+    assert!(off.tone.dominant.is_empty());
+}

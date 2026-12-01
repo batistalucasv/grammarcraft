@@ -746,6 +746,39 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     assert!(issues[0]["char_start"].as_u64().unwrap_or(0) >= 8);
     assert_eq!(issues[0]["source"], "spelling");
 
+    // Client 4: HTTP POST /v1/clarity-tone (Phase 5 optional off-hot-path module).
+    let ct_body = r#"{"text":"Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!","lang":"en-US"}"#;
+    let mut ct_client = TcpStream::connect(addr).expect("connect clarity-tone http");
+    let ct_req = format!(
+        "POST /v1/clarity-tone HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ct_body}",
+        ct_body.len()
+    );
+    ct_client
+        .write_all(ct_req.as_bytes())
+        .expect("write clarity-tone");
+    ct_client.flush().expect("flush clarity-tone");
+    let mut ct_resp = String::new();
+    std::io::Read::read_to_string(&mut ct_client, &mut ct_resp).expect("read clarity-tone");
+    assert!(ct_resp.starts_with("HTTP/1.1 200 OK"), "{ct_resp}");
+    let (_, ct_json_part) = ct_resp.split_once("\r\n\r\n").expect("ct http body");
+    let ct_parsed: serde_json::Value = serde_json::from_str(ct_json_part).expect("valid ct JSON");
+    assert_eq!(ct_parsed["ok"], true);
+    assert_eq!(ct_parsed["result"]["module"], "clarity_tone");
+    assert_eq!(ct_parsed["result"]["off_hot_path"], true);
+    assert!(ct_parsed["result"]["latency_ms"].as_f64().is_some());
+    assert!(
+        !ct_parsed["result"]["issues"]
+            .as_array()
+            .expect("ct issues")
+            .is_empty()
+    );
+    assert!(
+        !ct_parsed["result"]["tone"]["dominant"]
+            .as_array()
+            .expect("ct tones")
+            .is_empty()
+    );
+
     // Wrong token on HTTP returns 401 Unauthorized.
     let mut unauth_http = TcpStream::connect(addr).expect("connect unauth http");
     let bad_req = format!(
@@ -962,4 +995,49 @@ fn model_phase4_quantize_infer_and_benchmark_cli_succeed() {
         serde_json::from_slice(&bench_out.stdout).expect("valid benchmark JSON");
     assert_eq!(bench_json["all_within_budget"], true);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clarity_tone_cli_subcommand_runs_off_hot_path_with_toggles() {
+    let out = cli(&[
+        "clarity-tone",
+        "--lang",
+        "en-US",
+        "--text",
+        "Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("valid clarity-tone JSON");
+    assert_eq!(parsed["module"], "clarity_tone");
+    assert_eq!(parsed["off_hot_path"], true);
+    assert!(!parsed["issues"].as_array().expect("issues").is_empty());
+    assert!(
+        !parsed["tone"]["dominant"]
+            .as_array()
+            .expect("dominant")
+            .is_empty()
+    );
+
+    let text_out = cli(&[
+        "clarity-tone",
+        "--lang",
+        "pt-BR",
+        "--no-clarity",
+        "--format",
+        "text",
+        "--text",
+        "Talvez possamos revisar o relatório urgentemente, obrigado!",
+    ]);
+    assert!(
+        text_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("clarity_issues=0"), "{stdout}");
 }

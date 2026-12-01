@@ -13,6 +13,7 @@
 )]
 
 mod api;
+mod clarity_tone_cmd;
 mod dataset_cmd;
 mod hotkey_overlay;
 mod mcp;
@@ -35,6 +36,7 @@ USAGE:
   grammarcraft-cli commands                                                list every command as JSON
   grammarcraft-cli run <id> [json]                                         run a command with its parameters (default {})
   grammarcraft-cli check <file> [--format text|json|sarif]                 open and analyze a text/markdown/.docx/.grammarcraft.json file
+  grammarcraft-cli clarity-tone (--text <TEXT> | --stdin) [options]        Phase 5 optional off-hot-path Clarity & Tone analyzer
   grammarcraft-cli quick-review (--text <TEXT> | --file <PATH> | --stdin) [--lang <TAG>] [--audience <AUDIENCE>] [--formality <FORMALITY>] [--format text|json|sarif] [--apply-all]
   grammarcraft-cli translate --target <en|pt-BR|es> (--text <TEXT> | --stdin) [--format json|text]
   grammarcraft-cli hotkey-overlay [--hotkey <BINDING>] [--once] [--mock-trigger] [--mock-text <TEXT>]
@@ -79,6 +81,7 @@ fn dispatch(args: Vec<String>) -> Result<ExitCode, String> {
             args.get(2).map(String::as_str),
         ),
         "check" => check_file(&args[1..]),
+        "clarity-tone" => clarity_tone_cmd::run(&args[1..]),
         "quick-review" => quick_review::run(&args[1..]),
         "translate" => translate_cmd::run(&args[1..]),
         "hotkey-overlay" => hotkey_overlay::run(&args[1..]),

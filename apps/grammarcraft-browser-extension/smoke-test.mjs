@@ -7,16 +7,16 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const wasmPath = path.join(dir, "dist", "grammarcraft_wasm.wasm");
 const bytes = fs.readFileSync(wasmPath);
 const { instance } = await WebAssembly.instantiate(bytes, {});
-const { memory, gc_alloc, gc_dealloc, gc_analyze_json } = instance.exports;
+const { memory, gc_alloc, gc_dealloc, gc_analyze_json, gc_clarity_tone_json } = instance.exports;
 
-function analyze(payload) {
+function callWasm(fn, payload) {
   const encoded = new TextEncoder().encode(JSON.stringify(payload));
   const inPtr = gc_alloc(encoded.length);
   assert.ok(inPtr > 0, "gc_alloc must return non-null");
   try {
     new Uint8Array(memory.buffer).set(encoded, inPtr);
-    const packed = gc_analyze_json(inPtr, encoded.length);
-    assert.ok(packed !== 0n, "gc_analyze_json must return non-zero");
+    const packed = fn(inPtr, encoded.length);
+    assert.ok(packed !== 0n, "WASM export must return non-zero");
     const outPtr = Number(packed >> 32n);
     const outLen = Number(packed & 0xffffffffn);
     try {
@@ -28,6 +28,14 @@ function analyze(payload) {
   } finally {
     gc_dealloc(inPtr, encoded.length);
   }
+}
+
+function analyze(payload) {
+  return callWasm(gc_analyze_json, payload);
+}
+
+function analyzeClarityTone(payload) {
+  return callWasm(gc_clarity_tone_json, payload);
 }
 
 const en = analyze({ text: "This are vry unique.", lang: "en-US", fast_only: true });
@@ -78,6 +86,16 @@ for (const issue of [...pt.issues].sort((a, b) => b.start - a.start)) {
 }
 assert.equal(ptText, "Ficou cada vez mais claro há anos.");
 
+const ct = analyzeClarityTone({
+  text: "Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!",
+  lang: "en-US",
+});
+assert.equal(ct.ok, true);
+assert.equal(ct.module, "clarity_tone");
+assert.equal(ct.off_hot_path, true);
+assert.ok(ct.issues.length > 0, "expected decoupled clarity issues");
+assert.ok(ct.dominant_tones.length > 0, "expected decoupled tone signals");
+
 console.log(
-  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues -> "${ptText}").`
+  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues -> "${ptText}"), Clarity/Tone (${ct.issues.length} issues, tones=${ct.dominant_tones.join(",")}).`
 );

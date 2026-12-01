@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   formality: "neutral",
   translateTarget: "off",
   autoFix: false,
+  clarityToneOptIn: false,
   disabledHosts: [],
 };
 
@@ -49,8 +50,12 @@ async function loadWasmExports() {
   return wasmExportsPromise;
 }
 
-async function analyzeWithWasm(payload) {
+async function analyzeWithWasm(payload, exportName = "gc_analyze_json") {
   const exports = await loadWasmExports();
+  const fnRef = exports[exportName];
+  if (typeof fnRef !== "function") {
+    throw new Error(`WASM export ${exportName} is unavailable`);
+  }
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8");
   const encoded = encoder.encode(JSON.stringify(payload));
@@ -61,9 +66,9 @@ async function analyzeWithWasm(payload) {
   try {
     const mem = new Uint8Array(exports.memory.buffer);
     mem.set(encoded, inPtr);
-    const packed = exports.gc_analyze_json(inPtr, encoded.length);
+    const packed = fnRef(inPtr, encoded.length);
     if (packed === 0n) {
-      throw new Error("WASM gc_analyze_json returned null");
+      throw new Error(`WASM ${exportName} returned null`);
     }
     const outPtr = Number(packed >> 32n);
     const outLen = Number(packed & 0xffffffffn);
@@ -182,9 +187,42 @@ async function handleMessage(message) {
     }
     report.translateTarget = settings.translateTarget;
     report.autoFix = Boolean(settings.autoFix);
+    report.clarityToneOptIn = Boolean(settings.clarityToneOptIn);
     report.disabledHosts = disabled;
     lastReport = report;
     return report;
+  }
+  if (message.type === "analyzeClarityTone") {
+    if (!settings.clarityToneOptIn && !message.force) {
+      return {
+        ok: true,
+        module: "clarity_tone",
+        off_hot_path: true,
+        disabled: true,
+        issues: [],
+        dominant_tones: [],
+      };
+    }
+    const payload = {
+      text: message.text || "",
+      lang: message.lang || settings.lang,
+      audience: settings.audience,
+      formality: settings.formality,
+      include_clarity: message.include_clarity !== false,
+      include_tone: message.include_tone !== false,
+      offset: Number(message.offset) || 0,
+      char_offset: Number(message.char_offset) || 0,
+    };
+    if (settings.engineMode === "native") {
+      const reply = await sendNativeCommand("review.clarity_tone", payload);
+      if (!reply || !reply.ok) {
+        throw new Error((reply && reply.error) || "Native review.clarity_tone failed");
+      }
+      return { ok: true, engine: "native", ...(reply.result || {}) };
+    }
+    const ctReport = await analyzeWithWasm(payload, "gc_clarity_tone_json");
+    ctReport.engine = "wasm";
+    return ctReport;
   }
   if (message.type === "translate") {
     if (settings.engineMode !== "native") {
