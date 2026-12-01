@@ -5875,7 +5875,13 @@ fn scan_pattern(
         {
             let target_start = start + sub_rel;
             let target_end = target_start + pattern.target_sub.len();
-            if let Some(orig) = para_text.get(target_start..target_end) {
+            if let Some(orig) = para_text.get(target_start..target_end)
+                && !out.iter().any(|existing| {
+                    existing.rule_id == "contextual.confusable"
+                        && existing.rel_start == target_start
+                        && existing.rel_end == target_end
+                })
+            {
                 let replacement = match_case(orig, pattern.replacement);
                 out.push(RawFinding {
                     rule_id: "contextual.confusable",

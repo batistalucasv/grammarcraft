@@ -1648,3 +1648,36 @@ fn contextual_paronyms_and_regional_variants() {
             .any(|i| i.rule_id == "variants.pt_br")
     );
 }
+
+#[test]
+fn overlapping_contextual_patterns_deduplicate_same_target_span() {
+    let mut doc = Document::new();
+    doc.set_text("Ficou cada vez mas claro a anos.")
+        .expect("valid");
+    let mut engine = AnalysisEngine::new();
+    let report = engine
+        .analyze(
+            &doc,
+            Some("pt-BR"),
+            WritingGoals::default(),
+            &PersonalDictionary::new(),
+            &IgnoredIssueSet::new(),
+            &StyleGuide::default(),
+        )
+        .expect("ok");
+
+    let mas_findings: Vec<_> = report
+        .issues
+        .iter()
+        .filter(|i| {
+            i.rule_id == "contextual.confusable"
+                && doc.text().get(i.span.start()..i.span.end()) == Some("mas")
+        })
+        .collect();
+    assert_eq!(
+        mas_findings.len(),
+        1,
+        "overlapping `cada vez mas` and `mas claro` must emit once: {mas_findings:?}"
+    );
+    assert_eq!(mas_findings[0].replacements[0].text, "mais");
+}
