@@ -8,8 +8,73 @@
   const toggleSiteBtn = document.getElementById("toggleSiteBtn");
   const metricsEl = document.getElementById("metrics");
   const nativeStatusEl = document.getElementById("nativeStatus");
+  const daemonConfigEl = document.getElementById("daemonConfig");
+  const daemonUrlEl = document.getElementById("daemonUrl");
+  const daemonTokenEl = document.getElementById("daemonToken");
+  const testDaemonBtn = document.getElementById("testDaemonBtn");
+  const daemonStatusEl = document.getElementById("daemonStatus");
   let currentHost = "";
   let cachedDisabledHosts = [];
+  let daemonHealthChecked = false;
+
+  function setDaemonStatus(text, kind = "") {
+    if (!daemonStatusEl) {
+      return;
+    }
+    daemonStatusEl.textContent = text;
+    daemonStatusEl.className = kind ? `daemon-status ${kind}` : "daemon-status";
+  }
+
+  async function saveDaemonInputs() {
+    const daemonUrl = daemonUrlEl ? daemonUrlEl.value.trim() : "";
+    const daemonToken = daemonTokenEl ? daemonTokenEl.value.trim() : "";
+    const res = await sendMsg({
+      type: "updateSettings",
+      settings: {
+        daemonUrl: daemonUrl || "http://127.0.0.1:47891",
+        daemonToken,
+      },
+    });
+    if (!res || !res.ok) {
+      setDaemonStatus((res && res.error) || "Configuração do daemon inválida.", "err");
+      return false;
+    }
+    if (daemonUrlEl && res.settings && res.settings.daemonUrl) {
+      daemonUrlEl.value = res.settings.daemonUrl;
+    }
+    return true;
+  }
+
+  async function runDaemonHealthCheck(saveFirst = false) {
+    if (saveFirst) {
+      const saved = await saveDaemonInputs();
+      if (!saved) {
+        return;
+      }
+    }
+    setDaemonStatus("Testando conexão...");
+    const resp = await sendMsg({
+      type: "checkDaemonHealth",
+      daemonUrl: daemonUrlEl ? daemonUrlEl.value.trim() : undefined,
+      daemonToken: daemonTokenEl ? daemonTokenEl.value.trim() : undefined,
+    });
+    if (resp && resp.ok) {
+      const specialists = Array.isArray(resp.onnx_specialists)
+        ? resp.onnx_specialists.filter(Boolean)
+        : [];
+      if (specialists.length > 0) {
+        setDaemonStatus(`Conectado · ONNX: ${specialists.join(", ")}`, "ok");
+      } else {
+        const ver = resp.version ? ` v${resp.version}` : "";
+        setDaemonStatus(`Conectado${ver} · sem modelos ONNX carregados`, "ok");
+      }
+    } else {
+      setDaemonStatus(
+        `Desconectado: ${(resp && resp.error) || "daemon inacessível"}`,
+        "err"
+      );
+    }
+  }
 
   async function resolveCurrentHost() {
     if (!api.tabs || !api.tabs.query) {
@@ -50,6 +115,20 @@
     if (clarityToneEl) {
       clarityToneEl.checked = Boolean(settings.clarityToneOptIn);
     }
+    const isDaemonMode = settings.engineMode === "daemon";
+    if (daemonConfigEl) {
+      daemonConfigEl.hidden = !isDaemonMode;
+    }
+    if (daemonUrlEl && document.activeElement !== daemonUrlEl) {
+      daemonUrlEl.value = settings.daemonUrl || "http://127.0.0.1:47891";
+    }
+    if (daemonTokenEl && document.activeElement !== daemonTokenEl) {
+      daemonTokenEl.value = settings.daemonToken || "";
+    }
+    if (isDaemonMode && !daemonHealthChecked && settings.daemonToken) {
+      daemonHealthChecked = true;
+      runDaemonHealthCheck(false);
+    }
     cachedDisabledHosts = Array.isArray(settings.disabledHosts)
       ? settings.disabledHosts
       : [];
@@ -75,17 +154,32 @@
           ? r.flesch_reading_ease.toFixed(1)
           : "-";
       const modelLabel =
-        r.gector_quantized || settings.modelProfile === "gector-compact-int8"
-          ? "GECToR INT8"
-          : "Rules";
+        r.engine === "daemon"
+          ? "Local Daemon"
+          : r.gector_quantized || settings.modelProfile === "gector-compact-int8"
+            ? "GECToR INT8"
+            : "Rules";
+      const fallbackTag = r.daemonFallback ? " (WASM fallback)" : "";
       metricsEl.textContent = `Score: ${r.score ?? "-"}/100 | Words: ${
         r.word_count ?? "-"
-      } | Flesch: ${flesch} | Issues: ${count} | Model: ${modelLabel}`;
+      } | Flesch: ${flesch} | Issues: ${count} | Model: ${modelLabel}${fallbackTag}`;
     }
-    nativeStatusEl.textContent =
-      settings.engineMode === "native"
-        ? "Using grammarcraft-cli native-messaging (requires optional nativeMessaging permission)."
-        : "Running locally in WebAssembly (no network, no desktop daemon required).";
+    if (settings.engineMode === "native") {
+      nativeStatusEl.textContent =
+        "Using grammarcraft-cli native-messaging (requires optional nativeMessaging permission).";
+    } else if (isDaemonMode) {
+      if (resp.lastReport && resp.lastReport.daemonFallback) {
+        nativeStatusEl.textContent = `Local Daemon indisponível — usando fallback WASM (${
+          resp.lastReport.daemonError || "sem conexão"
+        }).`;
+      } else {
+        nativeStatusEl.textContent =
+          "Using local loopback daemon (127.0.0.1 ONNX — Snap Firefox compatible).";
+      }
+    } else {
+      nativeStatusEl.textContent =
+        "Running locally in WebAssembly (no network, no desktop daemon required).";
+    }
   }
 
   for (const id of fields) {
@@ -104,8 +198,30 @@
           patch.engineMode = "wasm";
         }
       }
+      if (id === "engineMode" && el.value === "daemon") {
+        daemonHealthChecked = false;
+      }
       await sendMsg({ type: "updateSettings", settings: patch });
       await refresh();
+    });
+  }
+
+  if (daemonUrlEl) {
+    daemonUrlEl.addEventListener("change", async () => {
+      await saveDaemonInputs();
+    });
+  }
+
+  if (daemonTokenEl) {
+    daemonTokenEl.addEventListener("change", async () => {
+      await saveDaemonInputs();
+    });
+  }
+
+  if (testDaemonBtn) {
+    testDaemonBtn.addEventListener("click", async () => {
+      daemonHealthChecked = true;
+      await runDaemonHealthCheck(true);
     });
   }
 

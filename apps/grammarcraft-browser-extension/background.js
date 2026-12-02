@@ -5,6 +5,8 @@ const WASM_ASSET_PATH = "grammarcraft_wasm.wasm";
 
 const DEFAULT_SETTINGS = {
   engineMode: "wasm",
+  daemonUrl: "http://127.0.0.1:47891",
+  daemonToken: "",
   modelProfile: "gector-compact-int8",
   lang: "auto",
   audience: "general",
@@ -13,6 +15,8 @@ const DEFAULT_SETTINGS = {
   clarityToneOptIn: false,
   disabledHosts: [],
 };
+
+const DAEMON_TIMEOUT_MS = 5000;
 
 let wasmExportsPromise = null;
 let lastReport = null;
@@ -105,6 +109,168 @@ function sendNativeCommand(command, params = {}) {
   });
 }
 
+function normalizeLoopbackDaemonUrl(rawUrl) {
+  const candidate = String(rawUrl || DEFAULT_SETTINGS.daemonUrl).trim();
+  if (!candidate) {
+    return DEFAULT_SETTINGS.daemonUrl;
+  }
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("Invalid daemon URL. Use http://127.0.0.1:<port> or http://localhost:<port>.");
+  }
+  if (parsed.protocol !== "http:") {
+    throw new Error("Daemon URL must use http:// on loopback (127.0.0.1 or localhost).");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Daemon URL must not include embedded credentials.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    throw new Error(
+      `Remote host "${host}" is blocked for privacy. Only 127.0.0.1 or localhost is allowed.`
+    );
+  }
+  return parsed.origin;
+}
+
+function mapDaemonIssue(issue) {
+  const start =
+    typeof issue.start === "number"
+      ? issue.start
+      : issue.span
+        ? issue.span.start
+        : 0;
+  const end =
+    typeof issue.end === "number"
+      ? issue.end
+      : issue.span
+        ? issue.span.end
+        : 0;
+  return {
+    rule_id: issue.rule_id,
+    category: issue.category,
+    severity: issue.severity,
+    source:
+      issue.source ||
+      (issue.rule_id === "model.gector.onnx" || issue.rule_id === "model.gector"
+        ? "model"
+        : issue.rule_id === "proof.spelling"
+          ? "spelling"
+          : "rule"),
+    start,
+    end,
+    char_start: issue.char_start,
+    char_end: issue.char_end,
+    title: issue.title,
+    explanation: issue.explanation,
+    replacements: (issue.replacements || [])
+      .map((r) => (typeof r === "string" ? r : r && r.text))
+      .filter((t) => typeof t === "string"),
+  };
+}
+
+async function daemonFetchJson(path, { method = "GET", body } = {}, settings = {}) {
+  const baseUrl = normalizeLoopbackDaemonUrl(settings.daemonUrl);
+  const token = String(settings.daemonToken || "").trim();
+  if (!token) {
+    throw new Error("Daemon Bearer token is required.");
+  }
+  const headers = {
+    Authorization: `Bearer ${token}`,
+  };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timer = null;
+  if (controller) {
+    init.signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), DAEMON_TIMEOUT_MS);
+  }
+  let response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, init);
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(`Daemon request timed out after ${DAEMON_TIMEOUT_MS}ms.`);
+    }
+    throw new Error(`Unable to reach local daemon at ${baseUrl}.`);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // Non-JSON response handled below.
+  }
+  if (!response.ok) {
+    const detail = (data && data.error) || `HTTP ${response.status}`;
+    throw new Error(`Daemon rejected request (${detail}).`);
+  }
+  if (!data || !data.ok) {
+    throw new Error((data && data.error) || "Daemon returned an error.");
+  }
+  return data.result || {};
+}
+
+async function analyzeWithDaemon(payload, settings) {
+  const result = await daemonFetchJson(
+    "/v1/check",
+    {
+      method: "POST",
+      body: {
+        text: payload.text,
+        lang: payload.lang || "auto",
+        fast_only: payload.fast_only !== false,
+        offset: Number(payload.offset) || 0,
+        char_offset: Number(payload.char_offset) || 0,
+      },
+    },
+    settings
+  );
+  return {
+    ok: true,
+    engine: "daemon",
+    daemonFallback: false,
+    language_tag: result.language || result.language_tag || payload.lang || "en-US",
+    score:
+      result.score && typeof result.score === "object"
+        ? result.score.score
+        : result.score,
+    word_count: result.stats && result.stats.words,
+    flesch_reading_ease:
+      result.readability && result.readability.flesch_reading_ease,
+    gector_quantized: Boolean(result.gector_quantized),
+    latency_ms: result.latency_ms,
+    issues: (result.issues || []).map(mapDaemonIssue),
+  };
+}
+
+async function analyzeClarityToneWithDaemon(payload, settings) {
+  const result = await daemonFetchJson(
+    "/v1/clarity-tone",
+    {
+      method: "POST",
+      body: payload,
+    },
+    settings
+  );
+  return {
+    ok: true,
+    engine: "daemon",
+    daemonFallback: false,
+    ...result,
+    issues: (result.issues || []).map(mapDaemonIssue),
+  };
+}
+
 async function analyzeWithNative(payload) {
   await sendNativeCommand("ai.selectModel", {
     profile: payload.model_profile || "gector-compact-int8",
@@ -193,6 +359,15 @@ async function handleMessage(message) {
     let report;
     if (settings.engineMode === "native") {
       report = await analyzeWithNative(payload);
+    } else if (settings.engineMode === "daemon") {
+      try {
+        report = await analyzeWithDaemon(payload, settings);
+      } catch (err) {
+        report = await analyzeWithWasm(payload);
+        report.engine = "wasm";
+        report.daemonFallback = true;
+        report.daemonError = err instanceof Error ? err.message : String(err);
+      }
     } else {
       report = await analyzeWithWasm(payload);
       report.engine = "wasm";
@@ -231,9 +406,48 @@ async function handleMessage(message) {
       }
       return { ok: true, engine: "native", ...(reply.result || {}) };
     }
+    if (settings.engineMode === "daemon") {
+      try {
+        return await analyzeClarityToneWithDaemon(payload, settings);
+      } catch (err) {
+        const ctFallback = await analyzeWithWasm(payload, "gc_clarity_tone_json");
+        ctFallback.engine = "wasm";
+        ctFallback.daemonFallback = true;
+        ctFallback.daemonError = err instanceof Error ? err.message : String(err);
+        return ctFallback;
+      }
+    }
     const ctReport = await analyzeWithWasm(payload, "gc_clarity_tone_json");
     ctReport.engine = "wasm";
     return ctReport;
+  }
+  if (message.type === "checkDaemonHealth") {
+    try {
+      const effective = {
+        daemonUrl:
+          typeof message.daemonUrl === "string"
+            ? message.daemonUrl
+            : settings.daemonUrl,
+        daemonToken:
+          typeof message.daemonToken === "string"
+            ? message.daemonToken
+            : settings.daemonToken,
+      };
+      const result = await daemonFetchJson("/v1/health", { method: "GET" }, effective);
+      return {
+        ok: true,
+        onnx_specialists: Array.isArray(result.onnx_specialists)
+          ? result.onnx_specialists
+          : [],
+        version: result.version || "",
+        model_profile: result.model_profile || "",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
   if (message.type === "translate") {
     if (settings.engineMode !== "native") {
@@ -251,7 +465,21 @@ async function handleMessage(message) {
     return { ok: true, settings, lastReport };
   }
   if (message.type === "updateSettings") {
-    const next = { ...settings, ...(message.settings || {}) };
+    const patch = { ...(message.settings || {}) };
+    if (typeof patch.daemonUrl === "string") {
+      try {
+        patch.daemonUrl = normalizeLoopbackDaemonUrl(patch.daemonUrl);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    if (typeof patch.daemonToken === "string") {
+      patch.daemonToken = patch.daemonToken.trim();
+    }
+    const next = { ...settings, ...patch };
     await api.storage.local.set(next);
     return { ok: true, settings: next };
   }
