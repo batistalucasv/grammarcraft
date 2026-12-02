@@ -24,6 +24,7 @@ generator.
 | `assets/app-icon/hicolor/128x128/apps/ai.storyteller.grammarcraft.png` | GrammarCraft contributors | Derived from `assets/app-icon/grammarcraft.svg` | MIT OR Apache-2.0 | 128x128 Linux hicolor PNG icon. |
 | `assets/app-icon/hicolor/256x256/apps/ai.storyteller.grammarcraft.png` | GrammarCraft contributors | Derived from `assets/app-icon/grammarcraft.svg` | MIT OR Apache-2.0 | 256x256 Linux hicolor PNG icon. |
 | `assets/app-icon/hicolor/512x512/apps/ai.storyteller.grammarcraft.png` | GrammarCraft contributors | Derived from `assets/app-icon/grammarcraft.svg` | MIT OR Apache-2.0 | 512x512 Linux hicolor PNG icon. |
+| `benchmarks/pt_br_human_10k.jsonl.gz` | Tatoeba contributors (base sentences) & GrammarCraft contributors (deterministic hold-out error generator `benchmarks/build_ptbr_human_10k.py`) | [Tatoeba Portuguese sentences](https://downloads.tatoeba.org/exports/per_language/por/por_sentences.tsv.bz2) (strict hold-out after first 150,000 valid sentences) | CC-BY-2.0 | Standard 10,000-sentence PT-BR human writing benchmark (`7,000` error + `3,000` clean control). |
 
 ## Assets bundled through dependencies
 

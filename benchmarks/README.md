@@ -1,0 +1,71 @@
+# GrammarCraft Standard PT-BR Human Writing Benchmark (`pt-br-10k-v1`)
+
+This directory hosts the frozen **10,000-sentence PT-BR real human writing benchmark** used as the default regression and model-comparison suite for GrammarCraft.
+
+## Dataset (`pt_br_human_10k.jsonl.gz`)
+
+- **Size:** `10,000` sentences (`7,000` with `7,500` realistic human errors + `3,000` untouched clean sentences for strict false-positive measurement), `456.6 KiB` compressed.
+- **SHA-256:** `9162eacd9a6f3e90b9901d091218e8a10697c5ce7f44c22150e76194563f5c59`
+- **Source & License:** Hold-out Portuguese sentences written by humans from [Tatoeba](https://tatoeba.org/) (`por_sentences.tsv.bz2`, **CC-BY-2.0**).
+- **Zero Train Leakage:** `build_ptbr_human_10k.py` skips the first `150,000` valid Tatoeba sentences (well past the `--tatoeba-target 75000` slice used during v3/v4 training) before sampling deterministically with `seed=20261202`.
+
+### Category Breakdown
+
+| Category | Sentences | Description |
+| :--- | :---: | :--- |
+| `whatsapp_accent` | `1,250` | Everyday omitted accents (`nao`, `tambem`, `voce`, `amanha`, `reuniao`, `relatorio`) & colloquial merges (`oque`, `agente`, `porfavor`) |
+| `crase` | `1,000` | Real omitted crase (`à`/`às` → `a`/`as`) and spurious crase before infinitives/masculine expressions (`à trabalhar`, `à partir`) |
+| `paronyms` | `1,000` | `mas`/`mais`, `a`/`há`, `traz`/`trás`, `mal`/`mau`, `a fim`/`afim`, `tem`/`têm`, `por que`/`porque` |
+| `agreement` | `1,000` | Verbal & nominal agreement (`nós vai`, `eles foi`, `os aluno`, `fazem dois anos`, `houveram problemas`) |
+| `pronouns_regency` | `750` | `para mim + infinitivo`, `a gente fomos`, `meia cansada`, `entre eu e`, `concerteza`/`apartir`/`derrepente` |
+| `qwerty_typos` | `1,000` | Realistic interior adjacent-letter transpositions on real PT-BR words (`>= 6` chars) |
+| `spelling_hard` | `500` | Classic PT-BR spelling traps (`excessão`, `analizar`, `paralizar`, `beneficiente`, `impecilho`, `reinvindicar`, `n` before `p`/`b`, etc.) |
+| `multi_error` | `500` | 2–3 combined error types in the same sentence |
+| `clean_control` | `3,000` | Untouched valid PT-BR sentences (50% with tricky constructions like `à`, `há`, `mal`, `para mim`, `meia`, proper nouns) |
+
+## How to Run
+
+```bash
+# Default: evaluates active-pt-br ONNX specialist + deterministic rules + PT-BR SymSpell (8 workers)
+python3 benchmarks/run_ptbr_10k.py --workers 8
+
+# Rules + SymSpell baseline (no ONNX model)
+python3 benchmarks/run_ptbr_10k.py --onnx-pt-dir none --workers 8
+
+# Compare a specific ONNX bundle (e.g., v1 vs v4 vs future v5)
+python3 benchmarks/run_ptbr_10k.py \
+  --onnx-pt-dir ~/.local/share/grammarcraft/models/active-pt-br \
+  --workers 8 \
+  --json-out /tmp/bench_report.json
+
+# Also test auto language detection end-to-end
+python3 benchmarks/run_ptbr_10k.py --lang auto --workers 8
+```
+
+## Official Baseline Leaderboard (`pt-br-10k-v1`, 10,000 sentences, `lang=pt-BR`, `spelling_and_grammar`)
+
+| System | TP (/7,500) | FP Total | Precision | Recall | **F0.5** | Exact Match (/7,000) | Clean Control FP (/3,000) | Latency `p50` / `p95` | Wall Time (8w) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Rules + SymSpell** *(no ONNX)* | `4,421` | `848` | `83.91%` | `58.95%` | `0.7736` | `51.84%` | `262` (`8.73%`) | `0.2 ms` / `23.4 ms` | `6.4 s` |
+| **PT-BR v1 (6L) + Rules** | `5,730` | `1,500` | `79.25%` | `76.40%` | `0.7867` | `64.50%` | `494` (`16.47%`) | `51.0 ms` / `96.9 ms` | `71.9 s` |
+| **PT-BR v4-distill (12L) + Rules** | **`6,537`** | **`925`** | **`87.60%`** | **`87.16%`** | **`0.8751`** | **`79.56%`** | **`303` (`10.10%`)** | `104.1 ms` / `158.5 ms` | `139.1 s` |
+
+### Category F0.5 Progression (`Rules` → `v1` → `v4-distill`)
+
+| Category | Rules + SymSpell | PT-BR v1 (6L) + Rules | **PT-BR v4-distill (12L) + Rules** |
+| :--- | :---: | :---: | :---: |
+| `whatsapp_accent` | `0.9243` | `0.8917` | **`0.9310`** (`96.3%` R) |
+| `crase` | `0.0147` | `0.8557` | **`0.9109`** (`90.8%` R) |
+| `paronyms` | `0.8346` | `0.8944` | **`0.9301`** (`94.5%` R) |
+| `agreement` | `0.3559` | `0.4973` | **`0.9399`** (`96.4%` R) |
+| `pronouns_regency` | `0.7377` | `0.6885` | `0.7341` (`47.3%` R) |
+| `qwerty_typos` | `0.8703` | `0.8406` | `0.8689` (`84.8%` R) |
+| `spelling_hard` | `0.9134` | `0.8846` | `0.9072` (`85.2%` R) |
+| `multi_error` | `0.9375` | `0.9314` | **`0.9420`** (`88.7%` R) |
+| `clean_control` (OK rate) | `91.3%` | `83.5%` | `89.9%` *(274/334 FPs from proper nouns in `proof.spelling`; only 43 FPs from `v4` ONNX = `1.43%`!)* |
+
+## Rebuilding the Dataset
+
+```bash
+python3 benchmarks/build_ptbr_human_10k.py
+```
