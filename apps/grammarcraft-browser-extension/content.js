@@ -118,46 +118,69 @@
       inset: 0;
       pointer-events: none;
       z-index: 2147483647;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
 
     .gc-root {
-      --gc-bg: rgba(255, 255, 255, 0.98);
-      --gc-bg-subtle: #f8fafc;
-      --gc-border: rgba(15, 23, 42, 0.12);
+      --gc-bg: rgba(255, 255, 255, 0.96);
+      --gc-surface: rgba(248, 250, 252, 0.9);
+      --gc-surface-hover: rgba(241, 245, 249, 0.95);
+      --gc-border: rgba(15, 23, 42, 0.09);
+      --gc-border-strong: rgba(15, 23, 42, 0.14);
       --gc-text: #0f172a;
+      --gc-text-soft: #334155;
       --gc-muted: #64748b;
-      --gc-shadow: 0 12px 32px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
-      --gc-ok: #16a34a;
-      --gc-ok-hover: #15803d;
-      --gc-err: #ef4444;
-      --gc-err-hover: #dc2626;
+      --gc-shadow: 0 18px 44px -10px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.04);
+      --gc-pill-shadow: 0 3px 10px rgba(15, 23, 42, 0.16), 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+      --gc-accent: #0d9488;
+      --gc-accent-hover: #0f766e;
+      --gc-accent-soft: rgba(13, 148, 136, 0.1);
+      --gc-accent-border: rgba(13, 148, 136, 0.24);
+      --gc-ok: #0d9488;
+      --gc-ok-hover: #0f766e;
+      --gc-err: #e11d48;
+      --gc-err-hover: #be123c;
+      --gc-err-soft: rgba(225, 29, 72, 0.09);
       --gc-clarity: #2563eb;
+      --gc-clarity-soft: rgba(37, 99, 235, 0.1);
       --gc-style: #7c3aed;
-      --gc-btn-sec-bg: rgba(15, 23, 42, 0.05);
-      --gc-btn-sec-hover: rgba(15, 23, 42, 0.1);
-      --gc-btn-sec-text: #334155;
-      --gc-divider: rgba(15, 23, 42, 0.08);
+      --gc-style-soft: rgba(124, 58, 237, 0.09);
+      --gc-style-border: rgba(124, 58, 237, 0.22);
+      --gc-ghost-hover: rgba(15, 23, 42, 0.06);
+      --gc-divider: rgba(15, 23, 42, 0.07);
       position: fixed;
       inset: 0;
       pointer-events: none;
     }
 
     .gc-root.gc-dark {
-      --gc-bg: rgba(28, 33, 40, 0.97);
-      --gc-bg-subtle: rgba(255, 255, 255, 0.04);
-      --gc-border: rgba(255, 255, 255, 0.13);
+      --gc-bg: rgba(20, 24, 31, 0.96);
+      --gc-surface: rgba(255, 255, 255, 0.045);
+      --gc-surface-hover: rgba(255, 255, 255, 0.075);
+      --gc-border: rgba(255, 255, 255, 0.095);
+      --gc-border-strong: rgba(255, 255, 255, 0.16);
       --gc-text: #f1f5f9;
+      --gc-text-soft: #cbd5e1;
       --gc-muted: #94a3b8;
-      --gc-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
-      --gc-ok: #22c55e;
-      --gc-ok-hover: #16a34a;
-      --gc-err: #f87171;
-      --gc-err-hover: #ef4444;
-      --gc-btn-sec-bg: rgba(255, 255, 255, 0.08);
-      --gc-btn-sec-hover: rgba(255, 255, 255, 0.14);
-      --gc-btn-sec-text: #e2e8f0;
-      --gc-divider: rgba(255, 255, 255, 0.1);
+      --gc-shadow: 0 22px 52px -10px rgba(0, 0, 0, 0.62), 0 6px 16px -2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      --gc-pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1.5px rgba(20, 24, 31, 0.9);
+      --gc-accent: #14b8a6;
+      --gc-accent-hover: #2dd4bf;
+      --gc-accent-soft: rgba(20, 184, 166, 0.15);
+      --gc-accent-border: rgba(45, 212, 191, 0.28);
+      --gc-ok: #14b8a6;
+      --gc-ok-hover: #2dd4bf;
+      --gc-err: #fb7185;
+      --gc-err-hover: #f43f5e;
+      --gc-err-soft: rgba(251, 113, 133, 0.14);
+      --gc-clarity: #60a5fa;
+      --gc-clarity-soft: rgba(96, 165, 250, 0.14);
+      --gc-style: #a78bfa;
+      --gc-style-soft: rgba(167, 139, 250, 0.15);
+      --gc-style-border: rgba(167, 139, 250, 0.28);
+      --gc-ghost-hover: rgba(255, 255, 255, 0.08);
+      --gc-divider: rgba(255, 255, 255, 0.08);
     }
 
     .gc-underline-layer {
@@ -172,13 +195,14 @@
       pointer-events: auto;
       box-sizing: border-box;
       border-bottom: 2px solid var(--gc-err);
-      border-radius: 1px;
+      border-radius: 2px 2px 1px 1px;
       cursor: pointer;
-      transition: background-color 120ms ease;
+      transition: background-color 140ms ease, border-bottom-color 140ms ease;
     }
 
     .gc-underline:hover {
-      background-color: rgba(239, 68, 68, 0.12);
+      background-color: var(--gc-err-soft);
+      border-radius: 3px;
     }
 
     .gc-underline-clarity {
@@ -186,7 +210,7 @@
     }
 
     .gc-underline-clarity:hover {
-      background-color: rgba(37, 99, 235, 0.12);
+      background-color: var(--gc-clarity-soft);
     }
 
     .gc-underline-style {
@@ -194,7 +218,7 @@
     }
 
     .gc-underline-style:hover {
-      background-color: rgba(124, 58, 237, 0.12);
+      background-color: var(--gc-style-soft);
     }
 
     .gc-pill {
@@ -205,24 +229,28 @@
       align-items: center;
       justify-content: center;
       gap: 4px;
-      min-width: 24px;
-      height: 24px;
+      min-width: 26px;
+      height: 26px;
       padding: 0 7px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: var(--gc-ok);
-      color: #ffffff;
-      font: 700 11.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+      border: 1px solid var(--gc-border);
+      background: var(--gc-bg);
+      color: var(--gc-accent);
+      font: 700 11.5px/1 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      box-shadow: var(--gc-pill-shadow);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       cursor: pointer;
       user-select: none;
       opacity: 0;
-      transform: scale(0.88);
+      transform: scale(0.86);
       transition:
-        opacity 150ms ease,
-        transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-        background-color 180ms ease,
-        box-shadow 150ms ease;
+        opacity 160ms ease,
+        transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+        background-color 160ms ease,
+        color 160ms ease,
+        box-shadow 160ms ease;
     }
 
     .gc-pill.gc-visible {
@@ -232,54 +260,77 @@
 
     .gc-pill.gc-visible:hover {
       opacity: 1;
-      transform: scale(1.07);
-      background: var(--gc-ok-hover);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+      transform: translateY(-1px) scale(1.06);
+      border-color: var(--gc-accent-border);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.2), 0 0 0 1.5px var(--gc-accent-soft);
     }
 
     .gc-pill.gc-pill-issues {
       background: var(--gc-err);
+      border-color: transparent;
+      color: #ffffff;
+      padding: 0 8px;
+      box-shadow: 0 4px 12px rgba(225, 29, 72, 0.32), 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+    }
+
+    .gc-root.gc-dark .gc-pill.gc-pill-issues {
+      background: #e11d48;
+      box-shadow: 0 4px 14px rgba(225, 29, 72, 0.45), 0 0 0 1.5px rgba(20, 24, 31, 0.92);
     }
 
     .gc-pill.gc-pill-issues:hover {
       background: var(--gc-err-hover);
+      border-color: transparent;
+      box-shadow: 0 6px 16px rgba(225, 29, 72, 0.42), 0 0 0 2px rgba(225, 29, 72, 0.22);
     }
 
     .gc-pill.gc-pill-busy {
-      opacity: 0.78;
+      opacity: 0.88;
     }
 
     .gc-pill.gc-pill-typing {
-      background: rgba(100, 116, 139, 0.76);
-      opacity: 0.76;
+      background: var(--gc-bg);
+      color: var(--gc-muted);
+      border-color: var(--gc-border);
+      opacity: 0.68;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 6px;
     }
 
     .gc-pill.gc-pill-typing:hover {
-      background: rgba(100, 116, 139, 0.9);
+      opacity: 0.92;
+    }
+
+    .gc-typing-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 2.5px;
     }
 
     .gc-typing-dot {
-      width: 6px;
-      height: 6px;
+      width: 3.5px;
+      height: 3.5px;
       border-radius: 50%;
-      background: rgba(255, 255, 255, 0.88);
+      background: currentColor;
+      opacity: 0.72;
       display: block;
     }
 
     .gc-pill svg {
-      width: 12px;
-      height: 12px;
+      width: 14px;
+      height: 14px;
       display: block;
       flex-shrink: 0;
     }
 
     .gc-spinner {
-      width: 10px;
-      height: 10px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
-      border: 2px solid rgba(255, 255, 255, 0.35);
-      border-top-color: #ffffff;
-      animation: gc-spin 0.7s linear infinite;
+      border: 1.8px solid var(--gc-accent-soft);
+      border-top-color: var(--gc-accent);
+      animation: gc-spin 0.72s linear infinite;
     }
 
     @keyframes gc-spin {
@@ -290,23 +341,29 @@
       position: fixed;
       z-index: 2147483647;
       pointer-events: auto;
-      width: 304px;
+      width: 332px;
       max-width: calc(100vw - 24px);
-      max-height: min(340px, calc(100vh - 24px));
+      max-height: min(392px, calc(100vh - 24px));
       overflow-y: auto;
-      border-radius: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--gc-border-strong) transparent;
+      border-radius: 14px;
       border: 1px solid var(--gc-border);
       background: var(--gc-bg);
       color: var(--gc-text);
       box-shadow: var(--gc-shadow);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       opacity: 0;
-      transform: translateY(4px) scale(0.98);
+      transform: translateY(5px) scale(0.975);
       transition:
-        opacity 140ms ease,
-        transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+        opacity 150ms ease,
+        transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .gc-popover.gc-popover-compact {
+      width: 312px;
     }
 
     .gc-popover.gc-open {
@@ -325,38 +382,69 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 10px 12px;
+      padding: 11px 13px 10px;
       border-bottom: 1px solid var(--gc-divider);
-      background: var(--gc-bg-subtle);
-      border-radius: 12px 12px 0 0;
     }
 
     .gc-popover-brand {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      font-weight: 700;
-      font-size: 12.5px;
-      color: var(--gc-text);
+      gap: 8px;
       min-width: 0;
     }
 
-    .gc-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--gc-ok);
+    .gc-brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
+      background: var(--gc-accent-soft);
+      color: var(--gc-accent);
       flex-shrink: 0;
     }
 
-    .gc-dot.gc-dot-err {
-      background: var(--gc-err);
+    .gc-brand-mark.gc-mark-err {
+      background: var(--gc-err-soft);
+      color: var(--gc-err);
+    }
+
+    .gc-brand-mark svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+
+    .gc-brand-title {
+      font-weight: 650;
+      font-size: 12.5px;
+      letter-spacing: -0.01em;
+      color: var(--gc-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .gc-count-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--gc-err-soft);
+      color: var(--gc-err);
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
     }
 
     .gc-header-actions {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
     }
 
@@ -364,122 +452,389 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      gap: 4px;
+      min-width: 26px;
+      height: 26px;
+      padding: 0 6px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--gc-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .gc-icon-btn svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .gc-icon-btn:hover {
+      background: var(--gc-ghost-hover);
+      color: var(--gc-text);
+    }
+
+    .gc-btn-fixall {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 25px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: none;
+      background: var(--gc-accent);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 11.5px;
+      letter-spacing: -0.005em;
+      cursor: pointer;
+      transition: background-color 120ms ease, transform 100ms ease;
+    }
+
+    .gc-btn-fixall:hover {
+      background: var(--gc-accent-hover);
+    }
+
+    .gc-btn-fixall:active {
+      transform: scale(0.97);
+    }
+
+    .gc-root.gc-dark .gc-btn-fixall {
+      color: #042f2e;
+    }
+
+    .gc-popover-body {
+      padding: 11px 13px 12px;
+    }
+
+    .gc-popover-compact .gc-popover-body {
+      padding: 11px 13px 10px;
+    }
+
+    .gc-empty-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 2px;
+    }
+
+    .gc-empty-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      background: var(--gc-accent-soft);
+      color: var(--gc-accent);
+      flex-shrink: 0;
+    }
+
+    .gc-empty-icon svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+    }
+
+    .gc-empty-title {
+      font-weight: 650;
+      font-size: 13px;
+      color: var(--gc-text);
+      line-height: 1.25;
+    }
+
+    .gc-empty-sub {
+      font-size: 12px;
+      color: var(--gc-muted);
+      line-height: 1.35;
+      margin-top: 1px;
+    }
+
+    .gc-issue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .gc-issue-card {
+      position: relative;
+      padding: 9px 10px 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--gc-border);
+      background: var(--gc-surface);
+      transition: border-color 130ms ease, background-color 130ms ease;
+    }
+
+    .gc-issue-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--gc-err);
+    }
+
+    .gc-issue-card.gc-cat-clarity::before {
+      background: var(--gc-clarity);
+    }
+
+    .gc-issue-card.gc-cat-style::before {
+      background: var(--gc-style);
+    }
+
+    .gc-issue-card:hover {
+      border-color: var(--gc-border-strong);
+      background: var(--gc-surface-hover);
+    }
+
+    .gc-quick-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 9px;
+    }
+
+    .gc-cat-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--gc-muted);
+      min-width: 0;
+    }
+
+    .gc-cat-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--gc-err);
+      flex-shrink: 0;
+    }
+
+    .gc-cat-dot.gc-cat-clarity {
+      background: var(--gc-clarity);
+    }
+
+    .gc-cat-dot.gc-cat-style {
+      background: var(--gc-style);
+    }
+
+    .gc-cat-title {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .gc-issue-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .gc-diff-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+
+    .gc-issue-snippet {
+      display: inline-block;
+      max-width: 140px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--gc-err-soft);
+      color: var(--gc-err);
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: line-through;
+      text-decoration-thickness: 1.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .gc-diff-arrow {
+      color: var(--gc-muted);
+      font-size: 11.5px;
+      opacity: 0.7;
+      user-select: none;
+    }
+
+    .gc-btn-fix {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 5px 11px;
+      border-radius: 8px;
+      border: none;
+      background: var(--gc-accent);
+      color: #ffffff;
+      font-weight: 650;
+      font-size: 12.5px;
+      line-height: 1.2;
+      letter-spacing: -0.005em;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(13, 148, 136, 0.22);
+      transition: background-color 120ms ease, transform 100ms ease, box-shadow 120ms ease;
+    }
+
+    .gc-btn-fix svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .gc-btn-fix:hover {
+      background: var(--gc-accent-hover);
+      box-shadow: 0 3px 8px rgba(13, 148, 136, 0.28);
+    }
+
+    .gc-btn-fix:active {
+      transform: scale(0.97);
+    }
+
+    .gc-root.gc-dark .gc-btn-fix {
+      color: #042f2e;
+    }
+
+    .gc-btn-alt {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--gc-accent-border);
+      background: var(--gc-accent-soft);
+      color: var(--gc-accent);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .gc-btn-alt:hover {
+      background: var(--gc-accent);
+      border-color: var(--gc-accent);
+      color: #ffffff;
+    }
+
+    .gc-root.gc-dark .gc-btn-alt:hover {
+      color: #042f2e;
+    }
+
+    .gc-issue-desc {
+      font-size: 12px;
+      color: var(--gc-muted);
+      line-height: 1.42;
+      margin-bottom: 2px;
+    }
+
+    .gc-micro-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid var(--gc-divider);
+      flex-wrap: wrap;
+    }
+
+    .gc-micro-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+
+    .gc-card-micro {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 6px;
+      flex-wrap: wrap;
+    }
+
+    .gc-ghost-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       height: 24px;
       padding: 0 7px;
       border-radius: 6px;
       border: none;
       background: transparent;
       color: var(--gc-muted);
+      font-weight: 500;
       font-size: 11.5px;
-      font-weight: 600;
       cursor: pointer;
       transition: background-color 120ms ease, color 120ms ease;
     }
 
-    .gc-icon-btn:hover {
-      background: var(--gc-btn-sec-hover);
+    .gc-ghost-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .gc-ghost-btn:hover {
+      background: var(--gc-ghost-hover);
       color: var(--gc-text);
-    }
-
-    .gc-popover-body {
-      padding: 10px 12px 12px;
-    }
-
-    .gc-empty {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      color: var(--gc-muted);
-      font-size: 12.5px;
-      padding: 2px 0;
-    }
-
-    .gc-issue {
-      padding: 9px 0;
-      border-top: 1px solid var(--gc-divider);
-    }
-
-    .gc-issue:first-child {
-      border-top: none;
-      padding-top: 0;
-    }
-
-    .gc-issue:last-child {
-      padding-bottom: 0;
-    }
-
-    .gc-issue-top {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 4px;
-      flex-wrap: wrap;
-    }
-
-    .gc-badge-src {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 10.5px;
-      font-weight: 700;
-      letter-spacing: 0.01em;
-      background: var(--gc-btn-sec-bg);
-      color: var(--gc-muted);
-    }
-
-    .gc-issue-title {
-      font-weight: 600;
-      font-size: 12.5px;
-      color: var(--gc-text);
-    }
-
-    .gc-issue-desc {
-      font-size: 12px;
-      color: var(--gc-muted);
-      margin-bottom: 8px;
-    }
-
-    .gc-issue-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
     }
 
     .gc-btn-primary {
       padding: 5px 11px;
-      border-radius: 7px;
+      border-radius: 8px;
       border: none;
-      background: var(--gc-ok);
+      background: var(--gc-accent);
       color: #ffffff;
       font-weight: 600;
-      font-size: 12.5px;
+      font-size: 12px;
       cursor: pointer;
       transition: background-color 120ms ease, transform 100ms ease;
     }
 
     .gc-btn-primary:hover {
-      background: var(--gc-ok-hover);
+      background: var(--gc-accent-hover);
     }
 
     .gc-btn-primary:active {
       transform: scale(0.97);
     }
 
+    .gc-root.gc-dark .gc-btn-primary {
+      color: #042f2e;
+    }
+
     .gc-btn-secondary {
-      padding: 5px 10px;
-      border-radius: 7px;
+      padding: 5px 9px;
+      border-radius: 8px;
       border: 1px solid var(--gc-border);
-      background: var(--gc-btn-sec-bg);
-      color: var(--gc-btn-sec-text);
+      background: transparent;
+      color: var(--gc-text-soft);
       font-weight: 500;
-      font-size: 12px;
+      font-size: 11.5px;
       cursor: pointer;
-      transition: background-color 120ms ease;
+      transition: background-color 120ms ease, border-color 120ms ease;
     }
 
     .gc-btn-secondary:hover {
-      background: var(--gc-btn-sec-hover);
+      background: var(--gc-ghost-hover);
+      border-color: var(--gc-border-strong);
     }
 
     .gc-toast {
@@ -488,17 +843,17 @@
       pointer-events: none;
       max-width: min(320px, calc(100vw - 24px));
       padding: 7px 12px;
-      border-radius: 9px;
+      border-radius: 10px;
       border: 1px solid var(--gc-border);
       background: var(--gc-bg);
       color: var(--gc-text);
       box-shadow: var(--gc-shadow);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       opacity: 0;
       transform: translateY(4px);
-      transition: opacity 140ms ease, transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      transition: opacity 140ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .gc-toast.gc-open {
@@ -512,11 +867,11 @@
 
     .gc-inline-toast {
       margin-bottom: 8px;
-      padding: 6px 9px;
-      border-radius: 7px;
-      border: 1px solid rgba(22, 163, 74, 0.28);
-      background: rgba(22, 163, 74, 0.11);
-      color: var(--gc-ok);
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--gc-accent-border);
+      background: var(--gc-accent-soft);
+      color: var(--gc-accent);
       font-size: 11.5px;
       font-weight: 600;
       line-height: 1.35;
@@ -527,21 +882,6 @@
       color: var(--gc-muted);
       margin-bottom: 8px;
       line-height: 1.4;
-    }
-
-    .gc-issue-snippet {
-      display: inline-block;
-      max-width: 100%;
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: rgba(239, 68, 68, 0.1);
-      color: var(--gc-err);
-      font-size: 11.5px;
-      font-weight: 600;
-      text-decoration: line-through;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     .gc-gdocs-footer,
@@ -556,51 +896,33 @@
       flex-wrap: wrap;
     }
 
-    .gc-btn-dict {
-      padding: 5px 9px;
-      border-radius: 7px;
-      border: 1px solid var(--gc-border);
-      background: var(--gc-btn-sec-bg);
-      color: var(--gc-btn-sec-text);
-      font-weight: 500;
-      font-size: 11.5px;
-      cursor: pointer;
-      transition: background-color 120ms ease, color 120ms ease;
-    }
-
-    .gc-btn-dict:hover {
-      background: var(--gc-btn-sec-hover);
-      color: var(--gc-text);
-    }
-
     .gc-btn-rewrite {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 5px 10px;
-      border-radius: 7px;
-      border: 1px solid rgba(124, 58, 237, 0.28);
-      background: rgba(124, 58, 237, 0.1);
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--gc-style-border);
+      background: var(--gc-style-soft);
       color: var(--gc-style);
       font-weight: 600;
-      font-size: 12px;
+      font-size: 11.5px;
       cursor: pointer;
-      transition: background-color 120ms ease, border-color 120ms ease;
-    }
-
-    .gc-root.gc-dark .gc-btn-rewrite {
-      color: #c4b5fd;
-      border-color: rgba(196, 181, 253, 0.28);
-      background: rgba(124, 58, 237, 0.2);
+      transition: background-color 120ms ease, border-color 120ms ease, transform 100ms ease;
     }
 
     .gc-btn-rewrite:hover:not(:disabled) {
-      background: rgba(124, 58, 237, 0.18);
-      border-color: rgba(124, 58, 237, 0.45);
+      background: rgba(124, 58, 237, 0.16);
+      border-color: rgba(124, 58, 237, 0.38);
+    }
+
+    .gc-btn-rewrite:active:not(:disabled) {
+      transform: scale(0.98);
     }
 
     .gc-btn-rewrite:disabled {
-      opacity: 0.6;
+      opacity: 0.58;
       cursor: wait;
     }
 
@@ -613,27 +935,28 @@
     .gc-rewrite-loading {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       font-size: 12px;
       color: var(--gc-muted);
+      padding: 2px 0;
     }
 
     .gc-rewrite-spinner {
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
-      border: 2px solid var(--gc-border);
+      border: 1.8px solid var(--gc-style-soft);
       border-top-color: var(--gc-style);
-      animation: gc-spin 0.7s linear infinite;
+      animation: gc-spin 0.72s linear infinite;
       flex-shrink: 0;
     }
 
     .gc-rewrite-empty {
-      padding: 6px 9px;
-      border-radius: 7px;
-      background: rgba(22, 163, 74, 0.1);
-      border: 1px solid rgba(22, 163, 74, 0.22);
-      color: var(--gc-ok);
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: var(--gc-accent-soft);
+      border: 1px solid var(--gc-accent-border);
+      color: var(--gc-accent);
       font-size: 12px;
       font-weight: 600;
     }
@@ -644,11 +967,23 @@
     }
 
     .gc-rewrite-card {
-      padding: 8px 9px;
-      margin-top: 6px;
-      border-radius: 8px;
+      position: relative;
+      padding: 9px 10px 9px 12px;
+      margin-top: 7px;
+      border-radius: 10px;
       border: 1px solid var(--gc-border);
-      background: var(--gc-bg-subtle);
+      background: var(--gc-surface);
+    }
+
+    .gc-rewrite-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--gc-style);
     }
 
     .gc-rewrite-card:first-child {
@@ -660,16 +995,24 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      margin-bottom: 5px;
+      margin-bottom: 6px;
+    }
+
+    .gc-rewrite-label {
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--gc-style);
+      letter-spacing: -0.005em;
     }
 
     .gc-rewrite-savings {
       padding: 1px 6px;
       border-radius: 999px;
-      background: rgba(22, 163, 74, 0.12);
-      color: var(--gc-ok);
+      background: var(--gc-accent-soft);
+      color: var(--gc-accent);
       font-size: 10.5px;
       font-weight: 700;
+      font-variant-numeric: tabular-nums;
     }
 
     .gc-rewrite-orig {
@@ -678,12 +1021,14 @@
       text-decoration: line-through;
       margin-bottom: 4px;
       word-break: break-word;
+      opacity: 0.85;
     }
 
     .gc-rewrite-next {
       font-size: 12.5px;
       font-weight: 600;
       color: var(--gc-text);
+      line-height: 1.4;
       margin-bottom: 5px;
       word-break: break-word;
     }
@@ -691,9 +1036,23 @@
     .gc-rewrite-reason {
       font-size: 11.5px;
       color: var(--gc-muted);
-      margin-bottom: 7px;
+      margin-bottom: 8px;
     }
   `;
+
+  // Original minimal vector glyphs for the GrammarCraft floating pill & popover.
+  const SVG_BRAND_MARK =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5.4A5.2 5.2 0 1 0 13 9.2H8.4"/><path d="M9.6 10.2l1.6 1.6 3-3.2"/></svg>';
+  const SVG_CHECK =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.8"/></svg>';
+  const SVG_BOOK_PLUS =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h5.2a2 2 0 0 1 2 2v7.5H4.5A1.5 1.5 0 0 1 3 11.5v-8z"/><path d="M11.5 6.5h3M13 5v3"/></svg>';
+  const SVG_DISMISS =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>';
+  const SVG_PAUSE =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 4.2v7.6M10 4.2v7.6"/></svg>';
+  const SVG_CLOSE =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
 
   function sendMsg(msg) {
     try {
@@ -1324,7 +1683,7 @@
       const head = document.createElement("div");
       head.className = "gc-rewrite-card-head";
       const badge = document.createElement("span");
-      badge.className = "gc-badge-src";
+      badge.className = "gc-rewrite-label";
       badge.textContent = "✨ Melhorar frase";
       head.appendChild(badge);
 
@@ -1429,6 +1788,7 @@
     pillEl = document.createElement("button");
     pillEl.type = "button";
     pillEl.className = "gc-pill";
+    pillEl.setAttribute("aria-label", "GrammarCraft");
     pillEl.hidden = true;
     // Prevent focus theft when clicking the badge inside chat/rich editors.
     pillEl.addEventListener("mousedown", (ev) => {
@@ -1451,6 +1811,8 @@
 
     popoverEl = document.createElement("div");
     popoverEl.className = "gc-popover";
+    popoverEl.setAttribute("role", "dialog");
+    popoverEl.setAttribute("aria-label", "Sugestões do GrammarCraft");
     popoverEl.hidden = true;
     popoverEl.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
@@ -1593,7 +1955,8 @@
         popoverMode === "pill"
           ? pillEl.getBoundingClientRect()
           : popoverAnchorRect || pillEl.getBoundingClientRect();
-      const popW = popoverEl.offsetWidth || 304;
+      const defaultW = popoverMode === "issue" ? 312 : 332;
+      const popW = popoverEl.offsetWidth || defaultW;
       const popH = popoverEl.offsetHeight || 160;
       const pos = computePopoverCoords(anchor, popW, popH, popoverMode === "pill");
       popoverEl.style.top = `${pos.top}px`;
@@ -1794,6 +2157,17 @@
     mirror.remove();
   }
 
+  function renderTypingDots(container) {
+    const wrap = document.createElement("span");
+    wrap.className = "gc-typing-dots";
+    for (let i = 0; i < 3; i += 1) {
+      const dot = document.createElement("span");
+      dot.className = "gc-typing-dot";
+      wrap.appendChild(dot);
+    }
+    container.appendChild(wrap);
+  }
+
   function renderPill() {
     if (isGoogleDocsMode && gdocsAdapter) {
       gdocsAdapter.renderPill();
@@ -1812,9 +2186,7 @@
 
     if (isTyping) {
       // Calm, steady indicator while typing: never flash red counts or a busy spinner mid-word.
-      const quietDot = document.createElement("span");
-      quietDot.className = "gc-typing-dot";
-      pillEl.appendChild(quietDot);
+      renderTypingDots(pillEl);
       pillEl.title = "GrammarCraft: aguardando pausa na digitação…";
     } else if (isAnalyzing && count === 0) {
       const spin = document.createElement("span");
@@ -1825,8 +2197,7 @@
       pillEl.textContent = count > 99 ? "99+" : String(count);
       pillEl.title = `GrammarCraft: ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
     } else {
-      pillEl.innerHTML =
-        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
+      pillEl.innerHTML = SVG_BRAND_MARK;
       pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
     }
     positionUi();
@@ -1845,12 +2216,92 @@
     return "Revisão";
   }
 
+  function issueCategoryTone(category) {
+    const cat = String(category || "").toLowerCase();
+    if (cat.includes("clarity")) {
+      return "gc-cat-clarity";
+    }
+    if (cat.includes("style") || cat.includes("tone")) {
+      return "gc-cat-style";
+    }
+    return "";
+  }
+
+  function createDiffRow(snippet, replacements, onApply, buttonTitle) {
+    const row = document.createElement("div");
+    row.className = "gc-diff-row";
+
+    const cleanSnippet = snippet && snippet.length <= 42 ? snippet : "";
+    if (cleanSnippet) {
+      const orig = document.createElement("span");
+      orig.className = "gc-issue-snippet";
+      orig.textContent = cleanSnippet;
+      row.appendChild(orig);
+    }
+
+    if (Array.isArray(replacements) && replacements.length > 0) {
+      if (cleanSnippet) {
+        const arrow = document.createElement("span");
+        arrow.className = "gc-diff-arrow";
+        arrow.textContent = "→";
+        arrow.setAttribute("aria-hidden", "true");
+        row.appendChild(arrow);
+      }
+      replacements.slice(0, 2).forEach((rep, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = idx === 0 ? "gc-btn-fix" : "gc-btn-alt";
+        if (idx === 0) {
+          btn.innerHTML = SVG_CHECK;
+          const labelSpan = document.createElement("span");
+          labelSpan.textContent = rep;
+          btn.appendChild(labelSpan);
+        } else {
+          btn.textContent = rep;
+        }
+        if (buttonTitle) {
+          btn.title = buttonTitle;
+        }
+        btn.addEventListener("click", () => onApply(rep));
+        row.appendChild(btn);
+      });
+    }
+
+    return row;
+  }
+
+  function createDictButton(snippet, onAdd) {
+    const dictBtn = document.createElement("button");
+    dictBtn.type = "button";
+    dictBtn.className = "gc-ghost-btn";
+    dictBtn.innerHTML = SVG_BOOK_PLUS;
+    const lbl = document.createElement("span");
+    lbl.textContent = "+ Dicionário";
+    dictBtn.appendChild(lbl);
+    dictBtn.title = `Adicionar "${snippet}" ao dicionário pessoal`;
+    dictBtn.addEventListener("click", onAdd);
+    return dictBtn;
+  }
+
+  function createDismissButton(onDismiss) {
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "gc-ghost-btn";
+    dismissBtn.innerHTML = SVG_DISMISS;
+    const lbl = document.createElement("span");
+    lbl.textContent = "Ignorar";
+    dismissBtn.appendChild(lbl);
+    dismissBtn.addEventListener("click", onDismiss);
+    return dismissBtn;
+  }
+
   function openPopover(list, anchorRect, mode) {
     ensureUi();
     resetRewriteState();
     popoverIssues = list || [];
     popoverAnchorRect = anchorRect || null;
     popoverMode = mode || "pill";
+    popoverEl.classList.toggle("gc-popover-compact", popoverMode === "issue");
     popoverEl.hidden = false;
     renderPopoverContent();
     positionUi();
@@ -1870,166 +2321,11 @@
       return;
     }
     popoverEl.innerHTML = "";
-
-    const header = document.createElement("div");
-    header.className = "gc-popover-header";
-
-    const brand = document.createElement("div");
-    brand.className = "gc-popover-brand";
-    const dot = document.createElement("span");
-    dot.className = currentIssues.length > 0 ? "gc-dot gc-dot-err" : "gc-dot";
-    brand.appendChild(dot);
-
-    const titleSpan = document.createElement("span");
-    titleSpan.textContent =
-      currentIssues.length > 0
-        ? `GrammarCraft · ${currentIssues.length} ${currentIssues.length === 1 ? "sugestão" : "sugestões"}`
-        : "GrammarCraft · Tudo certo";
-    brand.appendChild(titleSpan);
-    header.appendChild(brand);
-
-    const headerActions = document.createElement("div");
-    headerActions.className = "gc-header-actions";
-
-    if (currentIssues.length > 1 && popoverMode === "pill") {
-      const fixAll = document.createElement("button");
-      fixAll.type = "button";
-      fixAll.className = "gc-btn-primary";
-      fixAll.textContent = "Corrigir tudo";
-      fixAll.addEventListener("click", () => {
-        if (!activeElement) {
-          return;
-        }
-        applyAllFixesInElement(activeElement, currentIssues);
-        closePopover();
-        scheduleAnalyze(FOCUS_SETTLE_MS);
-      });
-      headerActions.appendChild(fixAll);
-    }
-
-    const host = window.location.hostname || "";
-    if (host) {
-      const pauseBtn = document.createElement("button");
-      pauseBtn.type = "button";
-      pauseBtn.className = "gc-icon-btn";
-      pauseBtn.title = `Pausar GrammarCraft em ${host}`;
-      pauseBtn.textContent = "Pausar";
-      pauseBtn.addEventListener("click", async () => {
-        const res = await sendMsg({ type: "toggleHostDisabled", host });
-        if (res && res.ok) {
-          isHostDisabled = Boolean(res.disabled);
-          if (isHostDisabled) {
-            currentIssues = [];
-            hideAllOverlay();
-          }
-        }
-      });
-      headerActions.appendChild(pauseBtn);
-    }
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "gc-icon-btn";
-    closeBtn.title = "Fechar";
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", () => closePopover());
-    headerActions.appendChild(closeBtn);
-
-    header.appendChild(headerActions);
-    popoverEl.appendChild(header);
-
-    const body = document.createElement("div");
-    body.className = "gc-popover-body";
     const fieldText = activeElement ? getElementText(activeElement) : "";
+    const isCompactQuickFix = popoverMode === "issue" && popoverIssues.length === 1;
+    popoverEl.classList.toggle("gc-popover-compact", isCompactQuickFix);
 
-    if (!popoverIssues.length) {
-      const empty = document.createElement("div");
-      empty.className = "gc-empty";
-      empty.textContent = "Nenhum erro encontrado neste texto.";
-      body.appendChild(empty);
-    } else {
-      for (const issue of popoverIssues.slice(0, 6)) {
-        const card = document.createElement("div");
-        card.className = "gc-issue";
-
-        const top = document.createElement("div");
-        top.className = "gc-issue-top";
-
-        const srcBadge = document.createElement("span");
-        srcBadge.className = "gc-badge-src";
-        srcBadge.textContent = sourceBadgeLabel(issue.source);
-        top.appendChild(srcBadge);
-
-        const title = document.createElement("span");
-        title.className = "gc-issue-title";
-        title.textContent = issue.title;
-        top.appendChild(title);
-        card.appendChild(top);
-
-        if (issue.explanation) {
-          const desc = document.createElement("div");
-          desc.className = "gc-issue-desc";
-          desc.textContent = issue.explanation;
-          card.appendChild(desc);
-        }
-
-        const actions = document.createElement("div");
-        actions.className = "gc-issue-actions";
-
-        if (Array.isArray(issue.replacements) && issue.replacements.length > 0) {
-          for (const rep of issue.replacements.slice(0, 2)) {
-            const fixBtn = document.createElement("button");
-            fixBtn.type = "button";
-            fixBtn.className = "gc-btn-primary";
-            fixBtn.textContent = rep;
-            fixBtn.addEventListener("click", () => {
-              if (!activeElement) {
-                return;
-              }
-              replaceSingleIssue(activeElement, issue, rep);
-              closePopover();
-              scheduleAnalyze(FOCUS_SETTLE_MS);
-            });
-            actions.appendChild(fixBtn);
-          }
-        }
-
-        const snippet = getIssueSnippet(fieldText, issue);
-        if (isSingleWordSnippet(snippet)) {
-          const dictBtn = document.createElement("button");
-          dictBtn.type = "button";
-          dictBtn.className = "gc-btn-dict";
-          dictBtn.textContent = "+ Dicionário";
-          dictBtn.title = `Adicionar "${snippet}" ao dicionário pessoal`;
-          dictBtn.addEventListener("click", () => {
-            addWordToPersonalDictionary(snippet, fieldText);
-          });
-          actions.appendChild(dictBtn);
-        }
-
-        const dismissBtn = document.createElement("button");
-        dismissBtn.type = "button";
-        dismissBtn.className = "gc-btn-secondary";
-        dismissBtn.textContent = "Ignorar";
-        dismissBtn.addEventListener("click", () => {
-          dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
-          currentIssues = currentIssues.filter(
-            (item) =>
-              `${item.rule_id}:${item.start}:${item.end}` !==
-              `${issue.rule_id}:${issue.start}:${issue.end}`
-          );
-          closePopover();
-          renderUnderlines();
-          renderPill();
-        });
-        actions.appendChild(dismissBtn);
-
-        card.appendChild(actions);
-        body.appendChild(card);
-      }
-    }
-
-    renderRewriteSection(body, (proposal, baseText, baseCharOffset) => {
+    const applyRewriteCb = (proposal, baseText, baseCharOffset) => {
       if (!activeElement) {
         return;
       }
@@ -2052,7 +2348,279 @@
           );
         });
       }
-    });
+    };
+
+    const dismissIssue = (issue) => {
+      dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
+      currentIssues = currentIssues.filter(
+        (item) =>
+          `${item.rule_id}:${item.start}:${item.end}` !==
+          `${issue.rule_id}:${issue.start}:${issue.end}`
+      );
+      closePopover();
+      renderUnderlines();
+      renderPill();
+    };
+
+    // --- Mode 1: Ultra-clean single-issue Quick-Fix card on hover ---
+    if (isCompactQuickFix) {
+      const issue = popoverIssues[0];
+      const body = document.createElement("div");
+      body.className = "gc-popover-body";
+
+      const head = document.createElement("div");
+      head.className = "gc-quick-head";
+
+      const catLabel = document.createElement("div");
+      catLabel.className = "gc-cat-label";
+      const catDot = document.createElement("span");
+      const tone = issueCategoryTone(issue.category);
+      catDot.className = tone ? `gc-cat-dot ${tone}` : "gc-cat-dot";
+      catLabel.appendChild(catDot);
+      const catTitle = document.createElement("span");
+      catTitle.className = "gc-cat-title";
+      catTitle.textContent = issue.title
+        ? `${sourceBadgeLabel(issue.source)} · ${issue.title}`
+        : sourceBadgeLabel(issue.source);
+      catLabel.appendChild(catTitle);
+      head.appendChild(catLabel);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "gc-icon-btn";
+      closeBtn.title = "Fechar";
+      closeBtn.setAttribute("aria-label", "Fechar");
+      closeBtn.innerHTML = SVG_CLOSE;
+      closeBtn.addEventListener("click", () => closePopover());
+      head.appendChild(closeBtn);
+      body.appendChild(head);
+
+      const snippet = getIssueSnippet(fieldText, issue);
+      const diffRow = createDiffRow(
+        snippet,
+        issue.replacements,
+        (rep) => {
+          if (!activeElement) {
+            return;
+          }
+          replaceSingleIssue(activeElement, issue, rep);
+          closePopover();
+          scheduleAnalyze(FOCUS_SETTLE_MS);
+        },
+        "Aplicar correção"
+      );
+      if (diffRow.childNodes.length > 0) {
+        body.appendChild(diffRow);
+      }
+
+      if (issue.explanation) {
+        const desc = document.createElement("div");
+        desc.className = "gc-issue-desc";
+        desc.textContent = issue.explanation;
+        body.appendChild(desc);
+      }
+
+      renderRewriteSection(body, applyRewriteCb);
+
+      const micro = document.createElement("div");
+      micro.className = "gc-micro-actions";
+
+      const leftGroup = document.createElement("div");
+      leftGroup.className = "gc-micro-group";
+      if (isSingleWordSnippet(snippet)) {
+        leftGroup.appendChild(
+          createDictButton(snippet, () => addWordToPersonalDictionary(snippet, fieldText))
+        );
+      }
+      leftGroup.appendChild(createDismissButton(() => dismissIssue(issue)));
+      micro.appendChild(leftGroup);
+
+      if (fieldText.trim().length >= 2) {
+        const rewriteBtn = document.createElement("button");
+        rewriteBtn.type = "button";
+        rewriteBtn.className = "gc-btn-rewrite";
+        rewriteBtn.disabled = rewriteState.status === "loading";
+        rewriteBtn.textContent =
+          rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
+        rewriteBtn.addEventListener("click", () => {
+          if (!activeElement) {
+            return;
+          }
+          const target = extractRewriteTargetFromElement(activeElement);
+          requestSentenceRewrite(target.text, target.baseCharOffset);
+        });
+        micro.appendChild(rewriteBtn);
+      }
+
+      body.appendChild(micro);
+      popoverEl.appendChild(body);
+      return;
+    }
+
+    // --- Mode 2: Full pill panel with clean brand header & scannable cards ---
+    const header = document.createElement("div");
+    header.className = "gc-popover-header";
+
+    const brand = document.createElement("div");
+    brand.className = "gc-popover-brand";
+
+    const mark = document.createElement("span");
+    mark.className =
+      currentIssues.length > 0 ? "gc-brand-mark gc-mark-err" : "gc-brand-mark";
+    mark.innerHTML = SVG_BRAND_MARK;
+    brand.appendChild(mark);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "gc-brand-title";
+    titleSpan.textContent = "GrammarCraft";
+    brand.appendChild(titleSpan);
+
+    if (currentIssues.length > 0) {
+      const countPill = document.createElement("span");
+      countPill.className = "gc-count-pill";
+      countPill.textContent = String(currentIssues.length);
+      brand.appendChild(countPill);
+    }
+    header.appendChild(brand);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "gc-header-actions";
+
+    if (currentIssues.length > 1 && popoverMode === "pill") {
+      const fixAll = document.createElement("button");
+      fixAll.type = "button";
+      fixAll.className = "gc-btn-fixall";
+      fixAll.textContent = "Corrigir tudo";
+      fixAll.addEventListener("click", () => {
+        if (!activeElement) {
+          return;
+        }
+        applyAllFixesInElement(activeElement, currentIssues);
+        closePopover();
+        scheduleAnalyze(FOCUS_SETTLE_MS);
+      });
+      headerActions.appendChild(fixAll);
+    }
+
+    const host = window.location.hostname || "";
+    if (host) {
+      const pauseBtn = document.createElement("button");
+      pauseBtn.type = "button";
+      pauseBtn.className = "gc-icon-btn";
+      pauseBtn.title = `Pausar GrammarCraft em ${host}`;
+      pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
+      pauseBtn.innerHTML = SVG_PAUSE;
+      pauseBtn.addEventListener("click", async () => {
+        const res = await sendMsg({ type: "toggleHostDisabled", host });
+        if (res && res.ok) {
+          isHostDisabled = Boolean(res.disabled);
+          if (isHostDisabled) {
+            currentIssues = [];
+            hideAllOverlay();
+          }
+        }
+      });
+      headerActions.appendChild(pauseBtn);
+    }
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "gc-icon-btn";
+    closeBtn.title = "Fechar";
+    closeBtn.setAttribute("aria-label", "Fechar");
+    closeBtn.innerHTML = SVG_CLOSE;
+    closeBtn.addEventListener("click", () => closePopover());
+    headerActions.appendChild(closeBtn);
+
+    header.appendChild(headerActions);
+    popoverEl.appendChild(header);
+
+    const body = document.createElement("div");
+    body.className = "gc-popover-body";
+
+    if (!popoverIssues.length) {
+      const emptyCard = document.createElement("div");
+      emptyCard.className = "gc-empty-card";
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "gc-empty-icon";
+      iconWrap.innerHTML = SVG_CHECK;
+      emptyCard.appendChild(iconWrap);
+      const copyWrap = document.createElement("div");
+      const emptyTitle = document.createElement("div");
+      emptyTitle.className = "gc-empty-title";
+      emptyTitle.textContent = "Tudo certo por aqui";
+      copyWrap.appendChild(emptyTitle);
+      const emptySub = document.createElement("div");
+      emptySub.className = "gc-empty-sub";
+      emptySub.textContent = "Nenhuma correção pendente neste texto.";
+      copyWrap.appendChild(emptySub);
+      emptyCard.appendChild(copyWrap);
+      body.appendChild(emptyCard);
+    } else {
+      const listEl = document.createElement("div");
+      listEl.className = "gc-issue-list";
+
+      for (const issue of popoverIssues.slice(0, 6)) {
+        const tone = issueCategoryTone(issue.category);
+        const card = document.createElement("div");
+        card.className = tone ? `gc-issue-card ${tone}` : "gc-issue-card";
+
+        const top = document.createElement("div");
+        top.className = "gc-issue-top";
+
+        const catLabel = document.createElement("div");
+        catLabel.className = "gc-cat-label";
+        const catTitle = document.createElement("span");
+        catTitle.className = "gc-cat-title";
+        catTitle.textContent = issue.title
+          ? `${sourceBadgeLabel(issue.source)} · ${issue.title}`
+          : sourceBadgeLabel(issue.source);
+        catLabel.appendChild(catTitle);
+        top.appendChild(catLabel);
+        card.appendChild(top);
+
+        const snippet = getIssueSnippet(fieldText, issue);
+        const diffRow = createDiffRow(
+          snippet,
+          issue.replacements,
+          (rep) => {
+            if (!activeElement) {
+              return;
+            }
+            replaceSingleIssue(activeElement, issue, rep);
+            closePopover();
+            scheduleAnalyze(FOCUS_SETTLE_MS);
+          },
+          "Aplicar correção"
+        );
+        if (diffRow.childNodes.length > 0) {
+          card.appendChild(diffRow);
+        }
+
+        if (issue.explanation) {
+          const desc = document.createElement("div");
+          desc.className = "gc-issue-desc";
+          desc.textContent = issue.explanation;
+          card.appendChild(desc);
+        }
+
+        const cardMicro = document.createElement("div");
+        cardMicro.className = "gc-card-micro";
+        if (isSingleWordSnippet(snippet)) {
+          cardMicro.appendChild(
+            createDictButton(snippet, () => addWordToPersonalDictionary(snippet, fieldText))
+          );
+        }
+        cardMicro.appendChild(createDismissButton(() => dismissIssue(issue)));
+        card.appendChild(cardMicro);
+
+        listEl.appendChild(card);
+      }
+
+      body.appendChild(listEl);
+    }
+
+    renderRewriteSection(body, applyRewriteCb);
 
     if (fieldText.trim().length >= 2) {
       const footer = document.createElement("div");
@@ -3443,7 +4011,7 @@
 
       if (popoverEl && !popoverEl.hidden) {
         const anchor = pillEl.getBoundingClientRect();
-        const popW = popoverEl.offsetWidth || 304;
+        const popW = popoverEl.offsetWidth || 332;
         const popH = popoverEl.offsetHeight || 180;
         const pos = computePopoverCoords(anchor, popW, popH, true);
         popoverEl.style.top = `${pos.top}px`;
@@ -3464,9 +4032,7 @@
       pillEl.innerHTML = "";
 
       if (isTyping) {
-        const quietDot = document.createElement("span");
-        quietDot.className = "gc-typing-dot";
-        pillEl.appendChild(quietDot);
+        renderTypingDots(pillEl);
         pillEl.title = "GrammarCraft (Google Docs): aguardando pausa na digitação…";
       } else if (isAnalyzing && count === 0) {
         const spin = document.createElement("span");
@@ -3477,8 +4043,7 @@
         pillEl.textContent = count > 99 ? "99+" : String(count);
         pillEl.title = `GrammarCraft (Google Docs): ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
       } else {
-        pillEl.innerHTML =
-          '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
+        pillEl.innerHTML = SVG_BRAND_MARK;
         pillEl.title =
           sourceMode === "idle"
             ? "GrammarCraft (Google Docs): pronto — clique para revisar"
@@ -3618,6 +4183,7 @@
       if (!popoverEl || popoverEl.hidden) {
         return;
       }
+      popoverEl.classList.remove("gc-popover-compact");
       popoverEl.innerHTML = "";
 
       const header = document.createElement("div");
@@ -3625,19 +4191,27 @@
 
       const brand = document.createElement("div");
       brand.className = "gc-popover-brand";
-      const dot = document.createElement("span");
-      dot.className = currentIssues.length > 0 ? "gc-dot gc-dot-err" : "gc-dot";
-      brand.appendChild(dot);
+
+      const mark = document.createElement("span");
+      mark.className =
+        currentIssues.length > 0 ? "gc-brand-mark gc-mark-err" : "gc-brand-mark";
+      mark.innerHTML = SVG_BRAND_MARK;
+      brand.appendChild(mark);
 
       const titleSpan = document.createElement("span");
-      if (currentIssues.length > 0) {
-        titleSpan.textContent = `GrammarCraft · ${currentIssues.length} ${currentIssues.length === 1 ? "sugestão" : "sugestões"}`;
-      } else if (sourceMode === "idle") {
-        titleSpan.textContent = "GrammarCraft · Google Docs";
-      } else {
-        titleSpan.textContent = "GrammarCraft · Tudo certo";
-      }
+      titleSpan.className = "gc-brand-title";
+      titleSpan.textContent =
+        sourceMode === "idle" && currentIssues.length === 0
+          ? "GrammarCraft · Docs"
+          : "GrammarCraft";
       brand.appendChild(titleSpan);
+
+      if (currentIssues.length > 0) {
+        const countPill = document.createElement("span");
+        countPill.className = "gc-count-pill";
+        countPill.textContent = String(currentIssues.length);
+        brand.appendChild(countPill);
+      }
       header.appendChild(brand);
 
       const headerActions = document.createElement("div");
@@ -3649,7 +4223,7 @@
       if (actionableCount > 1) {
         const copyAllBtn = document.createElement("button");
         copyAllBtn.type = "button";
-        copyAllBtn.className = "gc-btn-primary";
+        copyAllBtn.className = "gc-btn-fixall";
         copyAllBtn.textContent = "Copiar tudo";
         copyAllBtn.title = "Copia o texto com todas as correções aplicadas";
         copyAllBtn.addEventListener("click", () => {
@@ -3663,7 +4237,8 @@
       pauseBtn.type = "button";
       pauseBtn.className = "gc-icon-btn";
       pauseBtn.title = `Pausar GrammarCraft em ${host}`;
-      pauseBtn.textContent = "Pausar";
+      pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
+      pauseBtn.innerHTML = SVG_PAUSE;
       pauseBtn.addEventListener("click", async () => {
         const res = await sendMsg({ type: "toggleHostDisabled", host });
         if (res && res.ok) {
@@ -3680,7 +4255,8 @@
       closeBtn.type = "button";
       closeBtn.className = "gc-icon-btn";
       closeBtn.title = "Fechar";
-      closeBtn.textContent = "×";
+      closeBtn.setAttribute("aria-label", "Fechar");
+      closeBtn.innerHTML = SVG_CLOSE;
       closeBtn.addEventListener("click", () => closePopover());
       headerActions.appendChild(closeBtn);
 
@@ -3704,43 +4280,60 @@
 
       const list = popoverIssues && popoverIssues.length ? popoverIssues : currentIssues;
       if (!list.length) {
-        const empty = document.createElement("div");
-        empty.className = "gc-empty";
-        empty.textContent =
+        const emptyCard = document.createElement("div");
+        emptyCard.className = "gc-empty-card";
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "gc-empty-icon";
+        iconWrap.innerHTML = SVG_CHECK;
+        emptyCard.appendChild(iconWrap);
+        const copyWrap = document.createElement("div");
+        const emptyTitle = document.createElement("div");
+        emptyTitle.className = "gc-empty-title";
+        emptyTitle.textContent =
+          sourceMode === "idle" ? "Pronto para revisar" : "Tudo certo por aqui";
+        copyWrap.appendChild(emptyTitle);
+        const emptySub = document.createElement("div");
+        emptySub.className = "gc-empty-sub";
+        emptySub.textContent =
           sourceMode === "idle"
-            ? "Comece a digitar no documento ou clique abaixo para revisar o texto selecionado/copiado."
+            ? "Digite no documento ou clique abaixo para revisar o texto selecionado."
             : "Nenhum erro encontrado neste trecho.";
-        body.appendChild(empty);
+        copyWrap.appendChild(emptySub);
+        emptyCard.appendChild(copyWrap);
+        body.appendChild(emptyCard);
       } else {
+        const listEl = document.createElement("div");
+        listEl.className = "gc-issue-list";
+
         for (const issue of list.slice(0, 8)) {
+          const tone = issueCategoryTone(issue.category);
           const card = document.createElement("div");
-          card.className = "gc-issue";
+          card.className = tone ? `gc-issue-card ${tone}` : "gc-issue-card";
 
           const top = document.createElement("div");
           top.className = "gc-issue-top";
 
-          const srcBadge = document.createElement("span");
-          srcBadge.className = "gc-badge-src";
-          srcBadge.textContent = sourceBadgeLabel(issue.source);
-          top.appendChild(srcBadge);
-
-          if (analyzedText && typeof issue.start === "number" && typeof issue.end === "number") {
-            const cStart = utf8ByteToCharIndex(analyzedText, issue.start);
-            const cEnd = utf8ByteToCharIndex(analyzedText, issue.end);
-            const orig = analyzedText.slice(cStart, cEnd).trim();
-            if (orig && orig.length <= 42) {
-              const snippet = document.createElement("span");
-              snippet.className = "gc-issue-snippet";
-              snippet.textContent = orig;
-              top.appendChild(snippet);
-            }
-          }
-
-          const title = document.createElement("span");
-          title.className = "gc-issue-title";
-          title.textContent = issue.title;
-          top.appendChild(title);
+          const catLabel = document.createElement("div");
+          catLabel.className = "gc-cat-label";
+          const catTitle = document.createElement("span");
+          catTitle.className = "gc-cat-title";
+          catTitle.textContent = issue.title
+            ? `${sourceBadgeLabel(issue.source)} · ${issue.title}`
+            : sourceBadgeLabel(issue.source);
+          catLabel.appendChild(catTitle);
+          top.appendChild(catLabel);
           card.appendChild(top);
+
+          const snippetWord = getIssueSnippet(analyzedText, issue);
+          const diffRow = createDiffRow(
+            snippetWord,
+            issue.replacements,
+            (rep) => applyGoogleDocsReplacement(issue, rep),
+            "Aplicar ou copiar sugestão (Ctrl+V)"
+          );
+          if (diffRow.childNodes.length > 0) {
+            card.appendChild(diffRow);
+          }
 
           if (issue.explanation) {
             const desc = document.createElement("div");
@@ -3749,55 +4342,33 @@
             card.appendChild(desc);
           }
 
-          const actions = document.createElement("div");
-          actions.className = "gc-issue-actions";
-
-          if (Array.isArray(issue.replacements) && issue.replacements.length > 0) {
-            for (const rep of issue.replacements.slice(0, 2)) {
-              const fixBtn = document.createElement("button");
-              fixBtn.type = "button";
-              fixBtn.className = "gc-btn-primary";
-              fixBtn.textContent = rep;
-              fixBtn.title = "Aplicar ou copiar sugestão (Ctrl+V)";
-              fixBtn.addEventListener("click", () => {
-                applyGoogleDocsReplacement(issue, rep);
-              });
-              actions.appendChild(fixBtn);
-            }
-          }
-
-          const snippetWord = getIssueSnippet(analyzedText, issue);
+          const cardMicro = document.createElement("div");
+          cardMicro.className = "gc-card-micro";
           if (isSingleWordSnippet(snippetWord)) {
-            const dictBtn = document.createElement("button");
-            dictBtn.type = "button";
-            dictBtn.className = "gc-btn-dict";
-            dictBtn.textContent = "+ Dicionário";
-            dictBtn.title = `Adicionar "${snippetWord}" ao dicionário pessoal`;
-            dictBtn.addEventListener("click", () => {
-              addWordToPersonalDictionary(snippetWord, analyzedText);
-            });
-            actions.appendChild(dictBtn);
-          }
-
-          const dismissBtn = document.createElement("button");
-          dismissBtn.type = "button";
-          dismissBtn.className = "gc-btn-secondary";
-          dismissBtn.textContent = "Ignorar";
-          dismissBtn.addEventListener("click", () => {
-            const key = `${issue.rule_id}:${issue.start}:${issue.end}`;
-            dismissedKeys.add(key);
-            currentIssues = currentIssues.filter(
-              (item) => `${item.rule_id}:${item.start}:${item.end}` !== key
+            cardMicro.appendChild(
+              createDictButton(snippetWord, () =>
+                addWordToPersonalDictionary(snippetWord, analyzedText)
+              )
             );
-            popoverIssues = currentIssues;
-            renderGoogleDocsPopoverContent();
-            renderGoogleDocsPill();
-          });
-          actions.appendChild(dismissBtn);
+          }
+          cardMicro.appendChild(
+            createDismissButton(() => {
+              const key = `${issue.rule_id}:${issue.start}:${issue.end}`;
+              dismissedKeys.add(key);
+              currentIssues = currentIssues.filter(
+                (item) => `${item.rule_id}:${item.start}:${item.end}` !== key
+              );
+              popoverIssues = currentIssues;
+              renderGoogleDocsPopoverContent();
+              renderGoogleDocsPill();
+            })
+          );
+          card.appendChild(cardMicro);
 
-          card.appendChild(actions);
-          body.appendChild(card);
+          listEl.appendChild(card);
         }
+
+        body.appendChild(listEl);
       }
 
       renderRewriteSection(body, async (proposal) => {

@@ -593,6 +593,13 @@ test("content.js preserves idle-only proofing invariants, dictionary/rewrite act
   assert.match(CONTENT_SRC, /✨ Melhorar frase/);
   assert.match(CONTENT_SRC, /requestSentenceRewrite/);
 
+  // Modern floating pill & dual-mode popover (compact Quick-Fix hover + card list)
+  assert.match(CONTENT_SRC, /SVG_BRAND_MARK/);
+  assert.match(CONTENT_SRC, /gc-popover-compact/);
+  assert.match(CONTENT_SRC, /function createDiffRow\(/);
+  assert.match(CONTENT_SRC, /gc-issue-card/);
+  assert.match(CONTENT_SRC, /setAttribute\("role", "dialog"\)/);
+
   // Google Docs canvas adapter hooks
   assert.match(CONTENT_SRC, /docs-texteventtarget-iframe/);
   assert.match(CONTENT_SRC, /function isGoogleDocsLocation\(/);
