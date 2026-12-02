@@ -2,6 +2,7 @@ use craft_proof::ProofLang;
 use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish};
 
 struct ContextualPattern {
@@ -5816,10 +5817,7 @@ const PT_A_TIME_PREV_BLOCKERS: &[&str] = &[
 const PT_A_TIME_NEXT_BLOCKERS: &[&str] = &["de", "do", "da", "dos", "das", "para", "ou", "a", "e"];
 
 pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFinding> {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return Vec::new();
-    }
+    let folded = CaseFolded::new(para_text);
     let is_pt = is_portuguese(lang);
     let (patterns, guarded) = if is_pt {
         (PT_PATTERNS, PT_GUARDED_PATTERNS)
@@ -5832,12 +5830,12 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
     };
     let mut out = Vec::new();
     for pattern in patterns {
-        scan_pattern(para_text, &lower, pattern, &[], &[], &mut out);
+        scan_pattern(para_text, &folded, pattern, &[], &[], &mut out);
     }
     for item in guarded {
         scan_pattern(
             para_text,
-            &lower,
+            &folded,
             &item.pattern,
             item.blocked_if_preceded_by,
             item.blocked_if_followed_by,
@@ -5845,20 +5843,21 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
         );
     }
     if is_pt {
-        check_pt_end_of_question(para_text, &lower, &mut out);
-        check_pt_elapsed_time_a(para_text, &lower, &mut out);
+        check_pt_end_of_question(para_text, &folded, &mut out);
+        check_pt_elapsed_time_a(para_text, &folded, &mut out);
     }
     out
 }
 
 fn scan_pattern(
     para_text: &str,
-    lower: &str,
+    folded: &CaseFolded,
     pattern: &ContextualPattern,
     blocked_if_preceded_by: &[&str],
     blocked_if_followed_by: &[&str],
     out: &mut Vec<RawFinding>,
 ) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(pattern.needle)) {
         let start = cursor + rel;
@@ -5875,11 +5874,12 @@ fn scan_pattern(
         {
             let target_start = start + sub_rel;
             let target_end = target_start + pattern.target_sub.len();
-            if let Some(orig) = para_text.get(target_start..target_end)
+            if let Some((orig_start, orig_end, orig)) =
+                folded.map_slice(para_text, target_start, target_end)
                 && !out.iter().any(|existing| {
                     existing.rule_id == "contextual.confusable"
-                        && existing.rel_start == target_start
-                        && existing.rel_end == target_end
+                        && existing.rel_start == orig_start
+                        && existing.rel_end == orig_end
                 })
             {
                 let replacement = match_case(orig, pattern.replacement);
@@ -5888,8 +5888,8 @@ fn scan_pattern(
                     category: IssueCategory::SpellingAndGrammar,
                     severity: Severity::Warning,
                     confidence: Confidence::High,
-                    rel_start: target_start,
-                    rel_end: target_end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: pattern.title.to_owned(),
                     explanation: pattern.explanation.to_owned(),
                     replacements: vec![Replacement::new(replacement)],
@@ -5900,14 +5900,16 @@ fn scan_pattern(
     }
 }
 
-fn check_pt_end_of_question(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_pt_end_of_question(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     for (needle, target_sub) in [("porque?", "porque"), ("por que?", "por que")] {
         let mut cursor = 0usize;
         while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(needle)) {
             let start = cursor + rel;
             let target_end = start + target_sub.len();
             if left_boundary(lower, start)
-                && let Some(orig) = para_text.get(start..target_end)
+                && let Some((orig_start, orig_end, orig)) =
+                    folded.map_slice(para_text, start, target_end)
             {
                 let replacement = match_case(orig, "por quê");
                 out.push(RawFinding {
@@ -5915,8 +5917,8 @@ fn check_pt_end_of_question(para_text: &str, lower: &str, out: &mut Vec<RawFindi
                     category: IssueCategory::SpellingAndGrammar,
                     severity: Severity::Warning,
                     confidence: Confidence::High,
-                    rel_start: start,
-                    rel_end: target_end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: "Uso de por quê".to_owned(),
                     explanation: "Em fim de frase antes de ponto de interrogação, use `por quê`."
                         .to_owned(),
@@ -5935,8 +5937,8 @@ struct SpaceToken<'a> {
     ends_clause: bool,
 }
 
-fn check_pt_elapsed_time_a(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
-    let tokens = space_tokens(lower);
+fn check_pt_elapsed_time_a(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let tokens = space_tokens(folded.as_str());
     for (idx, t0) in tokens.iter().enumerate() {
         if t0.word != "a" || t0.ends_clause {
             continue;
@@ -5955,14 +5957,14 @@ fn check_pt_elapsed_time_a(para_text: &str, lower: &str, out: &mut Vec<RawFindin
         if !has_atras && is_pt_time_a_blocked(&tokens, idx, next_opt) {
             continue;
         }
-        if let Some(orig) = para_text.get(t0.start..t0.end) {
+        if let Some((orig_start, orig_end, orig)) = folded.map_slice(para_text, t0.start, t0.end) {
             out.push(RawFinding {
                 rule_id: "contextual.confusable",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: t0.start,
-                rel_end: t0.end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Confusão a/há".to_owned(),
                 explanation: "Use o verbo `há` para indicar tempo decorrido.".to_owned(),
                 replacements: vec![Replacement::new(match_case(orig, "há"))],

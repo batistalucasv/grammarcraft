@@ -295,13 +295,87 @@ fn show_tone_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     let tone = app.tone_profile();
     if tone.dominant.is_empty() {
         ui.label("Write at least a sentence to detect dominant tones.");
-        return;
+    } else {
+        for signal in &tone.dominant {
+            show_tone_signal(app, ui, signal);
+            ui.add_space(app.colors.space_inline);
+        }
     }
 
-    for signal in &tone.dominant {
-        show_tone_signal(app, ui, signal);
-        ui.add_space(app.colors.space_inline);
+    ui.add_space(app.colors.space_section);
+    Divider::horizontal().show(ui);
+    show_clarity_tone_section(app, ui);
+}
+
+fn show_clarity_tone_section(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
+    ui.heading("Clarity & Tone");
+    ui.small("Optional off-hot-path clarity, tone, formality, and regional checks.");
+    Checkbox::new(Bind::bound(&mut app.clarity_include_regional))
+        .label("Regional variants (PT-BR / PT-PT)")
+        .show(ui);
+    ui.add_space(app.colors.space_tight);
+    let has_doc = !app.session.doc().is_empty();
+    if primary_button(ui, "Analyze Clarity & Tone", has_doc).clicked() {
+        app.run_clarity_tone_analysis();
     }
+    let Some(view) = app.clarity_tone_view.clone() else {
+        return;
+    };
+    ui.add_space(app.colors.space_inline);
+    Badge::new(format!(
+        "{} finding(s) ({})",
+        view.issues.len(),
+        view.language
+    ))
+    .variant(Variant::look(Emphasis::Soft, Tone::Info))
+    .show(ui);
+    if view.issues.is_empty() {
+        ui.label("No clarity or tone suggestions found.");
+        return;
+    }
+    for (idx, item) in view.issues.iter().enumerate() {
+        ui.add_space(app.colors.space_tight);
+        show_clarity_tone_card(app, ui, idx, item);
+    }
+}
+
+fn show_clarity_tone_card(
+    app: &mut GrammarCraftApp,
+    ui: &mut egui::Ui,
+    idx: usize,
+    item: &crate::state::ClarityToneItem,
+) {
+    egui::Frame::group(ui.style())
+        .fill(app.colors.bg_raised)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                Badge::new(item.category.clone())
+                    .variant(Variant::look(Emphasis::Soft, Tone::Info))
+                    .show(ui);
+                if craft_button(ui, format!("Select `{}`", item.excerpt), true).clicked() {
+                    app.select_tone_span((item.start, item.end));
+                }
+            });
+            ui.strong(&item.title);
+            if !item.explanation.is_empty() {
+                ui.label(&item.explanation);
+            }
+            if !item.replacements.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for (rep_idx, rep) in item.replacements.iter().take(3).enumerate() {
+                        let btn = if rep_idx == 0 {
+                            primary_button(ui, format!("Apply: {rep}"), true)
+                        } else {
+                            craft_button(ui, rep.clone(), true)
+                        };
+                        if btn.clicked() {
+                            app.apply_clarity_tone_replacement(idx, rep_idx);
+                        }
+                    }
+                });
+            }
+        });
 }
 
 fn show_tone_signal(app: &mut GrammarCraftApp, ui: &mut egui::Ui, signal: &ToneSignal) {
@@ -667,19 +741,16 @@ fn show_ai_assist_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     if selected_profile != original_profile {
         app.set_local_model_profile(selected_profile);
     }
-    let engines = app.session.local_engines();
-    let runtime_note = if selected_profile == grammarcraft_engine::LocalModelProfile::Deterministic
-    {
-        "Runtime: Deterministic Rust rules (active)"
-    } else if engines.is_empty() {
-        "Runtime: Weights not downloaded yet (deterministic fallback active)"
-    } else {
-        "Runtime: Local RTen ONNX weights active"
-    };
+    let runtime_note = runtime_status_note(&app.session);
     ui.small(selected_profile.estimated_footprint());
     ui.small(runtime_note);
 
     ui.add_space(app.colors.space_inline);
+    Divider::horizontal().show(ui);
+    show_deterministic_rewrite_section(app, ui);
+
+    ui.add_space(app.colors.space_inline);
+    Divider::horizontal().show(ui);
     ui.label("Instruction / Draft Prompt");
     TextField::new(
         "AI Instruction or Prompt",
@@ -712,41 +783,116 @@ fn show_ai_assist_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     });
 
     if let Some(proposal) = app.session.pending_ai_proposal().cloned() {
-        ui.add_space(app.colors.space_row);
-        Divider::horizontal().show(ui);
-        ui.strong(format!(
-            "Staged {} Proposal ({})",
-            proposal.mode.label(),
-            proposal.provider_label
-        ));
+        show_pending_ai_proposal(app, ui, &proposal);
+    }
+}
+
+pub(crate) fn runtime_status_note(session: &grammarcraft_engine::Session) -> String {
+    let specialists = session.loaded_onnx_specialists();
+    if !specialists.is_empty() {
+        return format!("Active ONNX: {}", specialists.join(", "));
+    }
+    let engines = session.local_engines();
+    if !engines.is_empty() {
+        return format!(
+            "Runtime: Local RTen ONNX weights active ({})",
+            engines.join(", ")
+        );
+    }
+    if session.gector_is_quantized() {
+        return "Runtime: Built-in INT8 GECToR tagger active".to_owned();
+    }
+    if session.has_gector_tagger() {
+        return "Runtime: Local FP32 GECToR tagger active".to_owned();
+    }
+    if session.selected_model_profile() == grammarcraft_engine::LocalModelProfile::Deterministic {
+        "Runtime: Deterministic Rust rules (active)".to_owned()
+    } else {
+        "Runtime: Weights not downloaded yet (deterministic fallback active)".to_owned()
+    }
+}
+
+fn show_deterministic_rewrite_section(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
+    ui.strong("Deterministic Rewrite");
+    let has_doc = !app.session.doc().is_empty();
+    ui.horizontal_wrapped(|ui| {
+        if primary_button(ui, "Rewrite", has_doc).clicked() {
+            app.run_deterministic_rewrite();
+        }
+        if !app.rewrite_proposals.is_empty() {
+            Badge::new(format!("{} suggestion(s)", app.rewrite_proposals.len()))
+                .variant(Variant::look(Emphasis::Soft, Tone::Info))
+                .show(ui);
+        }
+    });
+    let proposals = app.rewrite_proposals.clone();
+    for (idx, proposal) in proposals.iter().enumerate() {
+        ui.add_space(app.colors.space_tight);
         egui::Frame::group(ui.style())
             .fill(app.colors.bg_raised)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    for hunk in &proposal.hunks {
-                        match hunk.op {
-                            AiDiffOp::Equal => {
-                                ui.label(&hunk.text);
-                            }
-                            AiDiffOp::Insert => {
-                                ui.colored_label(app.colors.status_good, format!("+{}", hunk.text));
-                            }
-                            AiDiffOp::Delete => {
-                                ui.colored_label(app.colors.status_bad, format!("-{}", hunk.text));
-                            }
-                        }
+                    if proposal.savings_chars > 0 {
+                        Badge::new(format!("-{} chars", proposal.savings_chars))
+                            .variant(Variant::look(Emphasis::Soft, Tone::Info))
+                            .show(ui);
+                    }
+                    ui.small(&proposal.reason);
+                });
+                ui.label(format!("Before: {}", proposal.original));
+                ui.strong(format!("After: {}", proposal.rewritten));
+                ui.horizontal_wrapped(|ui| {
+                    if primary_button(ui, format!("Apply Rewrite #{}", idx + 1), true).clicked() {
+                        app.apply_rewrite_proposal(idx);
+                    }
+                    if craft_button(ui, format!("Select Rewrite #{}", idx + 1), true).clicked() {
+                        app.select_tone_span((proposal.start, proposal.end));
                     }
                 });
             });
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Apply AI Proposal", true).clicked() {
-                app.apply_ai_proposal();
-            }
-            if craft_button(ui, "Discard Proposal", true).clicked() {
-                app.discard_ai_proposal();
-            }
-        });
     }
+}
+
+fn show_pending_ai_proposal(
+    app: &mut GrammarCraftApp,
+    ui: &mut egui::Ui,
+    proposal: &grammarcraft_core::AiProposal,
+) {
+    ui.add_space(app.colors.space_row);
+    Divider::horizontal().show(ui);
+    ui.strong(format!(
+        "Staged {} Proposal ({})",
+        proposal.mode.label(),
+        proposal.provider_label
+    ));
+    egui::Frame::group(ui.style())
+        .fill(app.colors.bg_raised)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for hunk in &proposal.hunks {
+                    match hunk.op {
+                        AiDiffOp::Equal => {
+                            ui.label(&hunk.text);
+                        }
+                        AiDiffOp::Insert => {
+                            ui.colored_label(app.colors.status_good, format!("+{}", hunk.text));
+                        }
+                        AiDiffOp::Delete => {
+                            ui.colored_label(app.colors.status_bad, format!("-{}", hunk.text));
+                        }
+                    }
+                }
+            });
+        });
+    ui.horizontal(|ui| {
+        if primary_button(ui, "Apply AI Proposal", true).clicked() {
+            app.apply_ai_proposal();
+        }
+        if craft_button(ui, "Discard Proposal", true).clicked() {
+            app.discard_ai_proposal();
+        }
+    });
 }
 
 fn show_citations_similarity_tab(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {

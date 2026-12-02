@@ -34,6 +34,7 @@ pub use ai::{
 };
 pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
+pub use gector_onnx::auto_discover_onnx_bundle;
 pub use grammarcraft_core::{IssueCategory, MAX_DOCUMENT_BYTES};
 pub use grammarcraft_rules::AnalysisReport;
 pub use grammarcraft_rules::clarity_tone::{ClarityToneOptions, ClarityToneReport};
@@ -312,6 +313,42 @@ impl Session {
             .values()
             .map(|s| format!("{} ({})", s.model_id(), s.lang()))
             .collect()
+    }
+
+    /// Loads configured PT-BR and EN-US ONNX specialist bundles without failing on
+    /// missing optional slots.
+    ///
+    /// Resolution order per slot:
+    /// 1. Explicit directory passed by caller (`onnx_pt_dir` / `onnx_en_dir`)
+    /// 2. Environment variable (`GRAMMARCRAFT_ONNX_PT_DIR` / `GRAMMARCRAFT_ONNX_EN_DIR`)
+    /// 3. XDG auto-discovery (`active-pt-br` / `active-en-us`) via [`auto_discover_onnx_bundle`]
+    ///
+    /// Returns the human-readable labels of all successfully loaded specialists.
+    pub fn load_configured_onnx_specialists(
+        &mut self,
+        onnx_pt_dir: Option<&std::path::Path>,
+        onnx_en_dir: Option<&std::path::Path>,
+    ) -> Vec<String> {
+        let mut loaded = Vec::new();
+        let slots = [
+            (onnx_pt_dir, "GRAMMARCRAFT_ONNX_PT_DIR", "active-pt-br"),
+            (onnx_en_dir, "GRAMMARCRAFT_ONNX_EN_DIR", "active-en-us"),
+        ];
+        for (explicit_dir, env_var, slot) in slots {
+            let candidate = resolve_onnx_slot_dir(explicit_dir, env_var, slot);
+            if let Some(dir) = candidate {
+                match self.load_onnx_specialist_bundle(&dir) {
+                    Ok(label) => loaded.push(label),
+                    Err(err) => {
+                        eprintln!(
+                            "warning: skipping ONNX specialist `{}`: {err}",
+                            dir.display()
+                        );
+                    }
+                }
+            }
+        }
+        loaded
     }
 
     fn merge_onnx_specialist_for(
@@ -715,6 +752,23 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+fn resolve_onnx_slot_dir(
+    explicit_dir: Option<&std::path::Path>,
+    env_var: &str,
+    slot: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(dir) = explicit_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    if let Ok(raw) = std::env::var(env_var) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(std::path::PathBuf::from(trimmed));
+        }
+    }
+    gector_onnx::auto_discover_onnx_bundle(slot)
+}
 
 fn lang_family_key(lang: &str) -> &str {
     let low = lang.trim();

@@ -15,6 +15,9 @@ pub struct LaunchArgs {
     pub control: ControlOptions,
     pub read_root: Option<PathBuf>,
     pub write_root: Option<PathBuf>,
+    pub onnx_pt_dir: Option<PathBuf>,
+    pub onnx_en_dir: Option<PathBuf>,
+    pub model_file: Option<PathBuf>,
     pub files: Vec<String>,
     pub quick_review: bool,
     pub overlay: bool,
@@ -29,61 +32,8 @@ pub fn parse_launch_args(raw: &[String]) -> Result<LaunchArgs, (i32, String)> {
     let mut flags = ControlOptions::default();
     let mut i = 0usize;
     while let Some(arg) = raw.get(i) {
-        match arg.as_str() {
-            "--help" | "-h" => parsed.help = true,
-            "--version" | "-V" => parsed.version = true,
-            "--quick-review" => parsed.quick_review = true,
-            "--overlay" => parsed.overlay = true,
-            "--from-clipboard" => parsed.from_clipboard = true,
-            "--text" => {
-                let val = next_arg(raw, &mut i, "--text")?;
-                parsed.initial_text = Some(val.to_owned());
-            }
-            other if other.starts_with("--text=") => {
-                parsed.initial_text = Some(other.trim_start_matches("--text=").to_owned());
-            }
-            "--file" => {
-                let val = next_arg(raw, &mut i, "--file")?;
-                parsed.files.push(val.to_owned());
-            }
-            other if other.starts_with("--file=") => {
-                parsed
-                    .files
-                    .push(other.trim_start_matches("--file=").to_owned());
-            }
-            "--control" => {
-                let val = next_arg(raw, &mut i, "--control")?;
-                let port = control_port(val).map_err(|_| {
-                    (
-                        USAGE_EXIT_CODE,
-                        format!("error: invalid value '{val}' for '--control <PORT>'"),
-                    )
-                })?;
-                flags.port = Some(port);
-                flags.sources.port = Some(craft::automation::args::Source::Flag);
-            }
-            "--control-token" => {
-                let val = next_arg(raw, &mut i, "--control-token")?;
-                flags.token = Some(val.to_owned());
-                flags.sources.token = Some(craft::automation::args::Source::Flag);
-            }
-            "--control-token-file" => {
-                let val = next_arg(raw, &mut i, "--control-token-file")?;
-                flags.token_file = Some(PathBuf::from(val));
-                flags.sources.token_file = Some(craft::automation::args::Source::Flag);
-            }
-            "--automation-read-root" => {
-                let val = next_arg(raw, &mut i, "--automation-read-root")?;
-                parsed.read_root = Some(PathBuf::from(val));
-            }
-            "--automation-write-root" => {
-                let val = next_arg(raw, &mut i, "--automation-write-root")?;
-                parsed.write_root = Some(PathBuf::from(val));
-            }
-            other if other.starts_with('-') => {
-                return Err((USAGE_EXIT_CODE, format!("error: unknown flag `{other}`")));
-            }
-            file => parsed.files.push(file.to_owned()),
+        if !parse_model_flag(arg, raw, &mut i, &mut parsed)? {
+            parse_general_arg(arg, raw, &mut i, &mut parsed, &mut flags)?;
         }
         i += 1;
     }
@@ -97,6 +47,128 @@ pub fn parse_launch_args(raw: &[String]) -> Result<LaunchArgs, (i32, String)> {
         .map_err(|e| (USAGE_EXIT_CODE, format!("error: {e}")))?;
     parsed.control = resolved;
     Ok(parsed)
+}
+
+fn parse_model_flag(
+    arg: &str,
+    raw: &[String],
+    i: &mut usize,
+    parsed: &mut LaunchArgs,
+) -> Result<bool, (i32, String)> {
+    match arg {
+        "--onnx-pt-dir" => {
+            parsed.onnx_pt_dir = Some(non_empty_path(
+                next_arg(raw, i, "--onnx-pt-dir")?,
+                "--onnx-pt-dir",
+            )?);
+        }
+        other if other.starts_with("--onnx-pt-dir=") => {
+            parsed.onnx_pt_dir = Some(non_empty_path(
+                other.trim_start_matches("--onnx-pt-dir="),
+                "--onnx-pt-dir",
+            )?);
+        }
+        "--onnx-en-dir" => {
+            parsed.onnx_en_dir = Some(non_empty_path(
+                next_arg(raw, i, "--onnx-en-dir")?,
+                "--onnx-en-dir",
+            )?);
+        }
+        other if other.starts_with("--onnx-en-dir=") => {
+            parsed.onnx_en_dir = Some(non_empty_path(
+                other.trim_start_matches("--onnx-en-dir="),
+                "--onnx-en-dir",
+            )?);
+        }
+        "--model-file" => {
+            parsed.model_file = Some(non_empty_path(
+                next_arg(raw, i, "--model-file")?,
+                "--model-file",
+            )?);
+        }
+        other if other.starts_with("--model-file=") => {
+            parsed.model_file = Some(non_empty_path(
+                other.trim_start_matches("--model-file="),
+                "--model-file",
+            )?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_general_arg(
+    arg: &str,
+    raw: &[String],
+    i: &mut usize,
+    parsed: &mut LaunchArgs,
+    flags: &mut ControlOptions,
+) -> Result<(), (i32, String)> {
+    match arg {
+        "--help" | "-h" => parsed.help = true,
+        "--version" | "-V" => parsed.version = true,
+        "--quick-review" => parsed.quick_review = true,
+        "--overlay" => parsed.overlay = true,
+        "--from-clipboard" => parsed.from_clipboard = true,
+        "--text" => {
+            let val = next_arg(raw, i, "--text")?;
+            parsed.initial_text = Some(val.to_owned());
+        }
+        other if other.starts_with("--text=") => {
+            parsed.initial_text = Some(other.trim_start_matches("--text=").to_owned());
+        }
+        "--file" => {
+            let val = next_arg(raw, i, "--file")?;
+            parsed.files.push(val.to_owned());
+        }
+        other if other.starts_with("--file=") => {
+            parsed
+                .files
+                .push(other.trim_start_matches("--file=").to_owned());
+        }
+        "--control" => {
+            let val = next_arg(raw, i, "--control")?;
+            let port = control_port(val).map_err(|_| {
+                (
+                    USAGE_EXIT_CODE,
+                    format!("error: invalid value '{val}' for '--control <PORT>'"),
+                )
+            })?;
+            flags.port = Some(port);
+            flags.sources.port = Some(craft::automation::args::Source::Flag);
+        }
+        "--control-token" => {
+            let val = next_arg(raw, i, "--control-token")?;
+            flags.token = Some(val.to_owned());
+            flags.sources.token = Some(craft::automation::args::Source::Flag);
+        }
+        "--control-token-file" => {
+            let val = next_arg(raw, i, "--control-token-file")?;
+            flags.token_file = Some(PathBuf::from(val));
+            flags.sources.token_file = Some(craft::automation::args::Source::Flag);
+        }
+        "--automation-read-root" => {
+            let val = next_arg(raw, i, "--automation-read-root")?;
+            parsed.read_root = Some(PathBuf::from(val));
+        }
+        "--automation-write-root" => {
+            let val = next_arg(raw, i, "--automation-write-root")?;
+            parsed.write_root = Some(PathBuf::from(val));
+        }
+        other if other.starts_with('-') => {
+            return Err((USAGE_EXIT_CODE, format!("error: unknown flag `{other}`")));
+        }
+        file => parsed.files.push(file.to_owned()),
+    }
+    Ok(())
+}
+
+fn non_empty_path(raw: &str, flag: &str) -> Result<PathBuf, (i32, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err((USAGE_EXIT_CODE, format!("error: `{flag}` requires a value")));
+    }
+    Ok(PathBuf::from(trimmed))
 }
 
 fn next_arg<'a>(raw: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, (i32, String)> {
@@ -200,6 +272,7 @@ fn inspect_ui(app: &GrammarCraftApp) -> Value {
         "active_tab": tab,
         "score": app.writing_score().score,
         "issue_count": app.issues().len(),
+        "onnx_specialists": app.session.loaded_onnx_specialists(),
         "can_undo": app.session.can_undo(),
         "can_redo": app.session.can_redo(),
     })

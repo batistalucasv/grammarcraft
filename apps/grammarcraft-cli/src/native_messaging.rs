@@ -15,8 +15,14 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "review.apply_all",
     "review.check",
     "review.clarity_tone",
+    "review.rewrite",
     "ai.selectModel",
     "review.dismiss",
+    "dict.add",
+    "dict.remove",
+    "style.preset",
+    "style.export",
+    "style.import",
     "stats.measure",
     "translate.configure",
     "translate.live",
@@ -241,5 +247,103 @@ mod tests {
             replies[6]["result"]["translated_text"],
             "Hello, good morning."
         );
+    }
+
+    #[test]
+    fn allows_dict_rewrite_and_style_commands_over_framed_protocol() {
+        let mut incoming = Vec::new();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 10, "command": "dict.add", "params": { "word": "GrammarCraft" } }),
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &json!({
+                "id": 11,
+                "command": "review.rewrite",
+                "params": {
+                    "text": "Tendo em vista que o prazo acabou, precisamos reagendar.",
+                    "lang": "auto"
+                }
+            }),
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 12, "command": "style.preset", "params": { "preset": "concise" } }),
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 13, "command": "style.export", "params": {} }),
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 14, "command": "dict.remove", "params": { "word": "GrammarCraft" } }),
+        )
+        .unwrap();
+
+        let mut reader = Cursor::new(incoming);
+        let mut out = Vec::new();
+        serve_stream(&mut reader, &mut out).expect("serve stream completes cleanly on EOF");
+
+        let mut reply_reader = Cursor::new(out);
+        let mut replies = Vec::<Value>::new();
+        while let Some(raw) = read_frame(&mut reply_reader).expect("valid outbound frame") {
+            replies.push(serde_json::from_slice(&raw).expect("valid JSON"));
+        }
+
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[0]["id"], 10);
+        assert_eq!(replies[0]["ok"], true);
+        assert_eq!(replies[0]["result"]["added"], true);
+        assert_eq!(replies[0]["result"]["count"], 1);
+
+        assert_eq!(replies[1]["id"], 11);
+        assert_eq!(replies[1]["ok"], true);
+        assert_eq!(replies[1]["result"]["language"], "pt-BR");
+        assert_eq!(
+            replies[1]["result"]["proposals"][0]["rewritten"],
+            "Porque o prazo acabou, precisamos reagendar."
+        );
+
+        assert_eq!(replies[2]["id"], 12);
+        assert_eq!(replies[2]["ok"], true);
+
+        assert_eq!(replies[3]["id"], 13);
+        assert_eq!(replies[3]["ok"], true);
+        let exported_json = replies[3]["result"]["json"]
+            .as_str()
+            .expect("exported style guide json");
+        assert!(!exported_json.is_empty());
+
+        assert_eq!(replies[4]["id"], 14);
+        assert_eq!(replies[4]["ok"], true);
+        assert_eq!(replies[4]["result"]["removed"], true);
+        assert_eq!(replies[4]["result"]["count"], 0);
+
+        // Roundtrip style.import with the exported inline JSON payload.
+        let mut import_in = Vec::new();
+        write_frame(
+            &mut import_in,
+            &json!({
+                "id": 15,
+                "command": "style.import",
+                "params": { "json": exported_json }
+            }),
+        )
+        .unwrap();
+        let mut import_reader = Cursor::new(import_in);
+        let mut import_out = Vec::new();
+        serve_stream(&mut import_reader, &mut import_out).expect("style.import stream succeeds");
+        let mut import_reply_reader = Cursor::new(import_out);
+        let raw_import = read_frame(&mut import_reply_reader)
+            .expect("valid style.import frame")
+            .expect("one style.import reply");
+        let import_reply: Value = serde_json::from_slice(&raw_import).expect("valid json");
+        assert_eq!(import_reply["id"], 15);
+        assert_eq!(import_reply["ok"], true);
     }
 }

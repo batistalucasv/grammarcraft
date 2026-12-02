@@ -98,6 +98,11 @@ pub fn run_desktop_with(launch: control::LaunchArgs) -> eframe::Result {
             .with_quick_review(launch.quick_review)
             .with_overlay_mode(launch.overlay);
         app.session.enable_desktop_ai_storage();
+        app.load_startup_models(
+            launch.onnx_pt_dir.as_deref(),
+            launch.onnx_en_dir.as_deref(),
+            launch.model_file.as_deref(),
+        );
         apply_launch_args(&mut app, ctx, &launch);
         if let Some(port) = launch.control.port {
             let host = WindowHost::of(ctx);

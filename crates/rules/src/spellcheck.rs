@@ -5,6 +5,7 @@ use craft_proof::ProofLang;
 use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish};
 
 #[path = "pt_br_lexicon.rs"]
@@ -1011,10 +1012,8 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
 }
 
 fn check_en_grammar_phrases(para_text: &str, out: &mut Vec<RawFinding>) {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return;
-    }
+    let folded = CaseFolded::new(para_text);
+    let lower = folded.as_str();
     for &(needle, replacement, explanation) in EN_GRAMMAR_PHRASES {
         let mut cursor = 0usize;
         while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(needle)) {
@@ -1030,7 +1029,7 @@ fn check_en_grammar_phrases(para_text: &str, out: &mut Vec<RawFinding>) {
                 .is_none_or(|c| !c.is_alphanumeric());
             if left_ok
                 && right_ok
-                && let Some(orig) = para_text.get(start..end)
+                && let Some((orig_start, orig_end, orig)) = folded.map_slice(para_text, start, end)
             {
                 let cased = match_case(orig, replacement);
                 out.push(RawFinding {
@@ -1038,8 +1037,8 @@ fn check_en_grammar_phrases(para_text: &str, out: &mut Vec<RawFinding>) {
                     category: IssueCategory::SpellingAndGrammar,
                     severity: Severity::Warning,
                     confidence: Confidence::High,
-                    rel_start: start,
-                    rel_end: end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: "Grammar".to_owned(),
                     explanation: explanation.to_owned(),
                     replacements: vec![Replacement::new(cased)],
