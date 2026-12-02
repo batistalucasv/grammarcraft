@@ -116,7 +116,8 @@ async function analyzeWithNative(payload) {
     formality: payload.formality || "neutral",
   });
   const checkReply = await sendNativeCommand("review.check", {
-    lang: payload.lang || null,
+    language: payload.lang || "auto",
+    fast_only: payload.fast_only !== false,
   });
   if (!checkReply || !checkReply.ok) {
     throw new Error((checkReply && checkReply.error) || "Native review.check failed");
@@ -134,6 +135,13 @@ async function analyzeWithNative(payload) {
       rule_id: issue.rule_id,
       category: issue.category,
       severity: issue.severity,
+      source:
+        issue.source ||
+        (issue.rule_id === "model.gector.onnx" || issue.rule_id === "model.gector"
+          ? "model"
+          : issue.rule_id === "proof.spelling"
+            ? "spelling"
+            : "rule"),
       start: issue.span ? issue.span.start : 0,
       end: issue.span ? issue.span.end : 0,
       title: issue.title,

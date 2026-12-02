@@ -37,6 +37,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
 
 pub fn serve_stream<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Result<(), String> {
     let mut session = Session::new();
+    let _ = crate::api::load_configured_onnx_specialists(&mut session, None, None);
     while let Some(payload) = read_frame(reader)? {
         let reply = match serde_json::from_slice::<Value>(&payload) {
             Ok(msg) => dispatch_message(&mut session, &msg),

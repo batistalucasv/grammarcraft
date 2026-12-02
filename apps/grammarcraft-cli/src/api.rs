@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -60,24 +60,58 @@ enum ApiMode {
     Listen { addr: SocketAddr, token: String },
 }
 
-fn build_session(cfg: &ApiConfig) -> Result<Session, String> {
-    let mut session = Session::new();
+pub(crate) fn auto_discover_onnx_bundle(slot: &str) -> Option<PathBuf> {
+    if cfg!(test) || std::env::var("GRAMMARCRAFT_DISABLE_AUTO_MODELS").as_deref() == Ok("1") {
+        return None;
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    let candidate = base.join("grammarcraft").join("models").join(slot);
+    candidate
+        .join("gector_meta.json")
+        .is_file()
+        .then_some(candidate)
+}
+
+pub(crate) fn load_configured_onnx_specialists(
+    session: &mut Session,
+    explicit_pt: Option<&str>,
+    explicit_en: Option<&str>,
+) -> Result<(), String> {
     let env_pt = std::env::var("GRAMMARCRAFT_ONNX_PT_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty());
     let env_en = std::env::var("GRAMMARCRAFT_ONNX_EN_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    if let Some(dir) = cfg.onnx_pt_dir.as_deref().or(env_pt.as_deref()) {
+
+    if let Some(dir) = explicit_pt.or(env_pt.as_deref()) {
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading PT-BR ONNX specialist bundle `{dir}`: {e}"))?;
+    } else if let Some(dir) = auto_discover_onnx_bundle("active-pt-br") {
+        let _ = session.load_onnx_specialist_bundle(&dir);
     }
-    if let Some(dir) = cfg.onnx_en_dir.as_deref().or(env_en.as_deref()) {
+
+    if let Some(dir) = explicit_en.or(env_en.as_deref()) {
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading EN ONNX specialist bundle `{dir}`: {e}"))?;
+    } else if let Some(dir) = auto_discover_onnx_bundle("active-en-us") {
+        let _ = session.load_onnx_specialist_bundle(&dir);
     }
+    Ok(())
+}
+
+fn build_session(cfg: &ApiConfig) -> Result<Session, String> {
+    let mut session = Session::new();
+    load_configured_onnx_specialists(
+        &mut session,
+        cfg.onnx_pt_dir.as_deref(),
+        cfg.onnx_en_dir.as_deref(),
+    )?;
     let env_file = std::env::var("GRAMMARCRAFT_MODEL_FILE")
         .ok()
         .filter(|v| !v.trim().is_empty());
