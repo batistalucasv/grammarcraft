@@ -2303,3 +2303,205 @@ fn phase5_clarity_tone_module_is_decoupled_and_off_realtime_hot_path() {
     assert!(off.issues.is_empty());
     assert!(off.tone.dominant.is_empty());
 }
+
+#[test]
+fn hostile_inputs_never_panic_across_all_languages() {
+    use grammarcraft_core::CoreError;
+
+    use crate::suggest_rewrites;
+
+    let huge_ascii_token = "a".repeat(512);
+    let huge_accented_token = "É".repeat(400);
+    let unspaced_1000 = "palavralonga".repeat(84);
+    let unspaced_casefold_1000 = "İẞKa".repeat(250);
+
+    let hostile_inputs: Vec<&str> = vec![
+        "",
+        "   \t\n\r\n   ",
+        "Hello\0world\0this\0is\0null.",
+        "\u{202e}This is RTL override \u{202e}text in order to test.",
+        "Cafe\u{0301} na\u{0308}o e\u{0301} combina\u{0327}o\u{0303}es com acento\u{0301}.",
+        "İstanbul ẞtrasse Kelvin İNFO ẞ K in order to test com o intuito de.",
+        "Ship 🚀🔥✨ tomorrow 👨‍👩‍👧‍👦🎉 with team 💻 in order to win!",
+        "Check https://example.com/a/b?x=1&y=2#top and user+tag@sub.example.org today.",
+        "Wait..........!!!!!!??????------;;;;;;::::::,,,,,,",
+        huge_ascii_token.as_str(),
+        huge_accented_token.as_str(),
+        unspaced_1000.as_str(),
+        unspaced_casefold_1000.as_str(),
+        "\u{202e}İẞK\0Cafe\u{0301} 🚀 https://a.b/c ..... a gente vamos in order to!",
+    ];
+
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+    let goals = WritingGoals::default();
+
+    for lang in ["en-US", "pt-BR", "es-ES"] {
+        let mut engine = AnalysisEngine::new();
+
+        // Empty Document::new() must also analyze cleanly with zero issues.
+        let empty_doc = Document::new();
+        let empty_report = engine
+            .analyze(&empty_doc, Some(lang), goals, &dict, &ignored, &guide)
+            .expect("empty document analysis must succeed");
+        assert!(empty_report.issues.is_empty());
+
+        for input in &hostile_inputs {
+            let rewrites = suggest_rewrites(input, lang);
+            for proposal in &rewrites.proposals {
+                assert!(
+                    proposal.start <= proposal.end && proposal.end <= input.len(),
+                    "invalid rewrite byte span {}..{} for len {} (lang={lang})",
+                    proposal.start,
+                    proposal.end,
+                    input.len()
+                );
+                assert!(
+                    input.is_char_boundary(proposal.start) && input.is_char_boundary(proposal.end),
+                    "non-UTF8 rewrite boundary {}..{} (lang={lang})",
+                    proposal.start,
+                    proposal.end
+                );
+                assert!(proposal.char_start <= proposal.char_end);
+            }
+
+            let mut doc = Document::new();
+            let set_res = doc.set_text(input);
+            if input.trim().is_empty() {
+                assert!(
+                    matches!(set_res, Err(CoreError::EmptyText)),
+                    "blank input must return EmptyText"
+                );
+                continue;
+            }
+            set_res.expect("non-blank hostile input should load into Document");
+
+            let full_report = engine
+                .analyze(&doc, Some(lang), goals, &dict, &ignored, &guide)
+                .expect("analyze must not error on hostile input");
+            let fast_report = engine
+                .analyze_fast(&doc, Some(lang), goals, &dict, &ignored, &guide)
+                .expect("analyze_fast must not error on hostile input");
+
+            for report in [&full_report, &fast_report] {
+                for issue in &report.issues {
+                    let start = issue.span.start();
+                    let end = issue.span.end();
+                    assert!(
+                        start <= end && end <= doc.text().len(),
+                        "out-of-bounds TextSpan {start}..{end} for len {} (lang={lang}, rule={})",
+                        doc.text().len(),
+                        issue.rule_id
+                    );
+                    assert!(
+                        doc.text().is_char_boundary(start) && doc.text().is_char_boundary(end),
+                        "non-UTF8 TextSpan boundary {start}..{end} (lang={lang}, rule={})",
+                        issue.rule_id
+                    );
+                    assert!(
+                        issue.span.slice(doc.text()).is_ok(),
+                        "TextSpan::slice failed for {start}..{end} (lang={lang}, rule={})",
+                        issue.rule_id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn multi_paragraph_realistic_document_analyzes_within_latency_budget() {
+    use std::time::{Duration, Instant};
+
+    let document_text = [
+        "Nos fomos a reuniao ontem com o intuito de revisar o relatorio final. \
+         A gente vamos entregar tudo amanha sem atraso.",
+        "A equipe de engenharia concluiu a migração dos bancos de dados sem interrupções para os clientes. \
+         Todos os indicadores de desempenho permaneceram estáveis durante a janela de manutenção.",
+        "Voce nao precisa enviar os documento antes da aprovacao. \
+         Houveram muitos problemas sobre o novo cronograma do projeto.",
+        "Teh quarterly report was reviewed in order to finalize the release notes. \
+         Their going to deploy the update before noon.",
+        "Our engineering team completed the migration smoothly and verified every automated check across all environments. \
+         Telemetry shows steady latency and zero elevated error rates.",
+        "Please review the the draft carefully before publishing it to customers. \
+         The server was restarted by the operator to resolve the timeout.",
+    ]
+    .join("\n\n");
+
+    assert_eq!(document_text.split("\n\n").count(), 6);
+
+    let mut doc = Document::new();
+    doc.set_text(&document_text)
+        .expect("realistic 6-paragraph document is valid");
+    let dict = PersonalDictionary::new();
+    let ignored = IgnoredIssueSet::new();
+    let guide = StyleGuide::new();
+    let goals = WritingGoals::default();
+
+    let mut engine = AnalysisEngine::new();
+
+    // 1. Cold PT-BR pass across all 6 paragraphs.
+    let cold_start = Instant::now();
+    let cold_pt = engine
+        .analyze(&doc, Some("pt-BR"), goals, &dict, &ignored, &guide)
+        .expect("cold PT-BR analysis succeeds");
+    let cold_elapsed = cold_start.elapsed();
+
+    assert!(
+        cold_elapsed < Duration::from_secs(5),
+        "cold 6-paragraph analysis exceeded latency budget: {cold_elapsed:?}"
+    );
+    assert!(
+        !cold_pt.issues.is_empty(),
+        "expected issues in multi-paragraph document with deliberate errors"
+    );
+    for issue in &cold_pt.issues {
+        assert!(issue.span.slice(doc.text()).is_ok());
+    }
+    let pt_cold_misses = engine.cache_misses();
+    assert!(
+        pt_cold_misses >= 6,
+        "expected at least 6 sentence cache misses across 6 paragraphs, got {pt_cold_misses}"
+    );
+    assert_eq!(engine.cache_hits(), 0);
+
+    // 2. Warm second pass must hit sentence cache cleanly and match exact output.
+    let warm_start = Instant::now();
+    let warm_pt = engine
+        .analyze(&doc, Some("pt-BR"), goals, &dict, &ignored, &guide)
+        .expect("warm PT-BR analysis succeeds");
+    let warm_elapsed = warm_start.elapsed();
+
+    assert!(
+        warm_elapsed < Duration::from_secs(2),
+        "warm 6-paragraph analysis exceeded latency budget: {warm_elapsed:?}"
+    );
+    assert_eq!(warm_pt, cold_pt);
+    assert!(engine.cache_hits() > 0);
+    assert_eq!(engine.cache_hits(), pt_cold_misses);
+    assert_eq!(engine.cache_misses(), pt_cold_misses);
+
+    // 3. Cold + warm EN-US pass on the same 6-paragraph document.
+    let en_cold_start = Instant::now();
+    let cold_en = engine
+        .analyze(&doc, Some("en-US"), goals, &dict, &ignored, &guide)
+        .expect("cold EN-US analysis succeeds");
+    let en_cold_elapsed = en_cold_start.elapsed();
+    assert!(
+        en_cold_elapsed < Duration::from_secs(5),
+        "cold EN-US 6-paragraph analysis exceeded latency budget: {en_cold_elapsed:?}"
+    );
+    assert!(!cold_en.issues.is_empty());
+    let misses_after_en_cold = engine.cache_misses();
+    assert!(misses_after_en_cold > pt_cold_misses);
+
+    let hits_before_en_warm = engine.cache_hits();
+    let warm_en = engine
+        .analyze(&doc, Some("en-US"), goals, &dict, &ignored, &guide)
+        .expect("warm EN-US analysis succeeds");
+    assert_eq!(warm_en, cold_en);
+    assert!(engine.cache_hits() > hits_before_en_warm);
+    assert_eq!(engine.cache_misses(), misses_after_en_cold);
+}

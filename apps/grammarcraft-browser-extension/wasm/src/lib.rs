@@ -18,6 +18,9 @@ use grammarcraft_rules::clarity_tone::{ClarityToneAnalyzer, ClarityToneOptions};
 use grammarcraft_rules::gector_model::QuantizedGectorTagger;
 use serde::{Deserialize, Serialize};
 
+const MAX_PERSONAL_DICTIONARY_ENTRIES: usize = 2_000;
+const MAX_REQUEST_ENVELOPE_BYTES: usize = 131_072;
+
 #[derive(Debug, Deserialize)]
 struct AnalyzeRequest {
     text: String,
@@ -41,6 +44,8 @@ struct AnalyzeRequest {
     offset: usize,
     #[serde(default)]
     char_offset: usize,
+    #[serde(default)]
+    personal_dictionary: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,13 +137,22 @@ fn detect_language(text: &str) -> &'static str {
     let mut es_score = lower.chars().filter(|c| es_chars.contains(c)).count() * 3;
     for word in lower.split(|c: char| !c.is_alphabetic()) {
         match word {
-            "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
-            | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
-            | "projeto" | "documento" | "reunião" | "como" | "nós" | "estamos" | "aqui"
-            | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também" | "então"
-            | "quando" => pt_score += 2,
-            "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
-            | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
+            "não" | "nao" | "você" | "voce" | "vocês" | "voces" | "para" | "com" | "sem"
+            | "mais" | "mas" | "anos" | "ficou" | "vez" | "claro" | "obrigado" | "obrigada"
+            | "olá" | "hoje" | "tudo" | "bem" | "projeto" | "documento" | "documentos"
+            | "reunião" | "reuniao" | "como" | "nós" | "nos" | "estamos" | "estou" | "estão"
+            | "estao" | "aqui" | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito"
+            | "também" | "tambem" | "então" | "entao" | "quando" | "foram" | "ontem" | "tarde"
+            | "enviados" | "vai" | "vamos" | "amanhã" | "amanha" | "revisar" | "relatório"
+            | "relatorio" | "contrato" | "porque" | "uma" | "uns" | "umas" | "dos" | "das"
+            | "na" | "nas" | "ao" | "aos" | "pelo" | "pela" | "pelos" | "pelas" | "ela" | "ele"
+            | "eles" | "elas" | "foi" | "que" | "seu" | "sua" | "seus" | "suas" | "meu"
+            | "minha" | "sempre" | "nunca" | "agora" | "depois" | "antes" | "escola"
+            | "trabalho" | "chegou" | "aluno" | "alunos" | "atrasado" | "em" | "por" | "sobre"
+            | "entre" | "desde" | "até" | "ate" | "ainda" | "tem" | "têm" | "tenho" | "fazer"
+            | "feito" | "pode" | "podem" | "preciso" | "precisa" | "precisamos" => pt_score += 2,
+            "está" | "pero" | "muy" | "años" | "gracias" | "hola" | "cambios" | "conclusión"
+            | "evaluación" | "hacia" | "afuera" => es_score += 2,
             _ => {}
         }
     }
@@ -149,6 +163,18 @@ fn detect_language(text: &str) -> &'static str {
     } else {
         "en-US"
     }
+}
+
+fn build_personal_dictionary(entries: &[String]) -> PersonalDictionary {
+    let mut dict = PersonalDictionary::new();
+    for raw in entries.iter().take(MAX_PERSONAL_DICTIONARY_ENTRIES) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let _ = dict.add(trimmed);
+    }
+    dict
 }
 
 fn cached_builtin_int8() -> QuantizedGectorTagger {
@@ -170,7 +196,7 @@ fn want_gector_int8(profile: Option<&str>) -> bool {
 
 /// Pure-Rust JSON analyzer used by both the `wasm32` ABI and native unit tests.
 pub fn analyze_request_json(input: &str) -> String {
-    if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
+    if input.len() > MAX_DOCUMENT_BYTES + MAX_REQUEST_ENVELOPE_BYTES {
         return error_response("request exceeds maximum document bounds");
     }
     let req: AnalyzeRequest = match serde_json::from_str(input) {
@@ -186,6 +212,7 @@ pub fn analyze_request_json(input: &str) -> String {
         Some(explicit) => explicit,
     };
     let goals = parse_goals(&req);
+    let personal_dict = build_personal_dictionary(&req.personal_dictionary);
     let use_gector = want_gector_int8(req.model_profile.as_deref());
 
     static ENGINE_STATE: OnceLock<Mutex<AnalysisEngine>> = OnceLock::new();
@@ -210,7 +237,7 @@ pub fn analyze_request_json(input: &str) -> String {
             &doc,
             Some(resolved_lang),
             goals,
-            &PersonalDictionary::new(),
+            &personal_dict,
             &IgnoredIssueSet::new(),
             &StyleGuide::default(),
         )
@@ -219,7 +246,7 @@ pub fn analyze_request_json(input: &str) -> String {
             &doc,
             Some(resolved_lang),
             goals,
-            &PersonalDictionary::new(),
+            &personal_dict,
             &IgnoredIssueSet::new(),
             &StyleGuide::default(),
         )
@@ -358,6 +385,7 @@ pub fn analyze_clarity_tone_json(input: &str) -> String {
         model_profile: None,
         offset: req.offset,
         char_offset: req.char_offset,
+        personal_dictionary: Vec::new(),
     });
     let options = ClarityToneOptions {
         include_clarity: req.include_clarity,
@@ -624,8 +652,11 @@ mod wasm_abi {
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_clarity_tone_json, analyze_request_json, rewrite_request_json};
-    use serde_json::Value;
+    use super::{
+        MAX_PERSONAL_DICTIONARY_ENTRIES, analyze_clarity_tone_json, analyze_request_json,
+        build_personal_dictionary, detect_language, rewrite_request_json,
+    };
+    use serde_json::{Value, json};
 
     #[test]
     fn analyzes_english_and_portuguese_requests() {
@@ -745,5 +776,87 @@ mod tests {
                 .expect("proposals array")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn detect_language_recognizes_short_unaccented_pt_br_sentences() {
+        let short_pt = "Os aluno chegou atrasado na escola.";
+        assert_eq!(detect_language(short_pt), "pt-BR");
+
+        let out = analyze_request_json(
+            &json!({
+                "text": short_pt,
+                "lang": "auto",
+                "fast_only": true,
+            })
+            .to_string(),
+        );
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["language_tag"], "pt-BR");
+
+        assert_eq!(
+            detect_language("The team shipped the release yesterday."),
+            "en-US"
+        );
+        assert_eq!(detect_language("Muchas gracias por los cambios."), "es-ES");
+    }
+
+    #[test]
+    fn personal_dictionary_suppresses_spelling_issues_and_ignores_invalid_entries() {
+        let text = "Vamos revisar o proejto hoje.";
+
+        for fast_only in [true, false] {
+            let baseline = analyze_request_json(
+                &json!({
+                    "text": text,
+                    "lang": "pt-BR",
+                    "fast_only": fast_only,
+                })
+                .to_string(),
+            );
+            let baseline_parsed: Value = serde_json::from_str(&baseline).expect("valid baseline");
+            assert_eq!(baseline_parsed["ok"], true);
+            let baseline_issues = baseline_parsed["issues"].as_array().expect("issues array");
+            assert!(
+                baseline_issues.iter().any(|i| i["source"] == "spelling"
+                    && i["replacements"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|v| v == "projeto"))),
+                "expected spelling issue for `proejto` (fast_only={fast_only}): {baseline_parsed}"
+            );
+
+            let oversized = "x".repeat(300);
+            let suppressed = analyze_request_json(
+                &json!({
+                    "text": text,
+                    "lang": "pt-BR",
+                    "fast_only": fast_only,
+                    "personal_dictionary": ["", "   ", "Proejto", oversized, "bad\u{0000}word"],
+                })
+                .to_string(),
+            );
+            let suppressed_parsed: Value =
+                serde_json::from_str(&suppressed).expect("valid suppressed");
+            assert_eq!(suppressed_parsed["ok"], true);
+            let suppressed_issues = suppressed_parsed["issues"]
+                .as_array()
+                .expect("issues array");
+            assert!(
+                !suppressed_issues.iter().any(|i| i["source"] == "spelling"
+                    && i["replacements"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|v| v == "projeto"))),
+                "expected `proejto` spelling issue suppressed by personal_dictionary (fast_only={fast_only}): {suppressed_parsed}"
+            );
+        }
+
+        let many: Vec<String> = (0..(MAX_PERSONAL_DICTIONARY_ENTRIES + 250))
+            .map(|idx| format!("termo{idx}"))
+            .collect();
+        let dict = build_personal_dictionary(&many);
+        assert_eq!(dict.len(), MAX_PERSONAL_DICTIONARY_ENTRIES);
+        assert!(dict.contains("termo0"));
+        assert!(!dict.contains(&format!("termo{}", MAX_PERSONAL_DICTIONARY_ENTRIES + 10)));
     }
 }

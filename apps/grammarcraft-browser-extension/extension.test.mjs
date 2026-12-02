@@ -1,0 +1,740 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+import textUtils from "./lib/text_utils.js";
+
+const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const BACKGROUND_SRC = fs.readFileSync(path.join(EXT_DIR, "background.js"), "utf8");
+const CONTENT_SRC = fs.readFileSync(path.join(EXT_DIR, "content.js"), "utf8");
+const TEXT_UTILS_SRC = fs.readFileSync(path.join(EXT_DIR, "lib", "text_utils.js"), "utf8");
+
+function readJson(relPath) {
+  const abs = path.join(EXT_DIR, relPath);
+  return JSON.parse(fs.readFileSync(abs, "utf8"));
+}
+
+function assertFilesExist(relPaths, label) {
+  for (const rel of relPaths) {
+    const abs = path.join(EXT_DIR, rel);
+    assert.ok(fs.existsSync(abs), `${label}: referenced file must exist on disk: ${rel}`);
+  }
+}
+
+/**
+ * Creates an isolated VM harness for `background.js` with mocked WebExtension APIs,
+ * `fetch`, `WebAssembly.instantiate`, and native messaging.
+ */
+function createBackgroundHarness(options = {}) {
+  const storageState = { ...(options.storage || {}) };
+  const wasmCalls = [];
+  const fetchCalls = [];
+  const nativeCalls = [];
+  let messageListener = null;
+
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8");
+
+  function buildMockWasmExports() {
+    const buffer = new ArrayBuffer(256 * 1024);
+    const view = new Uint8Array(buffer);
+    let bump = 1024;
+
+    const alloc = (len) => {
+      const ptr = bump;
+      bump += len + 16;
+      return ptr;
+    };
+
+    const makeJsonExport = (name, handler) => (inPtr, inLen) => {
+      const reqStr = decoder.decode(view.slice(inPtr, inPtr + inLen));
+      const req = JSON.parse(reqStr);
+      wasmCalls.push({ exportName: name, payload: req });
+      const resObj = handler
+        ? handler(req)
+        : name === "gc_rewrite_json"
+          ? { ok: true, language: req.lang || "pt-BR", proposals: [] }
+          : {
+              ok: true,
+              language_tag: req.lang || "pt-BR",
+              score: 96,
+              word_count: 5,
+              flesch_reading_ease: 72.5,
+              model_profile: "gector-compact-int8",
+              gector_quantized: true,
+              issues: [],
+            };
+      const outBytes = encoder.encode(JSON.stringify(resObj));
+      const outPtr = alloc(outBytes.length);
+      view.set(outBytes, outPtr);
+      return (BigInt(outPtr) << 32n) | BigInt(outBytes.length);
+    };
+
+    return {
+      memory: { buffer },
+      gc_alloc: alloc,
+      gc_dealloc: () => {},
+      gc_analyze_json: makeJsonExport("gc_analyze_json", options.onWasmAnalyze),
+      gc_clarity_tone_json: makeJsonExport("gc_clarity_tone_json", options.onWasmClarityTone),
+      gc_rewrite_json: makeJsonExport("gc_rewrite_json", options.onWasmRewrite),
+    };
+  }
+
+  const mockWasmExports = options.wasmExports || buildMockWasmExports();
+
+  const mockBrowser = {
+    storage: {
+      local: {
+        async get(defaults) {
+          return { ...defaults, ...storageState };
+        },
+        async set(next) {
+          Object.assign(storageState, next);
+        },
+      },
+    },
+    runtime: {
+      lastError: null,
+      getURL(assetPath) {
+        return `moz-extension://test-id/${assetPath}`;
+      },
+      onMessage: {
+        addListener(fn) {
+          messageListener = fn;
+        },
+      },
+      sendNativeMessage(host, msg, cb) {
+        nativeCalls.push({ host, msg });
+        if (options.onNativeMessage) {
+          try {
+            const reply = options.onNativeMessage(msg, host);
+            mockBrowser.runtime.lastError = null;
+            cb(reply);
+          } catch (err) {
+            mockBrowser.runtime.lastError = { message: err.message };
+            cb(undefined);
+            mockBrowser.runtime.lastError = null;
+          }
+          return;
+        }
+        mockBrowser.runtime.lastError = null;
+        cb({ ok: true, result: {} });
+      },
+    },
+  };
+
+  const mockFetch = async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init });
+    if (String(url).startsWith("moz-extension://")) {
+      return {
+        ok: true,
+        status: 200,
+        async arrayBuffer() {
+          return new ArrayBuffer(8);
+        },
+      };
+    }
+    if (options.onFetch) {
+      return options.onFetch(String(url), init);
+    }
+    throw new Error(`Unexpected fetch to ${url}`);
+  };
+
+  const sandbox = {
+    browser: mockBrowser,
+    fetch: mockFetch,
+    WebAssembly: {
+      async instantiate() {
+        return { instance: { exports: mockWasmExports } };
+      },
+    },
+    TextEncoder,
+    TextDecoder,
+    URL,
+    AbortController,
+    Set,
+    Map,
+    BigInt,
+    Uint8Array,
+    setTimeout,
+    clearTimeout,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(BACKGROUND_SRC, ctx, { filename: "background.js" });
+  assert.equal(typeof messageListener, "function", "background.js must register onMessage listener");
+
+  return {
+    async send(message) {
+      const reply = await messageListener(message, {}, () => {});
+      return reply === undefined ? reply : JSON.parse(JSON.stringify(reply));
+    },
+    storageState,
+    wasmCalls,
+    fetchCalls,
+    nativeCalls,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Manifest structural validity & referenced files on disk
+// ---------------------------------------------------------------------------
+
+test("manifest.json (Firefox MV2) is structurally valid and all referenced source files exist", () => {
+  const mv2 = readJson("manifest.json");
+  assert.equal(mv2.manifest_version, 2);
+  assert.equal(typeof mv2.name, "string");
+  assert.equal(typeof mv2.version, "string");
+  assert.ok(Array.isArray(mv2.permissions) && mv2.permissions.includes("storage"));
+  assert.ok(Array.isArray(mv2.background?.scripts));
+  assert.deepEqual(mv2.background.scripts, ["background.js"]);
+  assert.equal(mv2.browser_action?.default_popup, "popup.html");
+  assert.ok(Array.isArray(mv2.content_scripts) && mv2.content_scripts.length >= 1);
+  assert.deepEqual(mv2.content_scripts[0].js, ["lib/text_utils.js", "content.js"]);
+  assert.deepEqual(mv2.content_scripts[0].css, ["content.css"]);
+  assert.ok(
+    Array.isArray(mv2.web_accessible_resources) &&
+      mv2.web_accessible_resources.includes("grammarcraft_wasm.wasm")
+  );
+  assert.ok(mv2.browser_specific_settings?.gecko?.id, "gecko.id must be configured for Firefox");
+
+  const referencedFiles = [
+    ...mv2.background.scripts,
+    mv2.browser_action.default_popup,
+    ...mv2.content_scripts.flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+  ];
+  assertFilesExist(referencedFiles, "manifest.json");
+});
+
+test("manifest.chromium-mv3.json (Chromium MV3) is structurally valid and all referenced source files exist", () => {
+  const mv3 = readJson("manifest.chromium-mv3.json");
+  assert.equal(mv3.manifest_version, 3);
+  assert.equal(mv3.name, "GrammarCraft");
+  assert.equal(mv3.background?.service_worker, "background.js");
+  assert.equal(mv3.background?.scripts, undefined, "MV3 must not use MV2 background.scripts");
+  assert.equal(mv3.browser_action, undefined, "MV3 must use action instead of browser_action");
+  assert.equal(mv3.action?.default_popup, "popup.html");
+  assert.ok(Array.isArray(mv3.permissions) && mv3.permissions.includes("storage"));
+  assert.ok(
+    !mv3.permissions.includes("<all_urls>"),
+    "MV3 must put <all_urls> in host_permissions, not permissions"
+  );
+  assert.ok(Array.isArray(mv3.host_permissions) && mv3.host_permissions.includes("<all_urls>"));
+  assert.ok(Array.isArray(mv3.content_scripts) && mv3.content_scripts.length >= 1);
+  assert.deepEqual(mv3.content_scripts[0].js, ["lib/text_utils.js", "content.js"]);
+  assert.deepEqual(mv3.content_scripts[0].css, ["content.css"]);
+
+  assert.ok(Array.isArray(mv3.web_accessible_resources) && mv3.web_accessible_resources.length >= 1);
+  const warEntry = mv3.web_accessible_resources[0];
+  assert.equal(typeof warEntry, "object");
+  assert.ok(Array.isArray(warEntry.resources) && warEntry.resources.includes("grammarcraft_wasm.wasm"));
+  assert.ok(Array.isArray(warEntry.matches) && warEntry.matches.includes("<all_urls>"));
+  assert.match(mv3.content_security_policy?.extension_pages || "", /'wasm-unsafe-eval'/);
+
+  const referencedFiles = [
+    mv3.background.service_worker,
+    mv3.action.default_popup,
+    ...mv3.content_scripts.flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+  ];
+  assertFilesExist(referencedFiles, "manifest.chromium-mv3.json");
+});
+
+// ---------------------------------------------------------------------------
+// 2. lib/text_utils.js pure helpers (UTF-8, single-word, URL/host, constants)
+// ---------------------------------------------------------------------------
+
+test("lib/text_utils.js converts UTF-8 byte offsets and UTF-16 char indices across PT-BR accents and emojis", () => {
+  assert.equal(textUtils.IDLE_DEBOUNCE_MS, 850);
+  assert.equal(textUtils.FOCUS_SETTLE_MS, 250);
+  assert.equal(textUtils.PASTE_SETTLE_MS, 450);
+
+  // 'A'(1) 'ç'(2) 'ã'(2) 'o'(1) ' '(1) 'é'(2) ' '(1) '🚀'(4 bytes, 2 UTF-16 code units) ' '(1) 'café'(5) ' '(1) '✨'(3 bytes, 1 UTF-16 unit)
+  const sample = "Ação é 🚀 café ✨!";
+
+  // Check exact char <-> byte mapping for accented characters and emojis
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, 0), 0);
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, 1), 1); // after 'A'
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, 2), 3); // after 'Aç'
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, 3), 5); // after 'Açã'
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, 4), 6); // after 'Ação'
+
+  const rocketIdx = sample.indexOf("🚀");
+  const rocketByteStart = textUtils.charIndexToUtf8Byte(sample, rocketIdx);
+  const rocketByteEnd = textUtils.charIndexToUtf8Byte(sample, rocketIdx + 2); // surrogate pair
+  assert.equal(rocketByteEnd - rocketByteStart, 4);
+  assert.equal(textUtils.utf8ByteToCharIndex(sample, rocketByteStart), rocketIdx);
+  assert.equal(textUtils.utf8ByteToCharIndex(sample, rocketByteEnd), rocketIdx + 2);
+  assert.equal(textUtils.utf8ByteSlice(sample, rocketByteStart, rocketByteEnd), "🚀");
+
+  const cafeIdx = sample.indexOf("café");
+  const cafeByteStart = textUtils.charIndexToUtf8Byte(sample, cafeIdx);
+  const cafeByteEnd = textUtils.charIndexToUtf8Byte(sample, cafeIdx + "café".length);
+  assert.equal(cafeByteEnd - cafeByteStart, 5);
+  assert.equal(textUtils.utf8ByteSlice(sample, cafeByteStart, cafeByteEnd), "café");
+  assert.equal(
+    textUtils.applyUtf8ByteReplacement(sample, cafeByteStart, cafeByteEnd, "chá"),
+    "Ação é 🚀 chá ✨!"
+  );
+
+  // Clamping edge cases
+  assert.equal(textUtils.utf8ByteToCharIndex(sample, -10), 0);
+  assert.equal(textUtils.utf8ByteToCharIndex(sample, 9999), sample.length);
+  assert.equal(textUtils.charIndexToUtf8Byte(sample, -5), 0);
+  assert.equal(
+    textUtils.charIndexToUtf8Byte(sample, 9999),
+    new TextEncoder().encode(sample).length
+  );
+});
+
+test("lib/text_utils.js single-word dictionary predicate, hostname normalization, and globalThis attachment", () => {
+  // Single-word predicate
+  assert.equal(textUtils.isSingleWordSnippet("proejto"), true);
+  assert.equal(textUtils.isSingleWordSnippet("ação"), true);
+  assert.equal(textUtils.isSingleWordSnippet("  café  "), true);
+  assert.equal(textUtils.isSingleWordSnippet("guarda-chuva"), true);
+  assert.equal(textUtils.isSingleWordSnippet("d'água"), true);
+
+  assert.equal(textUtils.isSingleWordSnippet(""), false);
+  assert.equal(textUtils.isSingleWordSnippet("a"), false);
+  assert.equal(textUtils.isSingleWordSnippet("duas palavras"), false);
+  assert.equal(textUtils.isSingleWordSnippet("erro."), false);
+  assert.equal(textUtils.isSingleWordSnippet("12345"), false);
+  assert.equal(textUtils.isSingleWordSnippet("a".repeat(65)), false);
+  assert.equal(textUtils.isSingleWordSnippet(null), false);
+
+  // Normalization helpers
+  assert.equal(textUtils.normalizeDictionaryWord("  GrammarCraft  "), "grammarcraft");
+  assert.equal(textUtils.normalizeHostname("https://Docs.Google.COM:443/document/d/1"), "docs.google.com");
+  assert.equal(textUtils.normalizeHostname("  Example.ORG. "), "example.org");
+  assert.equal(textUtils.normalizeHostname("   "), "");
+  assert.equal(textUtils.normalizeLoopbackUrl("http://localhost:47891/v1/health"), "http://localhost:47891");
+  assert.throws(() => textUtils.normalizeLoopbackUrl("http://10.0.0.1:47891"), /blocked for privacy/i);
+
+  // Verify browser global attachment in a clean vm context (no `module`)
+  const browserSandbox = { TextEncoder, TextDecoder, URL };
+  browserSandbox.globalThis = browserSandbox;
+  vm.runInContext(TEXT_UTILS_SRC, vm.createContext(browserSandbox), { filename: "lib/text_utils.js" });
+  assert.ok(browserSandbox.GrammarCraftTextUtils);
+  assert.equal(browserSandbox.GrammarCraftTextUtils.IDLE_DEBOUNCE_MS, 850);
+  assert.equal(typeof browserSandbox.GrammarCraftTextUtils.utf8ByteToCharIndex, "function");
+});
+
+// ---------------------------------------------------------------------------
+// 3. background.js behavior in a clean VM harness
+// ---------------------------------------------------------------------------
+
+test("background.js enforces loopback-only daemon URL validation", async () => {
+  const harness = createBackgroundHarness();
+
+  const rejectedUrls = [
+    "http://example.com:47891",
+    "http://192.168.1.50:47891",
+    "https://127.0.0.1:47891",
+    "http://user:pass@127.0.0.1:47891",
+    "not a url",
+  ];
+  for (const badUrl of rejectedUrls) {
+    const res = await harness.send({
+      type: "updateSettings",
+      settings: { daemonUrl: badUrl },
+    });
+    assert.equal(res.ok, false, `expected ${badUrl} to be rejected`);
+    assert.ok(typeof res.error === "string" && res.error.length > 0);
+  }
+
+  const ok1 = await harness.send({
+    type: "updateSettings",
+    settings: { daemonUrl: "http://127.0.0.1:47891/extra/path" },
+  });
+  assert.equal(ok1.ok, true);
+  assert.equal(ok1.settings.daemonUrl, "http://127.0.0.1:47891");
+
+  const ok2 = await harness.send({
+    type: "updateSettings",
+    settings: { daemonUrl: "http://localhost:48000/" },
+  });
+  assert.equal(ok2.ok, true);
+  assert.equal(ok2.settings.daemonUrl, "http://localhost:48000");
+});
+
+test("background.js checks local daemon health with Bearer auth and rejects missing token", async () => {
+  const harness = createBackgroundHarness({
+    storage: {
+      daemonUrl: "http://127.0.0.1:47891",
+      daemonToken: "secret-local-token",
+    },
+    onFetch: async (url, init) => {
+      assert.equal(url, "http://127.0.0.1:47891/v1/health");
+      assert.equal(init.method, "GET");
+      assert.equal(init.headers.Authorization, "Bearer secret-local-token");
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            result: {
+              onnx_specialists: ["pt-br-gector", "en-us-gector"],
+              version: "0.4.0",
+              model_profile: "onnx-int8",
+            },
+          };
+        },
+      };
+    },
+  });
+
+  const healthy = await harness.send({ type: "checkDaemonHealth" });
+  assert.equal(healthy.ok, true);
+  assert.deepEqual(healthy.onnx_specialists, ["pt-br-gector", "en-us-gector"]);
+  assert.equal(healthy.version, "0.4.0");
+
+  const missingToken = await harness.send({
+    type: "checkDaemonHealth",
+    daemonToken: "",
+  });
+  assert.equal(missingToken.ok, false);
+  assert.match(missingToken.error, /Bearer token/i);
+});
+
+test("background.js passes personal_dictionary to WASM and falls back from unreachable daemon to WASM", async () => {
+  const harness = createBackgroundHarness({
+    storage: {
+      engineMode: "daemon",
+      daemonUrl: "http://127.0.0.1:47891",
+      daemonToken: "tok-123",
+      personalDictionary: ["Proejto", "GrammarCraft", "proejto"],
+    },
+    onFetch: async () => {
+      throw new Error("ECONNREFUSED");
+    },
+  });
+
+  const report = await harness.send({
+    type: "analyze",
+    text: "Vamos revisar o proejto hoje.",
+    lang: "auto",
+    fast_only: true,
+  });
+
+  assert.equal(report.ok, true);
+  assert.equal(report.engine, "wasm");
+  assert.equal(report.daemonFallback, true);
+  assert.match(report.daemonError, /Unable to reach local daemon/);
+
+  assert.equal(harness.wasmCalls.length, 1);
+  assert.equal(harness.wasmCalls[0].exportName, "gc_analyze_json");
+  assert.deepEqual(
+    [...harness.wasmCalls[0].payload.personal_dictionary],
+    ["proejto", "grammarcraft"]
+  );
+});
+
+test("background.js handles addDictionaryWord normalization, deduplication, daemon/native sync, and clearDictionary", async () => {
+  const syncedWords = [];
+  const harness = createBackgroundHarness({
+    storage: {
+      engineMode: "daemon",
+      daemonUrl: "http://127.0.0.1:47891",
+      daemonToken: "tok-sync",
+      personalDictionary: [],
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/v1/dict/add")) {
+        syncedWords.push(JSON.parse(init.body).word);
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true };
+        },
+      };
+    },
+  });
+
+  const emptyRes = await harness.send({ type: "addDictionaryWord", word: "   " });
+  assert.equal(emptyRes.ok, false);
+
+  const first = await harness.send({ type: "addDictionaryWord", word: "  GrammarCraft  " });
+  assert.equal(first.ok, true);
+  assert.equal(first.word, "grammarcraft");
+  assert.equal(first.count, 1);
+  assert.deepEqual(first.personalDictionary, ["grammarcraft"]);
+
+  // Duplicate with different casing should not increase count
+  const dup = await harness.send({ type: "addDictionaryWord", word: "GRAMMARCRAFT" });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.count, 1);
+  assert.deepEqual(dup.personalDictionary, ["grammarcraft"]);
+  assert.ok(syncedWords.includes("grammarcraft"), "daemon mode must sync word to /v1/dict/add");
+
+  // Switch to native mode and verify dict.add sync
+  await harness.send({ type: "updateSettings", settings: { engineMode: "native" } });
+  const second = await harness.send({ type: "addDictionaryWord", word: "StoryTold" });
+  assert.equal(second.ok, true);
+  assert.equal(second.count, 2);
+  assert.deepEqual(second.personalDictionary, ["grammarcraft", "storytold"]);
+  assert.ok(
+    harness.nativeCalls.some(
+      (c) => c.msg.command === "dict.add" && c.msg.params.word === "storytold"
+    ),
+    "native mode must sync word via dict.add"
+  );
+
+  // Clear dictionary
+  const cleared = await harness.send({ type: "clearDictionary" });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.count, 0);
+  assert.deepEqual(cleared.personalDictionary, []);
+  assert.deepEqual([...harness.storageState.personalDictionary], []);
+});
+
+test("background.js routes rewrite requests across wasm, daemon fallback, and native fallback", async () => {
+  const shortRes = await createBackgroundHarness().send({ type: "rewrite", text: "a" });
+  assert.equal(shortRes.ok, true);
+  assert.deepEqual(shortRes.proposals, []);
+
+  // Direct WASM rewrite
+  const wasmHarness = createBackgroundHarness({
+    storage: { engineMode: "wasm" },
+    onWasmRewrite: () => ({
+      ok: true,
+      language: "pt-BR",
+      proposals: [
+        {
+          original: "Tendo em vista que o prazo acabou",
+          rewritten: "Porque o prazo acabou",
+          reason: "Mais direto",
+          savings_chars: 12,
+        },
+      ],
+    }),
+  });
+  const wasmRw = await wasmHarness.send({
+    type: "rewrite",
+    text: "Tendo em vista que o prazo acabou.",
+    lang: "pt-BR",
+  });
+  assert.equal(wasmRw.ok, true);
+  assert.equal(wasmRw.engine, "wasm");
+  assert.equal(wasmRw.proposals.length, 1);
+  assert.equal(wasmRw.proposals[0].rewritten, "Porque o prazo acabou");
+
+  // Daemon rewrite falls back to WASM on failure
+  const daemonHarness = createBackgroundHarness({
+    storage: { engineMode: "daemon", daemonToken: "tok" },
+    onFetch: async () => {
+      throw new Error("daemon offline");
+    },
+    onWasmRewrite: () => ({
+      ok: true,
+      language: "en-US",
+      proposals: [{ original: "In order to ship", rewritten: "To ship", reason: "Concise" }],
+    }),
+  });
+  const daemonRw = await daemonHarness.send({
+    type: "rewrite",
+    text: "In order to ship faster.",
+    lang: "en-US",
+  });
+  assert.equal(daemonRw.ok, true);
+  assert.equal(daemonRw.engine, "wasm");
+  assert.equal(daemonRw.daemonFallback, true);
+  assert.equal(daemonRw.proposals[0].rewritten, "To ship");
+
+  // Native rewrite falls back to WASM on error
+  const nativeHarness = createBackgroundHarness({
+    storage: { engineMode: "native" },
+    onNativeMessage: () => {
+      throw new Error("native host missing");
+    },
+    onWasmRewrite: () => ({
+      ok: true,
+      language: "pt-BR",
+      proposals: [{ original: "a fim de", rewritten: "para", reason: "Concisão" }],
+    }),
+  });
+  const nativeRw = await nativeHarness.send({
+    type: "rewrite",
+    text: "Fizemos isso a fim de melhorar.",
+    lang: "pt-BR",
+  });
+  assert.equal(nativeRw.ok, true);
+  assert.equal(nativeRw.engine, "wasm");
+  assert.equal(nativeRw.nativeFallback, true);
+  assert.equal(nativeRw.proposals[0].rewritten, "para");
+});
+
+// ---------------------------------------------------------------------------
+// 4. content.js idle-only proofing invariants, UI hooks, and Google Docs hooks
+// ---------------------------------------------------------------------------
+
+test("content.js preserves idle-only proofing invariants, dictionary/rewrite actions, and Google Docs adapter hooks", () => {
+  // Idle debounce constant = 850ms (delegated to GrammarCraftTextUtils with 850 fallback)
+  assert.match(CONTENT_SRC, /IDLE_DEBOUNCE_MS\s*=\s*TextUtils\s*\?\s*TextUtils\.IDLE_DEBOUNCE_MS\s*:\s*850/);
+  assert.equal(textUtils.IDLE_DEBOUNCE_MS, 850);
+
+  // Idle-only typing guards & stale sequence invalidation
+  assert.match(CONTENT_SRC, /let isTyping = false;/);
+  assert.match(CONTENT_SRC, /let analysisSeq = 0;/);
+  assert.match(CONTENT_SRC, /function markUserTyping\(el, delayMs = IDLE_DEBOUNCE_MS\)/);
+  assert.match(CONTENT_SRC, /clearUnderlinesWhileTyping\(\);/);
+  assert.match(CONTENT_SRC, /if \(seq !== analysisSeq \|\| isTyping \|\| activeElement !== targetSnapshot\)/);
+
+  // Personal dictionary & rewrite UI hooks
+  assert.match(CONTENT_SRC, /\+ Dicionário/);
+  assert.match(CONTENT_SRC, /addDictionaryWord/);
+  assert.match(CONTENT_SRC, /✨ Melhorar frase/);
+  assert.match(CONTENT_SRC, /requestSentenceRewrite/);
+
+  // Google Docs canvas adapter hooks
+  assert.match(CONTENT_SRC, /docs-texteventtarget-iframe/);
+  assert.match(CONTENT_SRC, /function isGoogleDocsLocation\(/);
+  assert.match(CONTENT_SRC, /hostname === "docs\.google\.com" && pathname\.startsWith\("\/document\/"\)/);
+  assert.match(CONTENT_SRC, /function cleanGoogleDocsText\(/);
+  assert.match(CONTENT_SRC, /function extractGoogleDocsDomText\(/);
+  assert.match(CONTENT_SRC, /function initGoogleDocsAdapter\(/);
+});
+
+test("content.js boots cleanly after lib/text_utils.js and enforces 850ms idle debounce before analyze", () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const scheduledTimers = [];
+  const sentMessages = [];
+
+  const mockTextarea = {
+    nodeType: 1,
+    tagName: "TEXTAREA",
+    value: "Vamos revisar o proejto hoje.",
+    isConnected: true,
+    disabled: false,
+    readOnly: false,
+    isContentEditable: false,
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 320, height: 120, right: 330, bottom: 130 }),
+    getAttribute: () => null,
+    closest: () => null,
+  };
+
+  const makeMockEl = () => ({
+    style: {},
+    className: "",
+    classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => false },
+    dataset: {},
+    hidden: false,
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    addEventListener: () => {},
+    setAttribute: () => {},
+    contains: () => false,
+    attachShadow() {
+      return { appendChild: () => {} };
+    },
+  });
+
+  const mockDocument = {
+    activeElement: null,
+    documentElement: makeMockEl(),
+    body: makeMockEl(),
+    createElement: () => makeMockEl(),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) {
+        docListeners.set(type, []);
+      }
+      docListeners.get(type).push(fn);
+    },
+  };
+
+  const mockWindow = {
+    location: { hostname: "example.com", pathname: "/editor" },
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      backgroundColor: "rgb(255, 255, 255)",
+    }),
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) {
+        winListeners.set(type, []);
+      }
+      winListeners.get(type).push(fn);
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+  mockWindow.top = mockWindow;
+
+  let nextTimerId = 1;
+  const sandbox = {
+    window: mockWindow,
+    document: mockDocument,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    Element: Object,
+    HTMLElement: Object,
+    browser: {
+      runtime: {
+        sendMessage(msg) {
+          sentMessages.push(msg);
+          return Promise.resolve({ ok: true, issues: [] });
+        },
+      },
+    },
+    TextEncoder,
+    TextDecoder,
+    URL,
+    Set,
+    Map,
+    Date,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      scheduledTimers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const entry = scheduledTimers.find((t) => t.id === id);
+      if (entry) {
+        entry.cleared = true;
+      }
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    console,
+  };
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(TEXT_UTILS_SRC, ctx, { filename: "lib/text_utils.js" });
+  vm.runInContext(CONTENT_SRC, ctx, { filename: "content.js" });
+
+  assert.equal(mockWindow.__GRAMMARCRAFT_OVERLAY_LOADED__, true);
+  assert.ok(docListeners.has("keydown"), "content.js must listen for keydown");
+  assert.ok(docListeners.has("input"), "content.js must listen for input");
+  assert.ok(docListeners.has("paste"), "content.js must listen for paste");
+
+  // Simulate user typing into textarea: MUST NOT send analyze immediately, MUST debounce at 850ms.
+  for (const handler of docListeners.get("keydown")) {
+    handler({ key: "a", target: mockTextarea, composedPath: () => [mockTextarea] });
+  }
+  assert.equal(sentMessages.length, 0, "must not analyze while user is actively typing");
+
+  const activeTimers = scheduledTimers.filter((t) => !t.cleared);
+  assert.equal(activeTimers.length, 1, "expected exactly one active idle debounce timer");
+  assert.equal(activeTimers[0].ms, 850, "idle debounce timer must be 850ms");
+
+  // Fire the 850ms idle timer -> now analyze message is sent
+  activeTimers[0].fn();
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].type, "analyze");
+  assert.equal(sentMessages[0].text, "Vamos revisar o proejto hoje.");
+});

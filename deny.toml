@@ -13,18 +13,14 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "Unicode-3.0",
     "Zlib",
-    "BSL-1.0",
     "0BSD",
     "Unlicense",
-    "IJG",
-    "NCSA",
     "CDLA-Permissive-2.0",
     "CC0-1.0",
-    "CC-BY-4.0",
-    "CC-BY-SA-4.0",
     "OFL-1.1",
     "Ubuntu-font-1.0",
-    "Bitstream-Vera",
+    # Permissive BSD-like license pulled transitively via craft-ai-client -> craft-ai-comfy-env -> sevenz-rust2 -> bzip2 -> libbz2-rs-sys
+    "bzip2-1.0.6",
     # Allowed by craft-contrib standards/house-rules-rust.md for unmodified third-party deps (option-ext via dirs-sys)
     "MPL-2.0",
 ]
