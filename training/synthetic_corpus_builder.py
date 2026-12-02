@@ -309,6 +309,67 @@ def match_case(source: str, target: str) -> str:
     return target
 
 
+PT_CRASIS_PAIRS: list[tuple[str, str]] = [
+    ("a", "à"),
+    ("as", "às"),
+    ("aquele", "àquele"),
+    ("aquela", "àquela"),
+    ("aqueles", "àqueles"),
+    ("aquelas", "àquelas"),
+    ("aquilo", "àquilo"),
+]
+
+
+def infer_transform_tag(src_tok: str, tgt_tok: str) -> str | None:
+    """Maps a substitution to a deterministic GECToR g-transformation matching `crates/rules/src/edit_tags.rs`."""
+    if not src_tok or not tgt_tok:
+        return None
+    if src_tok.lower() == tgt_tok.lower():
+        if tgt_tok == src_tok.lower():
+            return "$TRANSFORM_CASE_LOWER"
+        if tgt_tok == src_tok.upper():
+            return "$TRANSFORM_CASE_UPPER"
+        if tgt_tok[:1].isupper() and tgt_tok[1:] == src_tok[1:].lower():
+            return "$TRANSFORM_CASE_CAPITAL"
+        return None
+    if not (src_tok.isalpha() and tgt_tok.isalpha()):
+        return None
+
+    s_low, t_low = src_tok.lower(), tgt_tok.lower()
+    for plain, crasis in PT_CRASIS_PAIRS:
+        if s_low == plain and t_low == crasis and tgt_tok == match_case(src_tok, crasis):
+            return "$TRANSFORM_PT_ADD_CRASIS"
+        if s_low == crasis and t_low == plain and tgt_tok == match_case(src_tok, plain):
+            return "$TRANSFORM_PT_DROP_CRASIS"
+
+    # Exact suffix transforms (exact case match required to preserve Rust 1:1 invertibility)
+    if tgt_tok == src_tok + "s":
+        return "$TRANSFORM_SUFFIX_ADD_S"
+    if len(src_tok) > 1 and src_tok == tgt_tok + "s":
+        return "$TRANSFORM_SUFFIX_DROP_S"
+    if tgt_tok == src_tok + "es":
+        return "$TRANSFORM_SUFFIX_ADD_ES"
+    if len(src_tok) > 2 and src_tok == tgt_tok + "es":
+        return "$TRANSFORM_SUFFIX_DROP_ES"
+    if tgt_tok == src_tok + "m":
+        return "$TRANSFORM_PT_ADD_M"
+    if len(src_tok) > 1 and src_tok == tgt_tok + "m":
+        return "$TRANSFORM_PT_DROP_M"
+
+    # PT-BR morphological transforms (case-preserving)
+    if s_low.endswith("ão") and len(s_low) > 2 and t_low == s_low[:-2] + "ões" and tgt_tok == match_case(src_tok, t_low):
+        return "$TRANSFORM_PT_PLURAL_AO"
+    if s_low.endswith("ões") and len(s_low) > 3 and t_low == s_low[:-3] + "ão" and tgt_tok == match_case(src_tok, t_low):
+        return "$TRANSFORM_PT_SINGULAR_AO"
+    for frm, to in (("al", "ais"), ("el", "eis"), ("ol", "ois"), ("ul", "uis")):
+        if s_low.endswith(frm) and len(s_low) > 2 and t_low == s_low[:-2] + to and tgt_tok == match_case(src_tok, t_low):
+            return "$TRANSFORM_PT_PLURAL_L"
+    for frm, to in (("ou", "aram"), ("eu", "eram"), ("iu", "iram")):
+        if s_low.endswith(frm) and len(s_low) > 3 and t_low == s_low[:-2] + to and tgt_tok == match_case(src_tok, t_low):
+            return "$TRANSFORM_PT_VERB_3PL"
+    return None
+
+
 def extract_single_pass_tags(src_tokens: list[str], tgt_tokens: list[str]) -> list[str]:
     """Extracts GECToR `$START`-prefixed tags matching `crates/rules/src/edit_tags.rs`."""
     m, n = len(src_tokens), len(tgt_tokens)
@@ -328,17 +389,8 @@ def extract_single_pass_tags(src_tokens: list[str], tgt_tokens: list[str]) -> li
             j += 1
         elif i < m and j < n and dp[i + 1][j + 1] >= dp[i + 1][j] and dp[i + 1][j + 1] >= dp[i][j + 1]:
             src_tok, tgt_tok = src_tokens[i], tgt_tokens[j]
-            if src_tok.lower() == tgt_tok.lower():
-                if tgt_tok == src_tok.lower():
-                    tags[i + 1] = "$TRANSFORM_CASE_LOWER"
-                elif tgt_tok == src_tok.upper():
-                    tags[i + 1] = "$TRANSFORM_CASE_UPPER"
-                elif tgt_tok[:1].isupper() and tgt_tok[1:] == src_tok[1:].lower():
-                    tags[i + 1] = "$TRANSFORM_CASE_CAPITAL"
-                else:
-                    tags[i + 1] = f"$REPLACE_{tgt_tok}"
-            else:
-                tags[i + 1] = f"$REPLACE_{tgt_tok}"
+            tr = infer_transform_tag(src_tok, tgt_tok)
+            tags[i + 1] = tr if tr is not None else f"$REPLACE_{tgt_tok}"
             i += 1
             j += 1
         elif i < m and (j == n or dp[i + 1][j] >= dp[i][j + 1]):
@@ -750,6 +802,12 @@ def build_dataset(args: argparse.Namespace) -> None:
                 for k in kinds:
                     error_counts[k] += 1
                 total_rows += 1
+
+            if (idx + 1) % 50000 == 0:
+                print(
+                    f"[builder] processed {idx + 1}/{len(clean_iter)} clean sentences (rows={total_rows})",
+                    flush=True,
+                )
 
     summary = {
         "lang": args.lang,

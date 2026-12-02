@@ -31,8 +31,10 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import random
 import re
+import sys
 import tarfile
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -324,6 +326,9 @@ def collect_carolina_permissive(target: int, seen_hashes: set[bytes]) -> tuple[l
                 "corpus/legislative_branch/LEGb.xml.gz",
                 "corpus/legislative_branch/LEGc.xml.gz",
                 "corpus/legislative_branch/LEGd.xml.gz",
+                "corpus/legislative_branch/LEGe.xml.gz",
+                "corpus/legislative_branch/LEGf.xml.gz",
+                "corpus/legislative_branch/LEGg.xml.gz",
             ],
             int(target * 0.25),
         ),
@@ -333,6 +338,8 @@ def collect_carolina_permissive(target: int, seen_hashes: set[bytes]) -> tuple[l
                 "corpus/judicial_branch/JUDa.xml.gz",
                 "corpus/judicial_branch/JUDb.xml.gz",
                 "corpus/judicial_branch/JUDc.xml.gz",
+                "corpus/judicial_branch/JUDd.xml.gz",
+                "corpus/judicial_branch/JUDe.xml.gz",
             ],
             int(target * 0.20),
         ),
@@ -358,6 +365,10 @@ def collect_carolina_permissive(target: int, seen_hashes: set[bytes]) -> tuple[l
                 "corpus/datasets_and_other_corpora/pt-BR/DATd.xml.gz",
                 "corpus/datasets_and_other_corpora/pt-BR/DATe.xml.gz",
                 "corpus/datasets_and_other_corpora/pt-BR/DATf.xml.gz",
+                "corpus/datasets_and_other_corpora/pt-BR/DATg.xml.gz",
+                "corpus/datasets_and_other_corpora/pt-BR/DATh.xml.gz",
+                "corpus/datasets_and_other_corpora/pt-BR/DATi.xml.gz",
+                "corpus/datasets_and_other_corpora/pt-BR/DATj.xml.gz",
             ],
             int(target * 0.30),
         ),
@@ -639,6 +650,10 @@ def main() -> None:
     manifest_path = Path(args.manifest) if args.manifest else out_path.with_suffix(".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(manifest, indent=2, ensure_ascii=False), flush=True)
+    # Exit immediately after flushing so early-stopped HF streaming sockets never hang teardown.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
