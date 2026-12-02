@@ -10,7 +10,6 @@ const DEFAULT_SETTINGS = {
   audience: "general",
   formality: "neutral",
   translateTarget: "off",
-  autoFix: false,
   clarityToneOptIn: false,
   disabledHosts: [],
 };
@@ -199,7 +198,6 @@ async function handleMessage(message) {
       report.engine = "wasm";
     }
     report.translateTarget = settings.translateTarget;
-    report.autoFix = Boolean(settings.autoFix);
     report.clarityToneOptIn = Boolean(settings.clarityToneOptIn);
     report.disabledHosts = disabled;
     lastReport = report;
