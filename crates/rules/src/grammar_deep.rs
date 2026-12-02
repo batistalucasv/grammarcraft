@@ -4,6 +4,7 @@ use grammarcraft_core::{
 };
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish, is_word_boundary, match_initial_case, word_spans};
 
 const EN_CONJUNCTIVE_ADVERBS: &[(&str, &str)] = &[
@@ -929,21 +930,18 @@ pub(crate) fn check_paragraph(
     lang: ProofLang,
     goals: WritingGoals,
 ) -> Vec<RawFinding> {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return Vec::new();
-    }
+    let folded = CaseFolded::new(para_text);
     let mut out = Vec::new();
     if is_portuguese(lang) {
-        check_pt_crase(para_text, &lower, &mut out);
-        check_pt_existential(para_text, &lower, &mut out);
-        check_pt_mechanics(para_text, &lower, &mut out);
+        check_pt_crase(para_text, &folded, &mut out);
+        check_pt_existential(para_text, &folded, &mut out);
+        check_pt_mechanics(para_text, &folded, &mut out);
     } else if is_spanish(lang) {
-        check_es_dequeismo(para_text, &lower, &mut out);
-        check_es_existential(para_text, &lower, &mut out);
-        check_es_mechanics(para_text, &lower, &mut out);
+        check_es_dequeismo(para_text, &folded, &mut out);
+        check_es_existential(para_text, &folded, &mut out);
+        check_es_mechanics(para_text, &folded, &mut out);
     } else if lang.is_english() {
-        check_en_comma_splices(para_text, &lower, goals, &mut out);
+        check_en_comma_splices(para_text, &folded, goals, &mut out);
         check_en_agreement(para_text, &mut out);
         check_en_less_fewer(para_text, &mut out);
         check_en_indefinite_articles(para_text, lang, &mut out);
@@ -958,10 +956,11 @@ pub(crate) fn check_paragraph(
 
 fn check_en_comma_splices(
     para_text: &str,
-    lower: &str,
+    folded: &CaseFolded,
     goals: WritingGoals,
     out: &mut Vec<RawFinding>,
 ) {
+    let lower = folded.as_str();
     let relaxed = (goals.context == Context::Creative || goals.purpose == Purpose::Narrate)
         && goals.formality == Formality::Informal;
     let severity = if relaxed {
@@ -975,31 +974,33 @@ fn check_en_comma_splices(
         while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(&needle)) {
             let start = cursor + rel;
             let end = start + needle.len();
-            let before_ok = para_text
-                .get(..start)
-                .and_then(|s| s.chars().next_back())
-                .is_some_and(char::is_alphanumeric);
-            let after_ok = para_text
-                .get(end..)
-                .and_then(|s| s.chars().next())
-                .is_some_and(char::is_alphabetic);
-            if before_ok && after_ok {
-                out.push(RawFinding {
-                    rule_id: "grammar.comma_splice",
-                    category: IssueCategory::SpellingAndGrammar,
-                    severity,
-                    confidence: Confidence::Medium,
-                    rel_start: start,
-                    rel_end: end,
-                    title: "Possible comma splice".to_owned(),
-                    explanation: format!(
-                        "A comma before `{adv}` between independent clauses often creates a comma splice; use `; {adv}, ` or start a new sentence."
-                    ),
-                    replacements: vec![
-                        Replacement::new(format!("; {adv}, ")),
-                        Replacement::new(format!(". {cap_adv}, ")),
-                    ],
-                });
+            if let Some((orig_start, orig_end)) = folded.map_range(para_text, start, end) {
+                let before_ok = para_text
+                    .get(..orig_start)
+                    .and_then(|s| s.chars().next_back())
+                    .is_some_and(char::is_alphanumeric);
+                let after_ok = para_text
+                    .get(orig_end..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(char::is_alphabetic);
+                if before_ok && after_ok {
+                    out.push(RawFinding {
+                        rule_id: "grammar.comma_splice",
+                        category: IssueCategory::SpellingAndGrammar,
+                        severity,
+                        confidence: Confidence::Medium,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
+                        title: "Possible comma splice".to_owned(),
+                        explanation: format!(
+                            "A comma before `{adv}` between independent clauses often creates a comma splice; use `; {adv}, ` or start a new sentence."
+                        ),
+                        replacements: vec![
+                            Replacement::new(format!("; {adv}, ")),
+                            Replacement::new(format!(". {cap_adv}, ")),
+                        ],
+                    });
+                }
             }
             cursor = end;
         }
@@ -1108,7 +1109,8 @@ fn check_en_less_fewer(para_text: &str, out: &mut Vec<RawFinding>) {
     }
 }
 
-fn check_pt_crase(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_pt_crase(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     for &(needle, target_sub, replacement, explanation) in PT_CRASE_RULES {
         let mut cursor = 0usize;
         while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(needle)) {
@@ -1119,14 +1121,16 @@ fn check_pt_crase(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             {
                 let t_start = start + sub_rel;
                 let t_end = t_start + target_sub.len();
-                if let Some(orig) = para_text.get(t_start..t_end) {
+                if let Some((orig_start, orig_end, orig)) =
+                    folded.map_slice(para_text, t_start, t_end)
+                {
                     out.push(RawFinding {
                         rule_id: "grammar.pt_crase",
                         category: IssueCategory::SpellingAndGrammar,
                         severity: Severity::Warning,
                         confidence: Confidence::High,
-                        rel_start: t_start,
-                        rel_end: t_end,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
                         title: "Uso da crase".to_owned(),
                         explanation: explanation.to_owned(),
                         replacements: vec![Replacement::new(match_initial_case(orig, replacement))],
@@ -1138,7 +1142,8 @@ fn check_pt_crase(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
     }
 }
 
-fn check_pt_existential(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_pt_existential(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find("houveram")) {
         let start = cursor + rel;
@@ -1148,15 +1153,15 @@ fn check_pt_existential(para_text: &str, lower: &str, out: &mut Vec<RawFinding>)
             .is_some_and(|rest| !rest.trim_start().starts_with("por bem"));
         if is_word_boundary(lower, start, end)
             && tail_ok
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) = folded.map_slice(para_text, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.pt_existential",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Verbo impessoal `haver`".to_owned(),
                 explanation: "No sentido de existir, o verbo `haver` é impessoal e fica no singular (`houve`).".to_owned(),
                 replacements: vec![Replacement::new(match_initial_case(orig, "houve"))],
@@ -1195,7 +1200,8 @@ fn check_pt_existential(para_text: &str, lower: &str, out: &mut Vec<RawFinding>)
     }
 }
 
-fn check_es_dequeismo(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_es_dequeismo(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     for &verb in ES_DEQUEISMO_VERBS {
         let needle = format!("{verb} de que");
         let mut cursor = 0usize;
@@ -1204,14 +1210,16 @@ fn check_es_dequeismo(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             let end = start + needle.len();
             if is_word_boundary(lower, start, end) {
                 let de_que_start = start + verb.len() + 1;
-                if let Some(orig) = para_text.get(de_que_start..end) {
+                if let Some((orig_start, orig_end, orig)) =
+                    folded.map_slice(para_text, de_que_start, end)
+                {
                     out.push(RawFinding {
                         rule_id: "grammar.es_dequeismo",
                         category: IssueCategory::SpellingAndGrammar,
                         severity: Severity::Warning,
                         confidence: Confidence::High,
-                        rel_start: de_que_start,
-                        rel_end: end,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
                         title: "Posible dequeísmo".to_owned(),
                         explanation: format!(
                             "El verbo `{verb}` introduce subordinadas con `que`, sin la preposición `de` (`{verb} que`)."
@@ -1225,7 +1233,8 @@ fn check_es_dequeismo(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
     }
 }
 
-fn check_es_existential(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_es_existential(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find("hubieron")) {
         let start = cursor + rel;
@@ -1243,15 +1252,15 @@ fn check_es_existential(para_text: &str, lower: &str, out: &mut Vec<RawFinding>)
             );
         if is_word_boundary(lower, start, end)
             && !looks_participle
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) = folded.map_slice(para_text, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.es_existential",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Uso impersonal de `haber`".to_owned(),
                 explanation:
                     "Con valor existencial, `haber` es impersonal y se usa en singular (`hubo`)."
@@ -1808,23 +1817,48 @@ fn check_en_conjunctive_adverb_commas(para_text: &str, out: &mut Vec<RawFinding>
     }
 }
 
-fn check_pt_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn map_unprotected_slice<'a>(
+    para_text: &'a str,
+    folded: &CaseFolded,
+    lower_start: usize,
+    lower_end: usize,
+) -> Option<(usize, usize, &'a str)> {
+    let (orig_start, orig_end, orig) = folded.map_slice(para_text, lower_start, lower_end)?;
+    (!is_in_backticks_or_url(para_text, orig_start, orig_end))
+        .then_some((orig_start, orig_end, orig))
+}
+
+fn map_unprotected_sub_slice<'a>(
+    para_text: &'a str,
+    folded: &CaseFolded,
+    match_range: (usize, usize),
+    target_range: (usize, usize),
+) -> Option<(usize, usize, &'a str)> {
+    let (m_start, m_end) = folded.map_range(para_text, match_range.0, match_range.1)?;
+    if is_in_backticks_or_url(para_text, m_start, m_end) {
+        return None;
+    }
+    folded.map_slice(para_text, target_range.0, target_range.1)
+}
+
+fn check_pt_mechanics(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     let nivel_needle = "a nível de";
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(nivel_needle)) {
         let start = cursor + rel;
         let end = start + nivel_needle.len();
         if is_word_boundary(lower, start, end)
-            && !is_in_backticks_or_url(para_text, start, end)
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) =
+                map_unprotected_slice(para_text, folded, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.pt_crase",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Uso da locução `a nível de`".to_owned(),
                 explanation:
                     "Prefira `em nível de` ou `quanto a` em vez da locução `a nível de` na norma culta."
@@ -1893,19 +1927,20 @@ fn check_pt_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             let start = cursor + rel;
             let end = start + needle.len();
             if is_word_boundary(lower, start, end)
-                && !is_in_backticks_or_url(para_text, start, end)
                 && let Some(sub_rel) = needle.find(target_sub)
             {
                 let t_start = start + sub_rel;
                 let t_end = t_start + target_sub.len();
-                if let Some(orig) = para_text.get(t_start..t_end) {
+                if let Some((orig_start, orig_end, orig)) =
+                    map_unprotected_sub_slice(para_text, folded, (start, end), (t_start, t_end))
+                {
                     out.push(RawFinding {
                         rule_id: "grammar.pt_onde_aonde",
                         category: IssueCategory::SpellingAndGrammar,
                         severity: Severity::Warning,
                         confidence: Confidence::High,
-                        rel_start: t_start,
-                        rel_end: t_end,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
                         title: "Uso de `onde` / `aonde`".to_owned(),
                         explanation: explanation.to_owned(),
                         replacements: vec![Replacement::new(match_initial_case(orig, replacement))],
@@ -1966,19 +2001,20 @@ fn check_pt_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             let start = cursor + rel;
             let end = start + needle.len();
             if is_word_boundary(lower, start, end)
-                && !is_in_backticks_or_url(para_text, start, end)
                 && let Some(sub_rel) = needle.find(target_sub)
             {
                 let t_start = start + sub_rel;
                 let t_end = t_start + target_sub.len();
-                if let Some(orig) = para_text.get(t_start..t_end) {
+                if let Some((orig_start, orig_end, orig)) =
+                    map_unprotected_sub_slice(para_text, folded, (start, end), (t_start, t_end))
+                {
                     out.push(RawFinding {
                         rule_id: "grammar.pt_existential",
                         category: IssueCategory::SpellingAndGrammar,
                         severity: Severity::Warning,
                         confidence: Confidence::High,
-                        rel_start: t_start,
-                        rel_end: t_end,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
                         title: "Verbo impessoal `haver`".to_owned(),
                         explanation: format!(
                             "Na locução com `haver` impessoal, o verbo auxiliar também permanece no singular (`{replacement} haver`)."
@@ -2003,7 +2039,8 @@ fn is_pt_infinitive(lower: &str) -> bool {
         && (lower.ends_with("ar") || lower.ends_with("er") || lower.ends_with("ir"))
 }
 
-fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
+fn check_es_mechanics(para_text: &str, folded: &CaseFolded, out: &mut Vec<RawFinding>) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     let nivel_needle = "a nivel de";
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(nivel_needle)) {
@@ -2015,18 +2052,18 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             .map(|w| w.trim_end_matches(|c: char| !c.is_alphabetic()))
             .unwrap_or("");
         if is_word_boundary(lower, start, end)
-            && !is_in_backticks_or_url(para_text, start, end)
             && !next_word.is_empty()
             && !ES_A_NIVEL_DE_PHYSICAL.contains(&next_word)
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) =
+                map_unprotected_slice(para_text, folded, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.es_preposition_phrase",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Locución `a nivel de`".to_owned(),
                 explanation:
                     "Evite `a nivel de` fuera de contextos físicos de altura; use `en cuanto a`, `respecto a` o `en el nivel de`."
@@ -2054,17 +2091,17 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
         let has_following_object =
             next_word.chars().count() >= 2 && next_word.chars().all(char::is_alphabetic);
         if is_word_boundary(lower, start, end)
-            && !is_in_backticks_or_url(para_text, start, end)
             && has_following_object
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) =
+                map_unprotected_slice(para_text, folded, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.es_preposition_phrase",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Locución `en base a`".to_owned(),
                 explanation: "En español culto se prefiere `con base en` en lugar de `en base a`."
                     .to_owned(),
@@ -2080,16 +2117,16 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
         let start = cursor + rel;
         let end = start + grosso_needle.len();
         if is_word_boundary(lower, start, end)
-            && !is_in_backticks_or_url(para_text, start, end)
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) =
+                map_unprotected_slice(para_text, folded, start, end)
         {
             out.push(RawFinding {
                 rule_id: "grammar.es_preposition_phrase",
                 category: IssueCategory::SpellingAndGrammar,
                 severity: Severity::Warning,
                 confidence: Confidence::High,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: "Locución `grosso modo`".to_owned(),
                 explanation: "La locución latina `grosso modo` se emplea sin la preposición `a`."
                     .to_owned(),
@@ -2105,16 +2142,16 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             let start = cursor + rel;
             let end = start + needle.len();
             if is_word_boundary(lower, start, end)
-                && !is_in_backticks_or_url(para_text, start, end)
-                && let Some(orig) = para_text.get(start..end)
+                && let Some((orig_start, orig_end, orig)) =
+                    map_unprotected_slice(para_text, folded, start, end)
             {
                 out.push(RawFinding {
                     rule_id: "grammar.es_correlative",
                     category: IssueCategory::SpellingAndGrammar,
                     severity: Severity::Warning,
                     confidence: Confidence::High,
-                    rel_start: start,
-                    rel_end: end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: "Correlación `cuanto más`".to_owned(),
                     explanation: format!(
                         "En construcciones correlativas use `{replacement}` en lugar de `{needle}`."
@@ -2132,16 +2169,16 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             let start = cursor + rel;
             let end = start + needle.len();
             if is_word_boundary(lower, start, end)
-                && !is_in_backticks_or_url(para_text, start, end)
-                && let Some(orig) = para_text.get(start..end)
+                && let Some((orig_start, orig_end, orig)) =
+                    map_unprotected_slice(para_text, folded, start, end)
             {
                 out.push(RawFinding {
                     rule_id: "grammar.es_possessive_adverb",
                     category: IssueCategory::SpellingAndGrammar,
                     severity: Severity::Warning,
                     confidence: Confidence::High,
-                    rel_start: start,
-                    rel_end: end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: "Adverbio con posesivo".to_owned(),
                     explanation: format!(
                         "Con adverbios de lugar use la preposición `de` + pronombre (`{replacement}`)."
@@ -2181,19 +2218,20 @@ fn check_es_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
                 );
             if is_word_boundary(lower, start, end)
                 && !looks_participle
-                && !is_in_backticks_or_url(para_text, start, end)
                 && let Some(sub_rel) = needle.find(target_sub)
             {
                 let t_start = start + sub_rel;
                 let t_end = t_start + target_sub.len();
-                if let Some(orig) = para_text.get(t_start..t_end) {
+                if let Some((orig_start, orig_end, orig)) =
+                    map_unprotected_sub_slice(para_text, folded, (start, end), (t_start, t_end))
+                {
                     out.push(RawFinding {
                         rule_id: "grammar.es_existential",
                         category: IssueCategory::SpellingAndGrammar,
                         severity: Severity::Warning,
                         confidence: Confidence::High,
-                        rel_start: t_start,
-                        rel_end: t_end,
+                        rel_start: orig_start,
+                        rel_end: orig_end,
                         title: "Uso impersonal de `haber`".to_owned(),
                         explanation: format!(
                             "Con `haber` existencial impersonal, el auxiliar también va en singular (`{replacement}`)."

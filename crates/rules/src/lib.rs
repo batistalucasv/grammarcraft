@@ -7,6 +7,7 @@
     clippy::unreachable
 )]
 
+mod case_fold;
 mod clarity;
 pub mod clarity_tone;
 mod contextual;

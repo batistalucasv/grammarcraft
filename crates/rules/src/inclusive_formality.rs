@@ -5,6 +5,7 @@ use grammarcraft_core::{
 };
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish, is_word_boundary, match_initial_case};
 
 const EN_FORMAL_CONTRACTIONS: &[(&str, &str)] = &[
@@ -133,10 +134,7 @@ fn check_formality(
     goals: WritingGoals,
     out: &mut Vec<RawFinding>,
 ) {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return;
-    }
+    let folded = CaseFolded::new(para_text);
     let severity = if goals.audience == Audience::TechnicalExecutive
         && goals.formality == Formality::Formal
         && goals.context != Context::Creative
@@ -155,7 +153,7 @@ fn check_formality(
         EN_FORMAL_CONTRACTIONS
     };
     for &(informal, formal) in table {
-        find_phrase_matches(para_text, &lower, informal, |start, end, original| {
+        find_phrase_matches(para_text, &folded, informal, |start, end, original| {
             let suggestion = match_initial_case(original, formal);
             out.push(RawFinding {
                 rule_id: "clarity.formality",
@@ -181,10 +179,7 @@ fn check_formality(
 }
 
 fn check_inclusive(para_text: &str, lang: ProofLang, out: &mut Vec<RawFinding>) {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return;
-    }
+    let folded = CaseFolded::new(para_text);
     let table = if is_portuguese(lang) {
         PT_INCLUSIVE_TERMS
     } else if is_spanish(lang) {
@@ -193,7 +188,7 @@ fn check_inclusive(para_text: &str, lang: ProofLang, out: &mut Vec<RawFinding>) 
         EN_INCLUSIVE_TERMS
     };
     for &(term, preferred, note) in table {
-        find_phrase_matches(para_text, &lower, term, |start, end, original| {
+        find_phrase_matches(para_text, &folded, term, |start, end, original| {
             let suggestion = match_initial_case(original, preferred);
             out.push(RawFinding {
                 rule_id: "style.inclusive",
@@ -212,18 +207,19 @@ fn check_inclusive(para_text: &str, lang: ProofLang, out: &mut Vec<RawFinding>) 
 
 fn find_phrase_matches(
     para_text: &str,
-    lower: &str,
+    folded: &CaseFolded,
     phrase: &str,
     mut on_match: impl FnMut(usize, usize, &str),
 ) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(phrase)) {
         let start = cursor + rel;
         let end = start + phrase.len();
         if is_word_boundary(lower, start, end)
-            && let Some(original) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, original)) = folded.map_slice(para_text, start, end)
         {
-            on_match(start, end, original);
+            on_match(orig_start, orig_end, original);
         }
         cursor = end;
     }

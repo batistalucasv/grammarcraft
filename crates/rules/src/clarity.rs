@@ -5,6 +5,7 @@ use grammarcraft_core::{
 };
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::scoring::{has_uniform_sentence_rhythm, long_sentence_limit};
 
 const REPETITION_WINDOW_WORDS: usize = 12;
@@ -515,20 +516,18 @@ fn collect_phrase_matches(
     explain: impl Fn(&str, &str) -> String,
     out: &mut Vec<RawFinding>,
 ) {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        // Skip byte-offset alignment when case folding changes byte lengths.
-        return;
-    }
+    let folded = CaseFolded::new(para_text);
+    let lower = folded.as_str();
     for &(phrase, replacement) in table {
         let mut cursor = 0usize;
         while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(phrase)) {
             let start = cursor + rel;
             let end = start + phrase.len();
             let mut matched = false;
-            if is_word_boundary(&lower, start, end)
-                && !has_overlapping_span(out, style.rule_id, start, end)
-                && let Some(original) = para_text.get(start..end)
+            if is_word_boundary(lower, start, end)
+                && let Some((orig_start, orig_end, original)) =
+                    folded.map_slice(para_text, start, end)
+                && !has_overlapping_span(out, style.rule_id, orig_start, orig_end)
             {
                 let suggested = match_initial_case(original, replacement);
                 out.push(RawFinding {
@@ -536,8 +535,8 @@ fn collect_phrase_matches(
                     category: style.category,
                     severity: style.severity,
                     confidence: style.confidence,
-                    rel_start: start,
-                    rel_end: end,
+                    rel_start: orig_start,
+                    rel_end: orig_end,
                     title: style.title.to_owned(),
                     explanation: explain(original, &suggested),
                     replacements: vec![Replacement::new(suggested)],
@@ -547,7 +546,7 @@ fn collect_phrase_matches(
             cursor = if matched {
                 end
             } else {
-                next_char_boundary(&lower, start)
+                next_char_boundary(lower, start)
             };
         }
     }

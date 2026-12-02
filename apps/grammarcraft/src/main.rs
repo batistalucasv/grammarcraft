@@ -27,6 +27,9 @@ OPTIONS:
   --file <PATH>                      open a document path (.txt/.md/.docx/.grammarcraft.json) on startup
   --text <TEXT>                      pre-fill the editor text and run an immediate check
   --from-clipboard                   load initial text from the clipboard for immediate review
+  --onnx-pt-dir <DIR>                load PT-BR ONNX specialist bundle directory (overrides auto-discovery)
+  --onnx-en-dir <DIR>                load EN-US ONNX specialist bundle directory (overrides auto-discovery)
+  --model-file <PATH>                load a local GECToR FP32/INT8 artifact file
   --control <PORT|auto>              bind a loopback JSON-lines control socket (default: off)
   --control-token <TOKEN>            authentication token for the control socket
   --control-token-file <PATH>        file containing the authentication token

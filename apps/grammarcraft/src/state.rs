@@ -91,6 +91,35 @@ pub struct SnippetDraft {
     pub expand_vars: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteSuggestion {
+    pub original: String,
+    pub rewritten: String,
+    pub reason: String,
+    pub savings_chars: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClarityToneItem {
+    pub rule_id: String,
+    pub category: String,
+    pub title: String,
+    pub explanation: String,
+    pub excerpt: String,
+    pub start: usize,
+    pub end: usize,
+    pub replacements: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ClarityToneView {
+    pub language: String,
+    pub issues: Vec<ClarityToneItem>,
+    pub include_regional_variants: bool,
+}
+
 pub struct GrammarCraftApp {
     pub session: Session,
     pub editor_text: String,
@@ -110,6 +139,9 @@ pub struct GrammarCraftApp {
     pub snippet_draft: SnippetDraft,
     pub ai_instruction: String,
     pub ai_tone: String,
+    pub rewrite_proposals: Vec<RewriteSuggestion>,
+    pub clarity_tone_view: Option<ClarityToneView>,
+    pub clarity_include_regional: bool,
     pub citation_style: CitationStyle,
     pub bibtex_input: String,
     pub similarity_dir: String,
@@ -151,6 +183,9 @@ impl GrammarCraftApp {
             snippet_draft: SnippetDraft::default(),
             ai_instruction: String::new(),
             ai_tone: "formal".to_owned(),
+            rewrite_proposals: Vec::new(),
+            clarity_tone_view: None,
+            clarity_include_regional: false,
             citation_style: CitationStyle::Apa,
             bibtex_input: "@article{sample2026,\n  author = {Ada Lovelace},\n  title = {Clean-Room Writing Systems},\n  journal = {Journal of Craft},\n  year = {2026}\n}".to_owned(),
             similarity_dir: String::new(),
@@ -262,6 +297,8 @@ impl GrammarCraftApp {
             if !self.run_and_report("doc.set_text", json!({ "text": self.editor_text })) {
                 return;
             }
+            self.rewrite_proposals.clear();
+            self.clarity_tone_view = None;
             self.maybe_run_live_translation();
         }
         self.refresh_check();
@@ -302,7 +339,153 @@ impl GrammarCraftApp {
 
     pub fn sync_editor_from_session(&mut self) {
         self.editor_text = self.session.doc().text().to_owned();
+        self.rewrite_proposals.clear();
+        self.clarity_tone_view = None;
         self.refresh_check();
+    }
+
+    /// Loads configured ONNX specialist bundles (explicit paths, env vars, or XDG
+    /// auto-discovery) and optional `--model-file` artifact on desktop startup.
+    pub fn load_startup_models(
+        &mut self,
+        onnx_pt_dir: Option<&std::path::Path>,
+        onnx_en_dir: Option<&std::path::Path>,
+        model_file: Option<&std::path::Path>,
+    ) {
+        let loaded = self
+            .session
+            .load_configured_onnx_specialists(onnx_pt_dir, onnx_en_dir);
+        let mut changed = !loaded.is_empty();
+        if let Some(path) = model_file {
+            match self.session.load_gector_artifact_file(path) {
+                Ok(()) => {
+                    changed = true;
+                }
+                Err(err) => {
+                    let msg = format!("Failed loading model file `{}`: {err}", path.display());
+                    eprintln!("warning: {msg}");
+                    self.status_notice = Some((msg, true));
+                }
+            }
+        }
+        if changed {
+            self.refresh_check();
+        }
+    }
+
+    /// Runs deterministic whole-sentence clarity/conciseness rewrites via `Session::run("review.rewrite")`.
+    pub fn run_deterministic_rewrite(&mut self) {
+        match self.dispatch("review.rewrite", json!({})) {
+            Ok(result) => {
+                let proposals = parse_rewrite_proposals(&result);
+                let count = proposals.len();
+                self.rewrite_proposals = proposals;
+                let msg = if count == 0 {
+                    "No deterministic rewrite suggestions found".to_owned()
+                } else {
+                    format!("Found {count} deterministic rewrite suggestion(s)")
+                };
+                self.status_notice = Some((msg, false));
+            }
+            Err(err) => {
+                self.status_notice = Some((err.to_string(), true));
+            }
+        }
+    }
+
+    /// Applies one deterministic rewrite proposal by routing the updated text through `Session::run("doc.set_text")`.
+    pub fn apply_rewrite_proposal(&mut self, index: usize) {
+        let Some(proposal) = self.rewrite_proposals.get(index).cloned() else {
+            return;
+        };
+        if self.replace_span_via_session(
+            proposal.start,
+            proposal.end,
+            &proposal.original,
+            &proposal.rewritten,
+        ) {
+            self.selected_issue_id = None;
+            self.highlight_span = None;
+            self.sync_editor_from_session();
+            self.status_notice = Some(("Applied deterministic rewrite".to_owned(), false));
+        }
+    }
+
+    /// Runs the decoupled off-hot-path Clarity & Tone analyzer via `Session::run("review.clarity_tone")`.
+    pub fn run_clarity_tone_analysis(&mut self) {
+        let params = json!({
+            "include_clarity": true,
+            "include_tone": true,
+            "include_inclusive_formality": true,
+            "include_regional_variants": self.clarity_include_regional,
+        });
+        match self.dispatch("review.clarity_tone", params) {
+            Ok(result) => {
+                let view = parse_clarity_tone_view(&result, self.clarity_include_regional);
+                let count = view.issues.len();
+                self.clarity_tone_view = Some(view);
+                self.status_notice =
+                    Some((format!("Clarity & Tone: {count} suggestion(s)"), false));
+            }
+            Err(err) => {
+                self.status_notice = Some((err.to_string(), true));
+            }
+        }
+    }
+
+    /// Applies a Clarity & Tone replacement by routing through `Session::run("doc.set_text")`.
+    pub fn apply_clarity_tone_replacement(&mut self, item_index: usize, replacement_index: usize) {
+        let Some((start, end, excerpt, replacement)) = self
+            .clarity_tone_view
+            .as_ref()
+            .and_then(|view| view.issues.get(item_index))
+            .and_then(|item| {
+                item.replacements
+                    .get(replacement_index)
+                    .map(|rep| (item.start, item.end, item.excerpt.clone(), rep.clone()))
+            })
+        else {
+            return;
+        };
+        if self.replace_span_via_session(start, end, &excerpt, &replacement) {
+            self.selected_issue_id = None;
+            self.highlight_span = None;
+            self.sync_editor_from_session();
+            self.run_clarity_tone_analysis();
+            self.status_notice = Some(("Applied Clarity & Tone suggestion".to_owned(), false));
+        }
+    }
+
+    fn replace_span_via_session(
+        &mut self,
+        start: usize,
+        end: usize,
+        expected: &str,
+        replacement: &str,
+    ) -> bool {
+        let text = self.session.doc().text();
+        let Some(current_slice) = text.get(start..end) else {
+            self.status_notice = Some((
+                "Suggestion span is out of date; run analysis again".to_owned(),
+                true,
+            ));
+            return false;
+        };
+        if current_slice != expected {
+            self.status_notice = Some((
+                "Document changed since suggestion was generated; run analysis again".to_owned(),
+                true,
+            ));
+            return false;
+        }
+        let (Some(prefix), Some(suffix)) = (text.get(..start), text.get(end..)) else {
+            return false;
+        };
+        let mut updated = String::with_capacity(prefix.len() + replacement.len() + suffix.len());
+        updated.push_str(prefix);
+        updated.push_str(replacement);
+        updated.push_str(suffix);
+        self.run_and_report("doc.set_text", json!({ "text": updated }))
     }
 
     pub fn apply_suggestion(&mut self, issue_id: u64, replacement_index: usize) {
@@ -1010,4 +1193,96 @@ fn parse_snippet_vars(raw: &str) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+fn parse_rewrite_proposals(result: &Value) -> Vec<RewriteSuggestion> {
+    let Some(items) = result.get("proposals").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let original = item.get("original")?.as_str()?.to_owned();
+            let rewritten = item.get("rewritten")?.as_str()?.to_owned();
+            let reason = item
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Clearer phrasing")
+                .to_owned();
+            let savings_chars = item
+                .get("savings_chars")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0);
+            let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
+            let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
+            Some(RewriteSuggestion {
+                original,
+                rewritten,
+                reason,
+                savings_chars,
+                start,
+                end,
+            })
+        })
+        .collect()
+}
+
+fn parse_clarity_tone_view(result: &Value, include_regional_variants: bool) -> ClarityToneView {
+    let language = result
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or("en-US")
+        .to_owned();
+    let issues = result
+        .get("issues")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(parse_clarity_tone_item).collect())
+        .unwrap_or_default();
+    ClarityToneView {
+        language,
+        issues,
+        include_regional_variants,
+    }
+}
+
+fn parse_clarity_tone_item(item: &Value) -> Option<ClarityToneItem> {
+    let rule_id = item.get("rule_id")?.as_str()?.to_owned();
+    let category = item
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("clarity")
+        .to_owned();
+    let title = item.get("title")?.as_str()?.to_owned();
+    let explanation = item
+        .get("explanation")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let excerpt = item
+        .get("excerpt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
+    let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
+    let replacements = item
+        .get("replacements")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|rep| rep.get("text").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ClarityToneItem {
+        rule_id,
+        category,
+        title,
+        explanation,
+        excerpt,
+        start,
+        end,
+        replacements,
+    })
 }

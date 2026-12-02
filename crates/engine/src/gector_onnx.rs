@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -608,6 +608,52 @@ pub struct GectorOnnxMeta {
 }
 
 const MAX_ONNX_SENTENCE_CACHE: usize = 4_096;
+
+/// Resolves an installed ONNX specialist bundle directory under
+/// `$XDG_DATA_HOME/grammarcraft/models/<slot>` (fallback
+/// `$HOME/.local/share/grammarcraft/models/<slot>`), returning `Some(dir)`
+/// only when `gector_meta.json` exists as a regular file inside.
+///
+/// Set `GRAMMARCRAFT_DISABLE_AUTO_MODELS=1` to opt out of auto-discovery.
+pub fn auto_discover_onnx_bundle(slot: &str) -> Option<PathBuf> {
+    if std::env::var("GRAMMARCRAFT_DISABLE_AUTO_MODELS").as_deref() == Ok("1") {
+        return None;
+    }
+    auto_discover_onnx_bundle_in_base(
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        slot,
+    )
+}
+
+/// Pure helper resolving `<base>/grammarcraft/models/<slot>` (preferring a
+/// non-empty `xdg_data_home`, falling back to `<home>/.local/share`) and
+/// verifying `gector_meta.json` exists inside.
+pub fn auto_discover_onnx_bundle_in_base(
+    xdg_data_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    slot: &str,
+) -> Option<PathBuf> {
+    let trimmed = slot.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let base = xdg_data_home
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            home.filter(|p| !p.as_os_str().is_empty())
+                .map(|h| h.join(".local/share"))
+        })?;
+    let candidate = base.join("grammarcraft").join("models").join(trimmed);
+    candidate
+        .join("gector_meta.json")
+        .is_file()
+        .then_some(candidate)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct CachedOnnxEdit {
@@ -1999,5 +2045,87 @@ mod tests {
                 .map(|v| v.0.as_str()),
             Some("boas")
         );
+    }
+
+    #[test]
+    fn auto_discover_onnx_bundle_respects_xdg_home_fallback_and_meta_check() {
+        let root =
+            std::env::temp_dir().join(format!("gc-auto-discover-onnx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let xdg_dir = root.join("xdg");
+        let home_dir = root.join("home");
+        let xdg_pt = xdg_dir
+            .join("grammarcraft")
+            .join("models")
+            .join("active-pt-br");
+        let home_en = home_dir
+            .join(".local/share")
+            .join("grammarcraft")
+            .join("models")
+            .join("active-en-us");
+        let home_missing_meta = home_dir
+            .join(".local/share")
+            .join("grammarcraft")
+            .join("models")
+            .join("incomplete-slot");
+
+        std::fs::create_dir_all(&xdg_pt).expect("create xdg slot");
+        std::fs::create_dir_all(&home_en).expect("create home slot");
+        std::fs::create_dir_all(&home_missing_meta).expect("create incomplete slot");
+        std::fs::write(xdg_pt.join("gector_meta.json"), "{}").expect("write xdg meta");
+        std::fs::write(home_en.join("gector_meta.json"), "{}").expect("write home meta");
+
+        // XDG_DATA_HOME takes precedence when non-empty.
+        assert_eq!(
+            auto_discover_onnx_bundle_in_base(
+                Some(xdg_dir.clone()),
+                Some(home_dir.clone()),
+                "active-pt-br",
+            ),
+            Some(xdg_pt)
+        );
+
+        // Empty XDG_DATA_HOME falls back to $HOME/.local/share.
+        assert_eq!(
+            auto_discover_onnx_bundle_in_base(
+                Some(PathBuf::new()),
+                Some(home_dir.clone()),
+                "active-en-us",
+            ),
+            Some(home_en.clone())
+        );
+        assert_eq!(
+            auto_discover_onnx_bundle_in_base(None, Some(home_dir.clone()), "active-en-us"),
+            Some(home_en)
+        );
+
+        // Missing gector_meta.json returns None.
+        assert_eq!(
+            auto_discover_onnx_bundle_in_base(None, Some(home_dir.clone()), "incomplete-slot"),
+            None
+        );
+
+        // Path traversal / empty slots are rejected.
+        assert_eq!(
+            auto_discover_onnx_bundle_in_base(Some(xdg_dir), Some(home_dir), "../escape"),
+            None
+        );
+        assert_eq!(
+            auto_discover_onnx_bundle("nonexistent-slot-unit-test"),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_configured_onnx_specialists_ignores_missing_explicit_dirs_gracefully() {
+        let mut session = crate::Session::new();
+        let missing_pt = std::env::temp_dir().join("gc-definitely-missing-pt-onnx");
+        let missing_en = std::env::temp_dir().join("gc-definitely-missing-en-onnx");
+        let loaded = session.load_configured_onnx_specialists(Some(&missing_pt), Some(&missing_en));
+        assert!(loaded.is_empty());
+        assert!(session.loaded_onnx_specialists().is_empty());
     }
 }

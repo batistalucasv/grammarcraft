@@ -1,8 +1,10 @@
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,8 @@ use serde_json::{Value, json};
 
 /// Maximum UTF-8 NDJSON request line or HTTP body size (2 MiB).
 pub const MAX_API_LINE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum number of concurrent client connections served by `grammarcraft-cli api --listen`.
+pub(crate) const MAX_CONCURRENT_HTTP_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_TOKEN_FILE_BYTES: u64 = 4_096;
 const MAX_DICT_ADD_WORD_CHARS: usize = 128;
@@ -55,11 +59,139 @@ struct ApiConfig {
     model_file: Option<String>,
     onnx_pt_dir: Option<String>,
     onnx_en_dir: Option<String>,
+    dict_file: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct ApiState {
+    session: Arc<Mutex<Session>>,
+    dict_path: Option<Arc<PathBuf>>,
+}
+
+impl ApiState {
+    fn new(session: Session, dict_path: Option<PathBuf>) -> Self {
+        Self {
+            session: Arc::new(Mutex::new(session)),
+            dict_path: dict_path.map(Arc::new),
+        }
+    }
+
+    fn dict_path(&self) -> Option<&Path> {
+        self.dict_path.as_deref().map(PathBuf::as_path)
+    }
+}
+
+struct ActiveConnGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl ActiveConnGuard {
+    fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < max).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self {
+                active: Arc::clone(active),
+            })
+    }
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 enum ApiMode {
     Stdio,
     Listen { addr: SocketAddr, token: String },
+}
+
+fn resolve_xdg_dict_path(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let base = xdg_data_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })?;
+    Some(base.join("grammarcraft").join("CUSTOM.DIC"))
+}
+
+fn default_xdg_dict_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    resolve_xdg_dict_path(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+fn load_persisted_dictionary(session: &mut Session, path: &Path) -> Result<(), String> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "failed to inspect personal dictionary `{}`: {err}",
+                path.display()
+            ));
+        }
+    };
+    if metadata.len() == 0 {
+        return Ok(());
+    }
+    let path_str = path.to_str().ok_or_else(|| {
+        format!(
+            "personal dictionary path `{}` is not valid UTF-8",
+            path.display()
+        )
+    })?;
+    grammarcraft_engine::file_access::unconfined(|| {
+        session.run("dict.import", &json!({ "path": path_str }))
+    })
+    .map_err(|e| {
+        format!(
+            "failed to load personal dictionary `{}`: {e}",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn persist_dictionary(session: &mut Session, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create personal dictionary directory `{}`: {e}",
+                parent.display()
+            )
+        })?;
+    }
+    let path_str = path.to_str().ok_or_else(|| {
+        format!(
+            "personal dictionary path `{}` is not valid UTF-8",
+            path.display()
+        )
+    })?;
+    grammarcraft_engine::file_access::unconfined(|| {
+        session.run(
+            "dict.export",
+            &json!({ "path": path_str, "encoding": "utf8" }),
+        )
+    })
+    .map_err(|e| {
+        format!(
+            "failed to persist personal dictionary `{}`: {e}",
+            path.display()
+        )
+    })?;
+    Ok(())
 }
 
 pub(crate) fn auto_discover_onnx_bundle(slot: &str) -> Option<PathBuf> {
@@ -109,6 +241,9 @@ pub(crate) fn load_configured_onnx_specialists(
 
 fn build_session(cfg: &ApiConfig) -> Result<Session, String> {
     let mut session = Session::new();
+    if let Some(path) = cfg.dict_file.as_deref() {
+        load_persisted_dictionary(&mut session, path)?;
+    }
     load_configured_onnx_specialists(
         &mut session,
         cfg.onnx_pt_dir.as_deref(),
@@ -137,117 +272,161 @@ fn build_session(cfg: &ApiConfig) -> Result<Session, String> {
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let cfg = parse_args(args)?;
     let session = build_session(&cfg)?;
+    let dict_file = cfg.dict_file;
     match cfg.mode {
         ApiMode::Stdio => {
             let stdin = io::stdin();
             let stdout = io::stdout();
             let mut reader = BufReader::new(stdin.lock());
             let mut writer = BufWriter::new(stdout.lock());
-            serve_ndjson_with_session(session, &mut reader, &mut writer, None)?;
+            serve_ndjson_with_session(session, &mut reader, &mut writer, None, dict_file)?;
             Ok(ExitCode::SUCCESS)
         }
         ApiMode::Listen { addr, token } => {
-            serve_tcp_listener(session, addr, token)?;
+            serve_tcp_listener(session, addr, token, dict_file)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
-    let mut listen: Option<SocketAddr> = None;
-    let mut token: Option<String> = None;
-    let mut token_file: Option<String> = None;
-    let mut model_profile: Option<String> = None;
-    let mut model_file: Option<String> = None;
-    let mut onnx_pt_dir: Option<String> = None;
-    let mut onnx_en_dir: Option<String> = None;
-    let mut saw_stdio = false;
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i).map(String::as_str) {
+#[derive(Default)]
+struct ParsedApiArgs {
+    listen: Option<SocketAddr>,
+    token: Option<String>,
+    token_file: Option<String>,
+    model_profile: Option<String>,
+    model_file: Option<String>,
+    onnx_pt_dir: Option<String>,
+    onnx_en_dir: Option<String>,
+    dict_file: Option<PathBuf>,
+    no_persist_dict: bool,
+    saw_stdio: bool,
+}
+
+impl ParsedApiArgs {
+    fn apply_flag(&mut self, args: &[String], i: usize) -> Result<usize, String> {
+        let Some(arg) = args.get(i).map(String::as_str) else {
+            return Ok(i);
+        };
         match arg {
             "--stdio" => {
-                saw_stdio = true;
-                i += 1;
+                self.saw_stdio = true;
+                Ok(i + 1)
+            }
+            "--no-persist-dict" => {
+                self.no_persist_dict = true;
+                Ok(i + 1)
             }
             "--listen" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing address after `--listen`".to_owned())?;
-                let parsed: SocketAddr = raw
-                    .parse()
-                    .map_err(|e| format!("invalid `--listen` socket address `{raw}`: {e}"))?;
-                if !parsed.ip().is_loopback() {
-                    return Err(format!(
-                        "`--listen` only allows loopback addresses (got `{}`)",
-                        parsed.ip()
-                    ));
-                }
-                listen = Some(parsed);
-                i += 2;
+                self.listen = Some(parse_loopback_listen_addr(args.get(i + 1))?);
+                Ok(i + 2)
             }
             "--token" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value after `--token`".to_owned())?;
-                token = Some(raw.trim().to_owned());
-                i += 2;
+                let raw = require_flag_value(args.get(i + 1), "missing value after `--token`")?;
+                self.token = Some(raw.trim().to_owned());
+                Ok(i + 2)
             }
             "--token-file" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing path after `--token-file`".to_owned())?;
-                token_file = Some(raw.clone());
-                i += 2;
+                self.token_file = Some(
+                    require_flag_value(args.get(i + 1), "missing path after `--token-file`")?
+                        .to_owned(),
+                );
+                Ok(i + 2)
             }
             "--model" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing profile after `--model`".to_owned())?;
-                model_profile = Some(raw.trim().to_owned());
-                i += 2;
+                let raw = require_flag_value(args.get(i + 1), "missing profile after `--model`")?;
+                self.model_profile = Some(raw.trim().to_owned());
+                Ok(i + 2)
             }
             "--model-file" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing path after `--model-file`".to_owned())?;
-                model_file = Some(raw.clone());
-                i += 2;
+                self.model_file = Some(
+                    require_flag_value(args.get(i + 1), "missing path after `--model-file`")?
+                        .to_owned(),
+                );
+                Ok(i + 2)
             }
             "--onnx-pt-dir" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing directory after `--onnx-pt-dir`".to_owned())?;
-                onnx_pt_dir = Some(raw.clone());
-                i += 2;
+                self.onnx_pt_dir = Some(
+                    require_flag_value(args.get(i + 1), "missing directory after `--onnx-pt-dir`")?
+                        .to_owned(),
+                );
+                Ok(i + 2)
             }
             "--onnx-en-dir" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing directory after `--onnx-en-dir`".to_owned())?;
-                onnx_en_dir = Some(raw.clone());
-                i += 2;
+                self.onnx_en_dir = Some(
+                    require_flag_value(args.get(i + 1), "missing directory after `--onnx-en-dir`")?
+                        .to_owned(),
+                );
+                Ok(i + 2)
             }
-            other => {
-                return Err(format!(
-                    "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN> [--model <PROFILE>] [--model-file <PATH>]`)"
-                ));
+            "--dict-file" => {
+                let raw = require_flag_value(args.get(i + 1), "missing path after `--dict-file`")?;
+                if raw.trim().is_empty() {
+                    return Err("`--dict-file` path cannot be empty".to_owned());
+                }
+                self.dict_file = Some(PathBuf::from(raw));
+                Ok(i + 2)
             }
+            other => Err(format!(
+                "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN> [--model <PROFILE>] [--model-file <PATH>] [--dict-file <PATH> | --no-persist-dict]`)"
+            )),
         }
     }
-    if saw_stdio && listen.is_some() {
-        return Err("cannot combine `--stdio` and `--listen`".to_owned());
+
+    fn finalize(self) -> Result<ApiConfig, String> {
+        if self.saw_stdio && self.listen.is_some() {
+            return Err("cannot combine `--stdio` and `--listen`".to_owned());
+        }
+        if self.no_persist_dict && self.dict_file.is_some() {
+            return Err("cannot combine `--dict-file` and `--no-persist-dict`".to_owned());
+        }
+        let dict_file = if self.no_persist_dict {
+            None
+        } else if let Some(explicit) = self.dict_file {
+            Some(explicit)
+        } else {
+            default_xdg_dict_path()
+        };
+        let mode = resolve_api_mode(self.listen, self.token, self.token_file)?;
+        Ok(ApiConfig {
+            mode,
+            model_profile: self.model_profile,
+            model_file: self.model_file,
+            onnx_pt_dir: self.onnx_pt_dir,
+            onnx_en_dir: self.onnx_en_dir,
+            dict_file,
+        })
     }
+}
+
+fn require_flag_value<'a>(arg: Option<&'a String>, msg: &str) -> Result<&'a str, String> {
+    arg.map(String::as_str).ok_or_else(|| msg.to_owned())
+}
+
+fn parse_loopback_listen_addr(arg: Option<&String>) -> Result<SocketAddr, String> {
+    let raw = require_flag_value(arg, "missing address after `--listen`")?;
+    let parsed: SocketAddr = raw
+        .parse()
+        .map_err(|e| format!("invalid `--listen` socket address `{raw}`: {e}"))?;
+    if !parsed.ip().is_loopback() {
+        return Err(format!(
+            "`--listen` only allows loopback addresses (got `{}`)",
+            parsed.ip()
+        ));
+    }
+    Ok(parsed)
+}
+
+fn resolve_api_mode(
+    listen: Option<SocketAddr>,
+    token: Option<String>,
+    token_file: Option<String>,
+) -> Result<ApiMode, String> {
     let Some(addr) = listen else {
         if token.is_some() || token_file.is_some() {
             return Err("`--token` / `--token-file` require `--listen`".to_owned());
         }
-        return Ok(ApiConfig {
-            mode: ApiMode::Stdio,
-            model_profile,
-            model_file,
-            onnx_pt_dir,
-            onnx_en_dir,
-        });
+        return Ok(ApiMode::Stdio);
     };
     let resolved_token = match (token, token_file) {
         (Some(_), Some(_)) => {
@@ -264,16 +443,19 @@ fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
     if resolved_token.is_empty() {
         return Err("api token cannot be empty".to_owned());
     }
-    Ok(ApiConfig {
-        mode: ApiMode::Listen {
-            addr,
-            token: resolved_token,
-        },
-        model_profile,
-        model_file,
-        onnx_pt_dir,
-        onnx_en_dir,
+    Ok(ApiMode::Listen {
+        addr,
+        token: resolved_token,
     })
+}
+
+fn parse_args(args: &[String]) -> Result<ApiConfig, String> {
+    let mut parsed = ParsedApiArgs::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        i = parsed.apply_flag(args, i)?;
+    }
+    parsed.finalize()
 }
 
 fn read_token_file(path: &Path) -> Result<String, String> {
@@ -290,7 +472,12 @@ fn read_token_file(path: &Path) -> Result<String, String> {
     Ok(trimmed)
 }
 
-fn serve_tcp_listener(session: Session, addr: SocketAddr, token: String) -> Result<(), String> {
+fn serve_tcp_listener(
+    session: Session,
+    addr: SocketAddr,
+    token: String,
+    dict_path: Option<PathBuf>,
+) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .map_err(|e| format!("failed to bind api loopback socket `{addr}`: {e}"))?;
     let bound = listener
@@ -306,24 +493,63 @@ fn serve_tcp_listener(session: Session, addr: SocketAddr, token: String) -> Resu
             "gector_quantized": session.gector_is_quantized(),
         })
     );
-    let session = Arc::new(Mutex::new(session));
+    let state = ApiState::new(session, dict_path);
     let expected_token = Arc::new(token);
+    let active_clients = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else {
             continue;
         };
-        let session = Arc::clone(&session);
-        let expected_token = Arc::clone(&expected_token);
-        std::thread::spawn(move || {
-            let _ = handle_tcp_client(stream, &session, &expected_token);
-        });
+        dispatch_incoming_tcp(
+            stream,
+            &state,
+            &expected_token,
+            &active_clients,
+            MAX_CONCURRENT_HTTP_CLIENTS,
+        );
     }
     Ok(())
 }
 
+fn dispatch_incoming_tcp(
+    stream: TcpStream,
+    state: &ApiState,
+    expected_token: &Arc<String>,
+    active_clients: &Arc<AtomicUsize>,
+    max_clients: usize,
+) {
+    let Some(guard) = ActiveConnGuard::try_acquire(active_clients, max_clients) else {
+        reject_busy_client(stream);
+        return;
+    };
+    let state = state.clone();
+    let expected_token = Arc::clone(expected_token);
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _guard = guard;
+        let _ = handle_tcp_client(stream, &state, &expected_token);
+    });
+}
+
+fn reject_busy_client(mut stream: TcpStream) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = write_http_response(
+        &mut stream,
+        "503 Service Unavailable",
+        &json!({
+            "ok": false,
+            "error": "server busy: too many concurrent connections",
+        }),
+        None,
+    );
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_nonblocking(true);
+    let mut drain = [0u8; 4096];
+    let _ = stream.read(&mut drain);
+}
+
 fn handle_tcp_client(
     stream: TcpStream,
-    session: &Arc<Mutex<Session>>,
+    state: &ApiState,
     expected_token: &str,
 ) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
@@ -333,7 +559,7 @@ fn handle_tcp_client(
         .peek(&mut peek)
         .map_err(|e| format!("failed to peek api tcp stream: {e}"))?;
     if is_http_request_prefix(&peek[..peeked]) {
-        return handle_http_request(stream, session, expected_token);
+        return handle_http_request(stream, state, expected_token);
     }
     let read_stream = stream
         .try_clone()
@@ -344,7 +570,7 @@ fn handle_tcp_client(
         if line.trim().is_empty() {
             continue;
         }
-        let reply = process_line(session, &line, Some(expected_token));
+        let reply = process_line(state, &line, Some(expected_token));
         write_reply_line(&mut writer, &reply)?;
     }
     Ok(())
@@ -400,7 +626,7 @@ fn is_known_http_path(path: &str) -> bool {
 
 fn handle_http_request(
     mut stream: TcpStream,
-    session: &Arc<Mutex<Session>>,
+    state: &ApiState,
     expected_token: &str,
 ) -> Result<(), String> {
     if let Ok(peer) = stream.peer_addr()
@@ -461,7 +687,7 @@ fn handle_http_request(
                 allowed_origin,
             );
         }
-        let Ok(guard) = session.lock() else {
+        let Ok(guard) = state.session.lock() else {
             return write_http_response(
                 &mut stream,
                 "500 Internal Server Error",
@@ -502,7 +728,7 @@ fn handle_http_request(
             allowed_origin,
         );
     };
-    let Ok(mut guard) = session.lock() else {
+    let Ok(mut guard) = state.session.lock() else {
         return write_http_response(
             &mut stream,
             "500 Internal Server Error",
@@ -513,7 +739,7 @@ fn handle_http_request(
     let reply = match head.path.as_str() {
         "/v1/clarity-tone" => run_v1_clarity_tone(&mut guard, Value::Null, &params),
         "/v1/rewrite" => run_http_v1_rewrite(&mut guard, &params),
-        "/v1/dict/add" => run_http_v1_dict_add(&mut guard, &params),
+        "/v1/dict/add" => run_http_v1_dict_add(&mut guard, &params, state.dict_path()),
         _ => run_v1_check(&mut guard, Value::Null, &params),
     };
     let status = if reply.get("ok") == Some(&Value::Bool(true)) {
@@ -642,26 +868,27 @@ fn serve_ndjson_with_session<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     expected_token: Option<&str>,
+    dict_path: Option<PathBuf>,
 ) -> Result<(), String> {
-    let session = Arc::new(Mutex::new(session));
+    let state = ApiState::new(session, dict_path);
     while let Some(line) = read_bounded_line(reader)? {
         if line.trim().is_empty() {
             continue;
         }
-        let reply = process_line(&session, &line, expected_token);
+        let reply = process_line(&state, &line, expected_token);
         write_reply_line(writer, &reply)?;
     }
     Ok(())
 }
 
-fn process_line(session: &Arc<Mutex<Session>>, line: &str, expected_token: Option<&str>) -> Value {
+fn process_line(state: &ApiState, line: &str, expected_token: Option<&str>) -> Value {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return err_reply(Value::Null, "invalid JSON request".to_owned());
     };
-    let Ok(mut guard) = session.lock() else {
+    let Ok(mut guard) = state.session.lock() else {
         return err_reply(Value::Null, "internal session lock poisoned".to_owned());
     };
-    dispatch_request(&mut guard, &msg, expected_token)
+    dispatch_request(&mut guard, &msg, expected_token, state.dict_path())
 }
 
 fn write_reply_line<W: Write>(writer: &mut W, reply: &Value) -> Result<(), String> {
@@ -691,7 +918,12 @@ fn read_bounded_line<R: BufRead>(reader: &mut R) -> Result<Option<String>, Strin
     Ok(Some(text))
 }
 
-fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&str>) -> Value {
+fn dispatch_request(
+    session: &mut Session,
+    msg: &Value,
+    expected_token: Option<&str>,
+    dict_path: Option<&Path>,
+) -> Value {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     if let Some(expected) = expected_token {
         let provided = msg.get("token").and_then(Value::as_str).unwrap_or("");
@@ -731,7 +963,15 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
     }
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
     match session.run(method, &params) {
-        Ok(result) => ok_reply(id, result),
+        Ok(result) => {
+            if matches!(method, "dict.add" | "dict.remove")
+                && let Some(path) = dict_path
+                && let Err(err) = persist_dictionary(session, path)
+            {
+                return err_reply(id, err);
+            }
+            ok_reply(id, result)
+        }
         Err(err) => err_reply(id, err.to_string()),
     }
 }
@@ -859,7 +1099,7 @@ fn run_http_v1_rewrite(session: &mut Session, params: &Value) -> Value {
     run_v1_rewrite(session, Value::Null, params)
 }
 
-fn run_http_v1_dict_add(session: &mut Session, params: &Value) -> Value {
+fn run_http_v1_dict_add(session: &mut Session, params: &Value, dict_path: Option<&Path>) -> Value {
     let Some(raw_word) = params.get("word").and_then(Value::as_str) else {
         return err_reply(Value::Null, "missing string `word` field".to_owned());
     };
@@ -874,13 +1114,20 @@ fn run_http_v1_dict_add(session: &mut Session, params: &Value) -> Value {
         );
     }
     match session.run("dict.add", &json!({ "word": word })) {
-        Ok(result) => json!({
-            "api_version": API_VERSION,
-            "id": Value::Null,
-            "ok": true,
-            "word": word,
-            "result": result,
-        }),
+        Ok(result) => {
+            if let Some(path) = dict_path
+                && let Err(err) = persist_dictionary(session, path)
+            {
+                return err_reply(Value::Null, err);
+            }
+            json!({
+                "api_version": API_VERSION,
+                "id": Value::Null,
+                "ok": true,
+                "word": word,
+                "result": result,
+            })
+        }
         Err(err) => err_reply(Value::Null, err.to_string()),
     }
 }
@@ -927,23 +1174,30 @@ fn err_reply(id: Value, error: String) -> Value {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use std::io::{Read, Write};
+    use std::ffi::OsStr;
+    use std::io::{Cursor, Read, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use grammarcraft_engine::Session;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
-    use super::{allowed_cors_origin, handle_tcp_client};
+    use super::{
+        ActiveConnGuard, ApiState, MAX_CONCURRENT_HTTP_CLIENTS, allowed_cors_origin, build_session,
+        dispatch_incoming_tcp, handle_tcp_client, parse_args, resolve_xdg_dict_path,
+        serve_ndjson_with_session,
+    };
 
-    fn send_raw_http(raw_request: &str, token: &str) -> String {
+    fn send_raw_http_with_state(state: ApiState, raw_request: &str, token: &str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
-        let session = Arc::new(Mutex::new(Session::new()));
         let expected = token.to_owned();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept loopback client");
-            handle_tcp_client(stream, &session, &expected).expect("handle http request");
+            handle_tcp_client(stream, &state, &expected).expect("handle http request");
         });
         let mut client = TcpStream::connect(addr).expect("connect loopback");
         client
@@ -956,6 +1210,10 @@ mod tests {
             .expect("read raw response");
         server.join().expect("server thread join");
         response
+    }
+
+    fn send_raw_http(raw_request: &str, token: &str) -> String {
+        send_raw_http_with_state(ApiState::new(Session::new(), None), raw_request, token)
     }
 
     #[test]
@@ -1188,5 +1446,240 @@ mod tests {
         let long_body = format!(r#"{{"word":"{long_word}"}}"#);
         let too_long_resp = post_json_http("/v1/dict/add", &long_body, Some(token), ext_origin);
         assert!(too_long_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+    }
+
+    #[test]
+    fn tcp_concurrency_cap_returns_503_and_raii_guard_recovers() {
+        let token = "secret-loopback-token";
+        let state = ApiState::new(Session::new(), None);
+        let active = Arc::new(AtomicUsize::new(MAX_CONCURRENT_HTTP_CLIENTS));
+
+        // 1. Saturated counter rejects immediately with 503 Service Unavailable JSON.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let state_busy = state.clone();
+        let active_busy = Arc::clone(&active);
+        let expected = Arc::new(token.to_owned());
+        let expected_busy = Arc::clone(&expected);
+        let server_busy = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept busy client");
+            dispatch_incoming_tcp(
+                stream,
+                &state_busy,
+                &expected_busy,
+                &active_busy,
+                MAX_CONCURRENT_HTTP_CLIENTS,
+            );
+        });
+
+        let mut busy_client = TcpStream::connect(addr).expect("connect busy client");
+        busy_client
+            .write_all(
+                format!(
+                    "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .expect("write busy request");
+        busy_client.flush().expect("flush busy request");
+        let mut busy_resp = String::new();
+        busy_client
+            .read_to_string(&mut busy_resp)
+            .expect("read busy response");
+        server_busy.join().expect("busy accept thread join");
+
+        assert!(busy_resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        let (_, busy_body) = busy_resp.split_once("\r\n\r\n").expect("http separator");
+        let parsed_busy: Value = serde_json::from_str(busy_body).expect("valid 503 json");
+        assert_eq!(parsed_busy["ok"], false);
+        assert_eq!(
+            parsed_busy["error"],
+            "server busy: too many concurrent connections"
+        );
+        assert_eq!(active.load(Ordering::Acquire), MAX_CONCURRENT_HTTP_CLIENTS);
+
+        // 2. RAII ActiveConnGuard acquires up to cap and always decrements on drop.
+        active.store(0, Ordering::Release);
+        {
+            let g1 = ActiveConnGuard::try_acquire(&active, 1).expect("slot 0 acquired");
+            assert_eq!(active.load(Ordering::Acquire), 1);
+            assert!(ActiveConnGuard::try_acquire(&active, 1).is_none());
+            drop(g1);
+        }
+        assert_eq!(active.load(Ordering::Acquire), 0);
+
+        // 3. When below cap, dispatch_incoming_tcp serves 200 OK and returns active count to 0.
+        let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind loopback 2");
+        let addr2 = listener2.local_addr().expect("local addr 2");
+        let active_ok = Arc::clone(&active);
+        let state_ok = state.clone();
+        let expected_ok = Arc::clone(&expected);
+        let server_ok = std::thread::spawn(move || {
+            let (stream, _) = listener2.accept().expect("accept ok client");
+            dispatch_incoming_tcp(
+                stream,
+                &state_ok,
+                &expected_ok,
+                &active_ok,
+                MAX_CONCURRENT_HTTP_CLIENTS,
+            );
+        });
+
+        let mut ok_client = TcpStream::connect(addr2).expect("connect ok client");
+        ok_client
+            .write_all(
+                format!(
+                    "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .expect("write ok request");
+        ok_client.flush().expect("flush ok request");
+        let mut ok_resp = String::new();
+        ok_client
+            .read_to_string(&mut ok_resp)
+            .expect("read ok response");
+        server_ok.join().expect("ok accept thread join");
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+
+        for _ in 0..50 {
+            if active.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn persistent_custom_dic_roundtrips_across_daemon_restart() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root_dir = std::env::temp_dir().join(format!(
+            "grammarcraft-api-dict-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let dict_path = root_dir.join("nested").join("CUSTOM.DIC");
+        let dict_str = dict_path.to_string_lossy().into_owned();
+        let args = vec![
+            "--stdio".to_owned(),
+            "--dict-file".to_owned(),
+            dict_str.clone(),
+        ];
+
+        // Daemon instance 1: missing CUSTOM.DIC on startup is allowed.
+        let cfg1 = parse_args(&args).expect("parse --dict-file");
+        assert_eq!(cfg1.dict_file.as_deref(), Some(dict_path.as_path()));
+        let session1 = build_session(&cfg1).expect("build initial session");
+        let state1 = ApiState::new(session1, cfg1.dict_file.clone());
+
+        // Add via HTTP POST /v1/dict/add (simulates browser extension `+ Dicionário`).
+        let token = "secret-loopback-token";
+        let body = r#"{"word":"Xylophonia"}"#;
+        let raw_req = format!(
+            "POST /v1/dict/add HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             Content-Type: application/json\r\n\
+             Authorization: Bearer {token}\r\n\
+             Content-Length: {}\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        let add_resp = send_raw_http_with_state(state1, &raw_req, token);
+        assert!(add_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        let persisted_after_http =
+            std::fs::read_to_string(&dict_path).expect("CUSTOM.DIC created atomically");
+        assert!(persisted_after_http.contains("xylophonia"));
+
+        // Daemon instance 2: restart loads Xylophonia, then NDJSON dict.add & dict.remove persist.
+        let cfg2 = parse_args(&args).expect("parse args on restart 2");
+        let session2 = build_session(&cfg2).expect("build restarted session 2");
+        assert!(session2.personal_dict().contains("Xylophonia"));
+
+        let ndjson_input = format!(
+            "{}\n{}\n{}\n",
+            json!({ "api_version": "1", "id": 1, "method": "v1.dict.add", "params": { "word": "Quuxorama" } }),
+            json!({ "api_version": "1", "id": 2, "method": "v1.dict.add", "params": { "word": "TransientTerm" } }),
+            json!({ "api_version": "1", "id": 3, "method": "v1.dict.remove", "params": { "word": "TransientTerm" } }),
+        );
+        let mut reader = Cursor::new(ndjson_input.into_bytes());
+        let mut out = Vec::new();
+        serve_ndjson_with_session(
+            session2,
+            &mut reader,
+            &mut out,
+            None,
+            cfg2.dict_file.clone(),
+        )
+        .expect("ndjson dict persistence succeeds");
+        let replies: Vec<Value> = String::from_utf8(out)
+            .expect("utf8 ndjson replies")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["ok"], true);
+        assert_eq!(replies[1]["ok"], true);
+        assert_eq!(replies[2]["ok"], true);
+        assert_eq!(replies[2]["result"]["removed"], true);
+
+        // Daemon instance 3: fresh restart verifies Xylophonia + Quuxorama survive and TransientTerm stays gone.
+        let cfg3 = parse_args(&args).expect("parse args on restart 3");
+        let session3 = build_session(&cfg3).expect("build restarted session 3");
+        assert!(session3.personal_dict().contains("Xylophonia"));
+        assert!(session3.personal_dict().contains("Quuxorama"));
+        assert!(!session3.personal_dict().contains("TransientTerm"));
+
+        let state3 = ApiState::new(session3, cfg3.dict_file.clone());
+        let dup_resp = send_raw_http_with_state(state3, &raw_req, token);
+        assert!(dup_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        let (_, dup_body) = dup_resp.split_once("\r\n\r\n").expect("http separator");
+        let dup_parsed: Value = serde_json::from_str(dup_body).expect("valid json");
+        assert_eq!(dup_parsed["result"]["added"], false);
+        assert_eq!(dup_parsed["result"]["count"], 2);
+
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn parse_args_and_xdg_dict_path_handle_flags_and_defaults() {
+        assert_eq!(
+            resolve_xdg_dict_path(Some(OsStr::new("/tmp/xdg")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/tmp/xdg/grammarcraft/CUSTOM.DIC"))
+        );
+        assert_eq!(
+            resolve_xdg_dict_path(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from(
+                "/home/u/.local/share/grammarcraft/CUSTOM.DIC"
+            ))
+        );
+        assert_eq!(
+            resolve_xdg_dict_path(None, Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from(
+                "/home/u/.local/share/grammarcraft/CUSTOM.DIC"
+            ))
+        );
+        assert_eq!(resolve_xdg_dict_path(None, None), None);
+
+        let no_persist =
+            parse_args(&["--stdio".to_owned(), "--no-persist-dict".to_owned()]).expect("valid");
+        assert!(no_persist.dict_file.is_none());
+
+        let conflict = parse_args(&[
+            "--stdio".to_owned(),
+            "--dict-file".to_owned(),
+            "/tmp/custom.dic".to_owned(),
+            "--no-persist-dict".to_owned(),
+        ]);
+        assert!(conflict.is_err());
+
+        let empty = parse_args(&[
+            "--stdio".to_owned(),
+            "--dict-file".to_owned(),
+            "  ".to_owned(),
+        ]);
+        assert!(empty.is_err());
     }
 }

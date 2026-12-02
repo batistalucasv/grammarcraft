@@ -594,3 +594,123 @@ fn craft_select_pickers_update_language_and_goals() {
     h.run_steps(2);
     assert_eq!(h.state().session.goals().audience, Audience::Specialized);
 }
+
+#[test]
+fn launch_args_parses_onnx_specialist_dirs_and_model_file() {
+    use std::path::PathBuf;
+
+    use crate::control::parse_launch_args;
+
+    let spaced = parse_launch_args(&[
+        "--onnx-pt-dir".into(),
+        "/opt/models/pt-br".into(),
+        "--onnx-en-dir".into(),
+        "/opt/models/en-us".into(),
+        "--model-file".into(),
+        "/opt/models/gector-int8.json".into(),
+    ])
+    .expect("space-separated model flags parse");
+    assert_eq!(spaced.onnx_pt_dir, Some(PathBuf::from("/opt/models/pt-br")));
+    assert_eq!(spaced.onnx_en_dir, Some(PathBuf::from("/opt/models/en-us")));
+    assert_eq!(
+        spaced.model_file,
+        Some(PathBuf::from("/opt/models/gector-int8.json"))
+    );
+
+    let equals = parse_launch_args(&[
+        "--onnx-pt-dir=/srv/pt".into(),
+        "--onnx-en-dir=/srv/en".into(),
+        "--model-file=/srv/model.json".into(),
+    ])
+    .expect("equals-form model flags parse");
+    assert_eq!(equals.onnx_pt_dir, Some(PathBuf::from("/srv/pt")));
+    assert_eq!(equals.onnx_en_dir, Some(PathBuf::from("/srv/en")));
+    assert_eq!(equals.model_file, Some(PathBuf::from("/srv/model.json")));
+
+    assert!(parse_launch_args(&["--onnx-pt-dir".into()]).is_err());
+    assert!(parse_launch_args(&["--onnx-en-dir=".into()]).is_err());
+    assert!(parse_launch_args(&["--model-file=".into()]).is_err());
+}
+
+#[test]
+fn sidebar_runtime_status_reflects_quantized_gector_and_deterministic_rewrite_flow() {
+    let original = "This update is due to the fact that we shipped.";
+    let mut h = harness_with_text(original);
+
+    h.get_by_label("AI Assist").click();
+    h.run_steps(2);
+
+    // Switching to GectorCompactInt8 activates built-in INT8 GECToR instead of falsely claiming missing weights.
+    h.state_mut()
+        .set_local_model_profile(grammarcraft_engine::LocalModelProfile::GectorCompactInt8);
+    h.run_steps(2);
+    assert!(h.state().session.gector_is_quantized());
+    let note = crate::sidebar::runtime_status_note(&h.state().session);
+    assert!(
+        note.contains("INT8 GECToR"),
+        "expected active INT8 status note, got `{note}`"
+    );
+    assert!(
+        !note.contains("Weights not downloaded yet"),
+        "must not falsely report missing weights when INT8 GECToR is active: `{note}`"
+    );
+    assert!(h.query_by_label_contains("INT8 GECToR").is_some());
+
+    // Trigger deterministic `review.rewrite` and apply via Session::run("doc.set_text").
+    h.get_by_label("Rewrite").click();
+    h.run_steps(3);
+    assert!(
+        !h.state().rewrite_proposals.is_empty(),
+        "expected deterministic rewrite proposals for wordy sentence"
+    );
+    h.get_by_label("Apply Rewrite #1").click();
+    h.run_steps(3);
+
+    let rewritten = h.state().session.doc().text().to_owned();
+    assert_ne!(rewritten, original);
+    assert!(
+        rewritten.contains("because"),
+        "expected `due to the fact that` to rewrite to `because`, got `{rewritten}`"
+    );
+    assert!(h.state().session.can_undo());
+
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.doc().text(), original);
+}
+
+#[test]
+fn sidebar_clarity_tone_panel_runs_off_hot_path_and_applies_via_session_run() {
+    let original = "This update is due to the fact that we shipped.";
+    let mut h = harness_with_text(original);
+
+    h.get_by_label("Tone Profile").click();
+    h.run_steps(2);
+    h.get_by_label("Analyze Clarity & Tone").click();
+    h.run_steps(3);
+
+    let view = h
+        .state()
+        .clarity_tone_view
+        .as_ref()
+        .expect("clarity & tone view populated");
+    assert!(
+        !view.issues.is_empty(),
+        "expected Clarity & Tone findings for wordy sentence"
+    );
+    let apply_btn = h
+        .query_by_label_contains("Apply: because")
+        .expect("Apply: because button rendered");
+    apply_btn.click();
+    h.run_steps(3);
+
+    assert_eq!(
+        h.state().session.doc().text(),
+        "This update is because we shipped."
+    );
+    assert!(h.state().session.can_undo());
+
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.doc().text(), original);
+}

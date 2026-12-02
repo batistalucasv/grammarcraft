@@ -2,6 +2,7 @@ use craft_proof::ProofLang;
 use grammarcraft_core::{Confidence, IssueCategory, Replacement, Severity};
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish};
 
 /// Clean-room declarative rule specification (`pattern` + positive/negative self-tests).
@@ -100,22 +101,25 @@ pub(crate) fn check_paragraph(para_text: &str, lang: ProofLang) -> Vec<RawFindin
     } else {
         "en"
     };
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return Vec::new();
-    }
+    let folded = CaseFolded::new(para_text);
 
     let mut out = Vec::new();
     for rule in BUILTIN_RULES {
         if rule.language != lang_prefix {
             continue;
         }
-        scan_rule(para_text, &lower, rule, &mut out);
+        scan_rule(para_text, &folded, rule, &mut out);
     }
     out
 }
 
-fn scan_rule(para_text: &str, lower: &str, rule: &DeclarativeRuleSpec, out: &mut Vec<RawFinding>) {
+fn scan_rule(
+    para_text: &str,
+    folded: &CaseFolded,
+    rule: &DeclarativeRuleSpec,
+    out: &mut Vec<RawFinding>,
+) {
+    let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(rule.pattern)) {
         let start = cursor + rel;
@@ -130,7 +134,7 @@ fn scan_rule(para_text: &str, lower: &str, rule: &DeclarativeRuleSpec, out: &mut
             .is_none_or(|c| !c.is_alphanumeric());
         if left_ok
             && right_ok
-            && let Some(orig) = para_text.get(start..end)
+            && let Some((orig_start, orig_end, orig)) = folded.map_slice(para_text, start, end)
         {
             let suggested = match_case(orig, rule.replacement);
             out.push(RawFinding {
@@ -138,8 +142,8 @@ fn scan_rule(para_text: &str, lower: &str, rule: &DeclarativeRuleSpec, out: &mut
                 category: rule.category,
                 severity: rule.severity,
                 confidence: rule.confidence,
-                rel_start: start,
-                rel_end: end,
+                rel_start: orig_start,
+                rel_end: orig_end,
                 title: rule.title.to_owned(),
                 explanation: rule.explanation.to_owned(),
                 replacements: vec![Replacement::new(suggested)],

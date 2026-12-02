@@ -7,6 +7,7 @@ use grammarcraft_core::{
 };
 
 use crate::RawFinding;
+use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish, is_word_boundary, word_spans};
 use crate::segmentation::paragraph_slices;
 
@@ -392,27 +393,29 @@ fn score_word_cues(para_start: usize, para_text: &str, score: &mut RegisterScore
 }
 
 fn score_phrase_cues(para_start: usize, para_text: &str, score: &mut RegisterScore) {
-    let lower = para_text.to_lowercase();
-    if lower.len() != para_text.len() {
-        return;
-    }
+    let folded = CaseFolded::new(para_text);
+    let lower = folded.as_str();
     for &(phrase, weight) in FORMAL_PHRASE_CUES {
-        if let Some((start, end)) = find_first_phrase(&lower, phrase) {
+        if let Some((start, end)) = find_first_phrase(lower, phrase)
+            && let Some((orig_start, orig_end)) = folded.map_range(para_text, start, end)
+        {
             score.formal = score.formal.saturating_add(weight);
             score.first_formal = earliest_span(
                 score.first_formal,
-                para_start.saturating_add(start),
-                para_start.saturating_add(end),
+                para_start.saturating_add(orig_start),
+                para_start.saturating_add(orig_end),
             );
         }
     }
     for &(phrase, weight) in CASUAL_PHRASE_CUES {
-        if let Some((start, end)) = find_first_phrase(&lower, phrase) {
+        if let Some((start, end)) = find_first_phrase(lower, phrase)
+            && let Some((orig_start, orig_end)) = folded.map_range(para_text, start, end)
+        {
             score.casual = score.casual.saturating_add(weight);
             score.first_casual = earliest_span(
                 score.first_casual,
-                para_start.saturating_add(start),
-                para_start.saturating_add(end),
+                para_start.saturating_add(orig_start),
+                para_start.saturating_add(orig_end),
             );
         }
     }
