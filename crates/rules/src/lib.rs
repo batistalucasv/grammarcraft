@@ -17,6 +17,7 @@ pub mod gector_model;
 mod grammar_deep;
 mod inclusive_formality;
 mod proof_adapter;
+mod pt_br_everyday;
 mod scoring;
 pub mod segmentation;
 pub mod similarity;
@@ -365,8 +366,13 @@ impl AnalysisEngine {
             return cached.clone();
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
-        let mut findings =
-            compute_deterministic_findings(sent_text, proof_lang, goals, style_guide);
+        let mut findings = compute_deterministic_findings(
+            sent_text,
+            proof_lang,
+            canonical_tag,
+            goals,
+            style_guide,
+        );
         if self.gector_tagger.is_some() {
             findings.extend(self.cached_gector_findings(sent_text, canonical_tag));
         }
@@ -435,6 +441,7 @@ fn sentence_slices(para_text: &str) -> Vec<(usize, &str)> {
 fn compute_deterministic_findings(
     sent_text: &str,
     proof_lang: ProofLang,
+    canonical_tag: &str,
     goals: WritingGoals,
     style_guide: &StyleGuide,
 ) -> Vec<RawFinding> {
@@ -452,6 +459,14 @@ fn compute_deterministic_findings(
     findings.extend(grammar_deep::check_paragraph(sent_text, proof_lang, goals));
     findings.extend(declarative_rules::check_paragraph(sent_text, proof_lang));
     findings.extend(style_guide_eval::check_paragraph(sent_text, style_guide));
+    for f in pt_br_everyday::check_sentence(sent_text, canonical_tag) {
+        if !findings
+            .iter()
+            .any(|existing| existing.rel_start < f.rel_end && f.rel_start < existing.rel_end)
+        {
+            findings.push(f);
+        }
+    }
     findings
 }
 
@@ -527,7 +542,7 @@ fn is_suppressed(
     personal_dict: &PersonalDictionary,
     ignored: &IgnoredIssueSet,
 ) -> CoreResult<bool> {
-    if matches!(finding.rule_id, "proof.spelling" | "model.gector")
+    if (finding.rule_id.starts_with("proof.spelling") || finding.rule_id == "model.gector")
         && personal_dict.contains(snippet)
     {
         return Ok(true);

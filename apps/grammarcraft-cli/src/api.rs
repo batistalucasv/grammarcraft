@@ -326,12 +326,12 @@ fn handle_tcp_client(
 ) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut peek = [0u8; 5];
+    let mut peek = [0u8; 8];
     let peeked = stream
         .peek(&mut peek)
         .map_err(|e| format!("failed to peek api tcp stream: {e}"))?;
-    if peeked >= 5 && &peek == b"POST " {
-        return handle_http_check(stream, session, expected_token);
+    if is_http_request_prefix(&peek[..peeked]) {
+        return handle_http_request(stream, session, expected_token);
     }
     let read_stream = stream
         .try_clone()
@@ -348,37 +348,141 @@ fn handle_tcp_client(
     Ok(())
 }
 
-fn handle_http_check(
+fn is_http_request_prefix(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"POST ") || bytes.starts_with(b"GET ") || bytes.starts_with(b"OPTIONS ")
+}
+
+fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
+    let raw = origin?.trim();
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b == b'\r' || b == b'\n' || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    if let Some(rest) = raw
+        .strip_prefix("moz-extension://")
+        .or_else(|| raw.strip_prefix("chrome-extension://"))
+    {
+        let valid_host = !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
+        return valid_host.then_some(raw);
+    }
+    if let Some(rest) = raw
+        .strip_prefix("http://127.0.0.1")
+        .or_else(|| raw.strip_prefix("http://localhost"))
+        .or_else(|| raw.strip_prefix("http://[::1]"))
+    {
+        if rest.is_empty() {
+            return Some(raw);
+        }
+        if let Some(port) = rest.strip_prefix(':')
+            && !port.is_empty()
+            && port.parse::<u16>().is_ok()
+        {
+            return Some(raw);
+        }
+    }
+    None
+}
+
+fn is_known_http_path(path: &str) -> bool {
+    matches!(path, "/v1/health" | "/v1/check" | "/v1/clarity-tone")
+}
+
+fn handle_http_request(
     mut stream: TcpStream,
     session: &Arc<Mutex<Session>>,
     expected_token: &str,
 ) -> Result<(), String> {
+    if let Ok(peer) = stream.peer_addr()
+        && !peer.ip().is_loopback()
+    {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            &json!({ "ok": false, "error": "loopback connections only" }),
+            None,
+        );
+    }
     let mut reader = BufReader::new(
         stream
             .try_clone()
             .map_err(|e| format!("failed to clone http stream: {e}"))?,
     );
     let head = read_http_head(&mut reader)?;
-    if head.path != "/v1/check" && head.path != "/v1/clarity-tone" {
+    let allowed_origin = allowed_cors_origin(head.origin.as_deref());
+
+    if !is_known_http_path(&head.path) {
         return write_http_response(
             &mut stream,
             "404 Not Found",
             &json!({ "ok": false, "error": "unknown endpoint" }),
+            allowed_origin,
         );
     }
+
+    if head.method == "OPTIONS" {
+        if head.origin.is_some() && allowed_origin.is_none() {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                &json!({ "ok": false, "error": "origin not allowed" }),
+                None,
+            );
+        }
+        return write_http_no_content(&mut stream, allowed_origin);
+    }
+
     let provided = head.token.as_deref().unwrap_or("");
     if !constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
         return write_http_response(
             &mut stream,
             "401 Unauthorized",
             &json!({ "ok": false, "error": "unauthorized" }),
+            allowed_origin,
         );
     }
+
+    if head.path == "/v1/health" {
+        if head.method != "GET" {
+            return write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                &json!({ "ok": false, "error": "method not allowed" }),
+                allowed_origin,
+            );
+        }
+        let Ok(guard) = session.lock() else {
+            return write_http_response(
+                &mut stream,
+                "500 Internal Server Error",
+                &json!({ "ok": false, "error": "session lock poisoned" }),
+                allowed_origin,
+            );
+        };
+        let reply = ok_reply(Value::Null, build_health_result(&guard));
+        return write_http_response(&mut stream, "200 OK", &reply, allowed_origin);
+    }
+
+    if head.method != "POST" {
+        return write_http_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            &json!({ "ok": false, "error": "method not allowed" }),
+            allowed_origin,
+        );
+    }
+
     if head.content_length > MAX_API_LINE_BYTES {
         return write_http_response(
             &mut stream,
             "413 Payload Too Large",
             &json!({ "ok": false, "error": "payload too large" }),
+            allowed_origin,
         );
     }
     let mut body = vec![0u8; head.content_length];
@@ -390,6 +494,7 @@ fn handle_http_check(
             &mut stream,
             "400 Bad Request",
             &json!({ "ok": false, "error": "invalid JSON body" }),
+            allowed_origin,
         );
     };
     let Ok(mut guard) = session.lock() else {
@@ -397,6 +502,7 @@ fn handle_http_check(
             &mut stream,
             "500 Internal Server Error",
             &json!({ "ok": false, "error": "session lock poisoned" }),
+            allowed_origin,
         );
     };
     let reply = if head.path == "/v1/clarity-tone" {
@@ -409,13 +515,15 @@ fn handle_http_check(
     } else {
         "400 Bad Request"
     };
-    write_http_response(&mut stream, status, &reply)
+    write_http_response(&mut stream, status, &reply, allowed_origin)
 }
 
 struct HttpHead {
+    method: String,
     path: String,
     content_length: usize,
     token: Option<String>,
+    origin: Option<String>,
 }
 
 fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
@@ -437,13 +545,13 @@ fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
     let text = String::from_utf8(raw).map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
     let mut lines = text.lines();
     let request_line = lines.next().unwrap_or("");
-    let path = request_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("")
-        .to_owned();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_owned();
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or(raw_path).to_owned();
     let mut content_length = 0usize;
     let mut token = None;
+    let mut origin = None;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let key = name.trim().to_ascii_lowercase();
@@ -458,21 +566,43 @@ fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
                     .or_else(|| v.strip_prefix("bearer "))
             {
                 token = Some(bearer.trim().to_owned());
+            } else if key == "origin" {
+                origin = Some(v.to_owned());
             }
         }
     }
     Ok(HttpHead {
+        method,
         path,
         content_length,
         token,
+        origin,
     })
 }
 
-fn write_http_response(stream: &mut TcpStream, status: &str, body: &Value) -> Result<(), String> {
+fn format_cors_headers(allowed_origin: Option<&str>) -> String {
+    match allowed_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        ),
+        None => "Vary: Origin\r\n".to_owned(),
+    }
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    body: &Value,
+    allowed_origin: Option<&str>,
+) -> Result<(), String> {
     let json_bytes =
         serde_json::to_vec(body).map_err(|e| format!("failed serializing HTTP response: {e}"))?;
+    let cors = format_cors_headers(allowed_origin);
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{cors}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         json_bytes.len()
     );
     stream
@@ -480,6 +610,25 @@ fn write_http_response(stream: &mut TcpStream, status: &str, body: &Value) -> Re
         .and_then(|()| stream.write_all(&json_bytes))
         .and_then(|()| stream.flush())
         .map_err(|e| format!("failed writing HTTP response: {e}"))
+}
+
+fn write_http_no_content(
+    stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
+) -> Result<(), String> {
+    let cors = match allowed_origin {
+        Some(_) => format_cors_headers(allowed_origin),
+        None => "Vary: Origin\r\n\
+                 Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
+                 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            .to_owned(),
+    };
+    let header =
+        format!("HTTP/1.1 204 No Content\r\n{cors}Content-Length: 0\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(header.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|e| format!("failed writing HTTP 204 response: {e}"))
 }
 
 fn serve_ndjson_with_session<R: BufRead, W: Write>(
@@ -557,18 +706,7 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
     };
     let method = raw_method.strip_prefix("v1.").unwrap_or(raw_method);
     if method == "health" {
-        return ok_reply(
-            id,
-            json!({
-                "status": "ok",
-                "version": env!("CARGO_PKG_VERSION"),
-                "commands": registry().all().len(),
-                "model_profile": session.selected_model_profile().as_str(),
-                "gector_active": session.has_gector_tagger(),
-                "gector_quantized": session.gector_is_quantized(),
-                "onnx_specialists": session.loaded_onnx_specialists(),
-            }),
-        );
+        return ok_reply(id, build_health_result(session));
     }
     if method == "check" {
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -681,6 +819,18 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+fn build_health_result(session: &Session) -> Value {
+    json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "commands": registry().all().len(),
+        "model_profile": session.selected_model_profile().as_str(),
+        "gector_active": session.has_gector_tagger(),
+        "gector_quantized": session.gector_is_quantized(),
+        "onnx_specialists": session.loaded_onnx_specialists(),
+    })
+}
+
 fn ok_reply(id: Value, result: Value) -> Value {
     json!({
         "api_version": API_VERSION,
@@ -697,4 +847,166 @@ fn err_reply(id: Value, error: String) -> Value {
         "ok": false,
         "error": error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+
+    use grammarcraft_engine::Session;
+    use serde_json::Value;
+
+    use super::{allowed_cors_origin, handle_tcp_client};
+
+    fn send_raw_http(raw_request: &str, token: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let session = Arc::new(Mutex::new(Session::new()));
+        let expected = token.to_owned();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept loopback client");
+            handle_tcp_client(stream, &session, &expected).expect("handle http request");
+        });
+        let mut client = TcpStream::connect(addr).expect("connect loopback");
+        client
+            .write_all(raw_request.as_bytes())
+            .expect("write raw request");
+        client.flush().expect("flush raw request");
+        let mut response = String::new();
+        client
+            .read_to_string(&mut response)
+            .expect("read raw response");
+        server.join().expect("server thread join");
+        response
+    }
+
+    #[test]
+    fn allowed_cors_origin_accepts_only_extension_and_loopback_origins() {
+        assert_eq!(
+            allowed_cors_origin(Some("moz-extension://1234abcd-5678-90ef-1234-567890abcdef")),
+            Some("moz-extension://1234abcd-5678-90ef-1234-567890abcdef")
+        );
+        assert_eq!(
+            allowed_cors_origin(Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")),
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+        );
+        assert_eq!(
+            allowed_cors_origin(Some("http://127.0.0.1")),
+            Some("http://127.0.0.1")
+        );
+        assert_eq!(
+            allowed_cors_origin(Some("http://127.0.0.1:47891")),
+            Some("http://127.0.0.1:47891")
+        );
+        assert_eq!(
+            allowed_cors_origin(Some("http://localhost:3000")),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(allowed_cors_origin(Some("https://evil.example")), None);
+        assert_eq!(
+            allowed_cors_origin(Some("http://localhost.evil.example")),
+            None
+        );
+        assert_eq!(
+            allowed_cors_origin(Some("http://127.0.0.1.evil.example")),
+            None
+        );
+        assert_eq!(allowed_cors_origin(Some("*")), None);
+        assert_eq!(allowed_cors_origin(Some("moz-extension://")), None);
+        assert_eq!(
+            allowed_cors_origin(Some("moz-extension://abc\r\nX-Injected: 1")),
+            None
+        );
+    }
+
+    #[test]
+    fn http_options_preflight_and_health_enforce_cors_and_bearer_auth() {
+        let token = "secret-loopback-token";
+        let ext_origin = "moz-extension://1234abcd-5678-90ef-1234-567890abcdef";
+
+        // 1. Trusted extension preflight succeeds with 204 and echoed Origin (no wildcard).
+        let preflight_ok = send_raw_http(
+            &format!(
+                "OPTIONS /v1/check HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\n\
+                 Origin: {ext_origin}\r\n\
+                 Access-Control-Request-Method: POST\r\n\r\n"
+            ),
+            token,
+        );
+        assert!(preflight_ok.starts_with("HTTP/1.1 204 No Content\r\n"));
+        assert!(preflight_ok.contains(&format!("Access-Control-Allow-Origin: {ext_origin}\r\n")));
+        assert!(
+            preflight_ok.contains("Access-Control-Allow-Headers: Content-Type, Authorization\r\n")
+        );
+        assert!(preflight_ok.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"));
+        assert!(!preflight_ok.contains("Access-Control-Allow-Origin: *"));
+
+        // 2. Untrusted website origin is rejected on preflight with no ACAO header.
+        let preflight_evil = send_raw_http(
+            "OPTIONS /v1/check HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             Origin: https://evil.example\r\n\
+             Access-Control-Request-Method: POST\r\n\r\n",
+            token,
+        );
+        assert!(preflight_evil.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        assert!(!preflight_evil.contains("Access-Control-Allow-Origin"));
+
+        // 3. GET /v1/health without Bearer token is rejected with 401.
+        let health_unauth = send_raw_http(
+            &format!(
+                "GET /v1/health HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\n\
+                 Origin: {ext_origin}\r\n\r\n"
+            ),
+            token,
+        );
+        assert!(health_unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+        assert!(health_unauth.contains(&format!("Access-Control-Allow-Origin: {ext_origin}\r\n")));
+
+        // 4. GET /v1/health with valid Bearer token returns health JSON including onnx_specialists.
+        let health_ok = send_raw_http(
+            &format!(
+                "GET /v1/health HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\n\
+                 Origin: {ext_origin}\r\n\
+                 Authorization: Bearer {token}\r\n\r\n"
+            ),
+            token,
+        );
+        assert!(health_ok.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(health_ok.contains(&format!("Access-Control-Allow-Origin: {ext_origin}\r\n")));
+        let (_, body) = health_ok
+            .split_once("\r\n\r\n")
+            .expect("http response separator");
+        let parsed: Value = serde_json::from_str(body).expect("valid health json");
+        assert_eq!(parsed.get("ok"), Some(&Value::Bool(true)));
+        let result = parsed.get("result").expect("health result");
+        assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
+        assert!(result.get("version").and_then(Value::as_str).is_some());
+        assert!(
+            result
+                .get("onnx_specialists")
+                .and_then(Value::as_array)
+                .is_some()
+        );
+
+        // 5. GET /v1/health from untrusted origin never echoes Access-Control-Allow-Origin.
+        let health_evil_origin = send_raw_http(
+            &format!(
+                "GET /v1/health HTTP/1.1\r\n\
+                 Host: 127.0.0.1\r\n\
+                 Origin: https://evil.example\r\n\
+                 Authorization: Bearer {token}\r\n\r\n"
+            ),
+            token,
+        );
+        assert!(health_evil_origin.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(!health_evil_origin.contains("Access-Control-Allow-Origin"));
+    }
 }
