@@ -17,6 +17,7 @@ mod fusion;
 pub mod gector_model;
 mod grammar_deep;
 mod inclusive_formality;
+pub mod lang_detect;
 mod proof_adapter;
 mod pt_br_everyday;
 pub mod rewrite;
@@ -40,6 +41,7 @@ use grammarcraft_core::{
     TextStats, ToneProfile, WritingGoals, WritingScore,
 };
 
+pub use lang_detect::detect_language;
 pub use rewrite::{RewriteProposal, RewriteReport, suggest_rewrites};
 pub use similarity::{LocalCorpusDoc, check_local_similarity};
 pub use style_guide_eval::validate_style_rule;

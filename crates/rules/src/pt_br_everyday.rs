@@ -308,6 +308,11 @@ const PT_BR_UNAMBIGUOUS_ACCENTS: &[(&str, &str)] = &[
 const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
     ("apartir", "a partir", "Escreva separadamente: `a partir`."),
     (
+        "atoa",
+        "à toa",
+        "Escreva separadamente e com crase: `à toa`.",
+    ),
+    (
         "atravez",
         "através",
         "A grafia correta é `através` (com `s`).",
@@ -349,6 +354,11 @@ const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
         "A grafia correta é `exceção` (com `ç`).",
     ),
     (
+        "fuciona",
+        "funciona",
+        "A grafia correta é `funciona` (com `n`).",
+    ),
+    (
         "menas",
         "menos",
         "A palavra `menos` é invariável; não existe a forma `menas`.",
@@ -368,6 +378,11 @@ const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
         "previlégio",
         "privilégio",
         "A grafia correta é `privilégio` (com `i`).",
+    ),
+    (
+        "rescrito",
+        "reescrito",
+        "A grafia correta é `reescrito` (com dois `e`s).",
     ),
     (
         "seje",

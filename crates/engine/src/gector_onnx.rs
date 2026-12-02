@@ -1895,6 +1895,15 @@ fn apply_pass_with_spans(
     (next_tokens, next_spans, pass_edits)
 }
 
+/// Suppresses noisy end-of-message period insertions (e.g. `suave -> suave.`) emitted by
+/// sentence-trained GECToR models on unpunctuated chat messages, headings, or short inputs.
+fn is_spurious_trailing_period(text: &str, end: usize, snippet: &str, replacement: &str) -> bool {
+    let trimmed = text.trim_end();
+    end == trimmed.len()
+        && !snippet.ends_with('.')
+        && replacement.strip_suffix('.') == Some(snippet)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_onnx_edit(
     text: &str,
@@ -1921,7 +1930,10 @@ fn push_onnx_edit(
         return false;
     };
     let snippet = span.slice(text).unwrap_or("");
-    if snippet == replacement || personal_dict.contains(snippet) {
+    if snippet == replacement
+        || personal_dict.contains(snippet)
+        || is_spurious_trailing_period(text, end, snippet, replacement)
+    {
         return false;
     }
     if let Ok(key) = IgnoredIssueKey::new("model.gector.onnx", start, snippet)
@@ -1976,6 +1988,30 @@ mod tests {
         for (offset, slice) in chunks {
             assert_eq!(text.get(offset..offset + slice.len()), Some(slice));
         }
+    }
+
+    #[test]
+    fn suppresses_spurious_trailing_period_on_unpunctuated_chat_messages() {
+        let msg = "todos estao em desenvolvimento";
+        let end = msg.len();
+        assert!(is_spurious_trailing_period(
+            msg,
+            end,
+            "desenvolvimento",
+            "desenvolvimento."
+        ));
+        assert!(!is_spurious_trailing_period(
+            msg,
+            end,
+            "desenvolvimento",
+            "desenvolvimento?"
+        ));
+        assert!(!is_spurious_trailing_period(
+            "todos estao em desenvolvimento agora",
+            "todos estao em desenvolvimento".len(),
+            "desenvolvimento",
+            "desenvolvimento."
+        ));
     }
 
     #[test]

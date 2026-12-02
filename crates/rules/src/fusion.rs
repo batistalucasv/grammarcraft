@@ -27,17 +27,29 @@ fn spans_conflict(a: &RawFinding, b: &RawFinding) -> bool {
         }
         return same_span;
     }
-    a.rule_id == b.rule_id && same_span
+    if a.rule_id == b.rule_id && same_span {
+        return true;
+    }
+    // Deduplicate identical-span rule alerts that propose the exact same primary edit
+    // (e.g. `proof.double_space` and `proof.grammar` both collapsing `"  "` -> `" "`).
+    same_span
+        && a.replacements
+            .first()
+            .zip(b.replacements.first())
+            .is_some_and(|(ra, rb)| ra.text == rb.text)
 }
 
-fn rank_key(finding: &RawFinding) -> (u8, u8) {
+fn rank_key(finding: &RawFinding) -> (u8, u8, u8) {
     let source = IssueSource::from_rule_id(finding.rule_id).priority();
     let conf = match finding.confidence {
         grammarcraft_core::Confidence::High => 3,
         grammarcraft_core::Confidence::Medium => 2,
         grammarcraft_core::Confidence::Low => 1,
     };
-    (source, conf)
+    // Prefer specific rule IDs (e.g. `proof.double_space`, `proof.space_before_punctuation`)
+    // over the generic catch-all `proof.grammar` when both emit the exact same edit.
+    let specificity = u8::from(finding.rule_id != "proof.grammar");
+    (source, conf, specificity)
 }
 
 /// Resolves overlapping edits using deterministic priority (`Spelling > Rule > Model`)
