@@ -611,12 +611,16 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 )
 
                 int8_onnx = bundle_dir / f"{bundle_model_id}-int8.onnx"
-                quant_mode = "int8_per_channel_fp32_heads"
+                # `reduce_range=True` constrains INT8 weights to [-64, 63], preventing
+                # 16-bit `vpmaddubsw` saturation on AVX2 x86_64 CPUs without VNNI
+                # (affecting both ONNX Runtime and `rten`).
+                quant_mode = "int8_per_channel_reduce_range_fp32_heads"
                 quantize_dynamic(
                     model_input=str(quant_input),
                     model_output=str(int8_onnx),
                     weight_type=QuantType.QInt8,
                     per_channel=True,
+                    reduce_range=True,
                     nodes_to_exclude=head_nodes,
                 )
 
@@ -644,12 +648,13 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                             "retrying mixed INT8 with FP32 tail layers + heads...",
                             flush=True,
                         )
-                        quant_mode = "int8_mixed_fp32_tail_and_heads"
+                        quant_mode = "int8_mixed_reduce_range_fp32_tail_and_heads"
                         quantize_dynamic(
                             model_input=str(quant_input),
                             model_output=str(int8_onnx),
                             weight_type=QuantType.QInt8,
                             per_channel=True,
+                            reduce_range=True,
                             nodes_to_exclude=deep_tail_nodes,
                         )
                         onnx_check = evaluate_onnx_split(

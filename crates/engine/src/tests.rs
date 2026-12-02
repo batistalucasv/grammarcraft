@@ -2745,3 +2745,28 @@ fn review_rewrite_command_handles_pt_en_session_doc_and_bounds() {
         .expect_err("oversized text rejected");
     assert!(err.to_string().contains("longer than"));
 }
+
+#[test]
+fn check_delta_json_resolves_auto_language_to_pt_br_for_full_and_fast_paths() {
+    let mut session = Session::new();
+    let text = "Nós vai revisar o proejto amanha.";
+    for fast_only in [false, true] {
+        let res = session
+            .check_delta_json(Some(text), Some("auto"), fast_only, 0, 0, None)
+            .expect("delta auto check");
+        assert_eq!(res["language"], "pt-BR", "fast_only={fast_only}");
+        let issues = res["issues"].as_array().expect("issues array");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i["replacements"][0]["text"].as_str() == Some("vamos")),
+            "expected `vai` -> `vamos` with auto lang (fast_only={fast_only}), got: {issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i["replacements"][0]["text"].as_str() == Some("projeto")),
+            "expected SymSpell `proejto` -> `projeto` with auto lang (fast_only={fast_only})"
+        );
+    }
+}
