@@ -410,7 +410,7 @@ fn stats_measure(session: &mut Session, _params: &Value) -> CmdResult {
     Ok(stats_json(session.doc().stats()))
 }
 
-fn detect_auto_language(text: &str) -> &'static str {
+pub(crate) fn detect_auto_language(text: &str) -> &'static str {
     let lower = text.to_lowercase();
     let pt_chars = ['ç', 'ã', 'õ', 'ê', 'â', 'ô', 'à'];
     let es_chars = ['ñ', '¿', '¡'];
@@ -418,13 +418,22 @@ fn detect_auto_language(text: &str) -> &'static str {
     let mut es_score = lower.chars().filter(|c| es_chars.contains(c)).count() * 3;
     for word in lower.split(|c: char| !c.is_alphabetic()) {
         match word {
-            "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
-            | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
-            | "projeto" | "documento" | "documentos" | "reunião" | "como" | "nós" | "estamos"
-            | "aqui" | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também"
-            | "então" | "quando" | "foram" | "ontem" | "tarde" | "enviados" => pt_score += 2,
-            "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
-            | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
+            "não" | "nao" | "você" | "voce" | "vocês" | "voces" | "para" | "com" | "sem"
+            | "mais" | "mas" | "anos" | "ficou" | "vez" | "claro" | "obrigado" | "obrigada"
+            | "olá" | "hoje" | "tudo" | "bem" | "projeto" | "documento" | "documentos"
+            | "reunião" | "reuniao" | "como" | "nós" | "nos" | "estamos" | "estou" | "estão"
+            | "estao" | "aqui" | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito"
+            | "também" | "tambem" | "então" | "entao" | "quando" | "foram" | "ontem" | "tarde"
+            | "enviados" | "vai" | "vamos" | "amanhã" | "amanha" | "revisar" | "relatório"
+            | "relatorio" | "contrato" | "porque" | "uma" | "uns" | "umas" | "dos" | "das"
+            | "na" | "nas" | "ao" | "aos" | "pelo" | "pela" | "pelos" | "pelas" | "ela" | "ele"
+            | "eles" | "elas" | "foi" | "que" | "seu" | "sua" | "seus" | "suas" | "meu"
+            | "minha" | "sempre" | "nunca" | "agora" | "depois" | "antes" | "escola"
+            | "trabalho" | "chegou" | "aluno" | "alunos" | "atrasado" | "em" | "por" | "sobre"
+            | "entre" | "desde" | "até" | "ate" | "ainda" | "tem" | "têm" | "tenho" | "fazer"
+            | "feito" | "pode" | "podem" | "preciso" | "precisa" | "precisamos" => pt_score += 2,
+            "está" | "pero" | "muy" | "años" | "gracias" | "hola" | "cambios" | "conclusión"
+            | "evaluación" | "hacia" | "afuera" => es_score += 2,
             _ => {}
         }
     }

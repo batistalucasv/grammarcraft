@@ -511,17 +511,36 @@ impl Session {
         self.last_report = None;
     }
 
+    fn resolve_analysis_language(
+        &self,
+        text: &str,
+        language_override: Option<&str>,
+    ) -> Result<String, CmdError> {
+        let candidate = match language_override {
+            Some(tag) => {
+                let trimmed = tag.trim();
+                if trimmed.is_empty() {
+                    return Err(CmdError::Params("`language` must not be empty".to_owned()));
+                }
+                trimmed
+            }
+            None => self.language_tag.as_str(),
+        };
+        if candidate.eq_ignore_ascii_case("auto") {
+            Ok(cmd::detect_auto_language(text).to_owned())
+        } else {
+            Ok(candidate.to_owned())
+        }
+    }
+
     fn analyze(
         &mut self,
         language_override: Option<&str>,
     ) -> Result<(&AnalysisReport, &str), CmdError> {
         if let Some(tag) = language_override {
-            let trimmed = tag.trim();
-            if trimmed.is_empty() {
-                return Err(CmdError::Params("`language` must not be empty".to_owned()));
-            }
-            if trimmed != self.language_tag {
-                self.language_tag = trimmed.to_owned();
+            let resolved = self.resolve_analysis_language(self.doc.text(), Some(tag))?;
+            if resolved != self.language_tag {
+                self.language_tag = resolved;
                 self.last_report = None;
             }
         }
@@ -556,18 +575,7 @@ impl Session {
         let (report, owned_text) = match delta_text {
             Some(text) if fast_only => self.analyze_fast_text(text, language_override)?,
             Some(text) => {
-                let lang = match language_override {
-                    Some(tag) => {
-                        let trimmed = tag.trim();
-                        if trimmed.is_empty() {
-                            return Err(CmdError::Params(
-                                "`language` must not be empty".to_owned(),
-                            ));
-                        }
-                        trimmed.to_owned()
-                    }
-                    None => self.language_tag.clone(),
-                };
+                let lang = self.resolve_analysis_language(text, language_override)?;
                 let mut doc = Document::new();
                 doc.set_text(text)?;
                 let mut rep = self.engine.analyze(
@@ -610,16 +618,7 @@ impl Session {
         text: &str,
         language_override: Option<&str>,
     ) -> Result<(AnalysisReport, String), CmdError> {
-        let lang = match language_override {
-            Some(tag) => {
-                let trimmed = tag.trim();
-                if trimmed.is_empty() {
-                    return Err(CmdError::Params("`language` must not be empty".to_owned()));
-                }
-                trimmed.to_owned()
-            }
-            None => self.language_tag.clone(),
-        };
+        let lang = self.resolve_analysis_language(text, language_override)?;
         let mut doc = Document::new();
         doc.set_text(text)?;
         let mut report = self.engine.analyze_fast(
