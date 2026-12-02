@@ -249,6 +249,21 @@ async function handleMessage(message) {
     await api.storage.local.set(next);
     return { ok: true, settings: next };
   }
+  if (message.type === "toggleHostDisabled") {
+    const host = String(message.host || "").trim();
+    if (!host) {
+      return { ok: false, error: "Missing host" };
+    }
+    const disabled = new Set(Array.isArray(settings.disabledHosts) ? settings.disabledHosts : []);
+    if (disabled.has(host)) {
+      disabled.delete(host);
+    } else {
+      disabled.add(host);
+    }
+    const next = { ...settings, disabledHosts: [...disabled] };
+    await api.storage.local.set(next);
+    return { ok: true, disabled: disabled.has(host), settings: next };
+  }
   return { ok: false, error: "Unknown message type" };
 }
 
