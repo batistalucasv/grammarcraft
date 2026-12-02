@@ -104,7 +104,8 @@ Resultado verificado em `cargo metadata --format-version=1`:
 | Encoder Base | Licença SPDX | Link Público | Uso Comercial |
 | --- | --- | --- | --- |
 | `distilbert-base-multilingual-cased` | `Apache-2.0` | https://huggingface.co/distilbert/distilbert-base-multilingual-cased | **Compatível** (manter `NOTICE`/licença Apache-2.0) |
-| `neuralmind/bert-base-portuguese-cased` (BERTimbau) | `MIT` | https://huggingface.co/neuralmind/bert-base-portuguese-cased | **Compatível** (manter copyright MIT) |
+| `neuralmind/bert-base-portuguese-cased` (BERTimbau Base, 12 camadas) | `MIT` | https://huggingface.co/neuralmind/bert-base-portuguese-cased | **Compatível** (manter copyright MIT) |
+| `neuralmind/bert-large-portuguese-cased` (BERTimbau Large, 24 camadas — Teacher destilação v4) | `MIT` | https://huggingface.co/neuralmind/bert-large-portuguese-cased | **Compatível** (manter copyright MIT) |
 | `distilbert-base-cased` (EN especialista, 6 camadas) | `Apache-2.0` | https://huggingface.co/distilbert/distilbert-base-cased | **Compatível** (manter `NOTICE`/licença Apache-2.0) |
 | `microsoft/mdeberta-v3-base` | `MIT` | https://huggingface.co/microsoft/mdeberta-v3-base | **Compatível** (manter copyright MIT) |
 | `xlm-roberta-base` | `MIT` | https://huggingface.co/FacebookAI/xlm-roberta-base | **Compatível** (manter copyright MIT) |

@@ -36,6 +36,7 @@ from typing import Any
 
 PERMISSIVE_ENCODERS: dict[str, str] = {
     "neuralmind/bert-base-portuguese-cased": "MIT",
+    "neuralmind/bert-large-portuguese-cased": "MIT",
     "distilbert-base-cased": "Apache-2.0",
     "distilbert-base-multilingual-cased": "Apache-2.0",
     "microsoft/mdeberta-v3-base": "MIT",
@@ -170,8 +171,10 @@ def truncate_encoder_layers(encoder: Any, target_layers: int) -> int:
 
 def train_and_export_onnx(args: argparse.Namespace) -> None:
     try:
+        import time
         import torch
         import torch.nn as nn
+        import torch.nn.functional as F
         from torch.utils.data import DataLoader, Dataset
         from transformers import AutoModel, AutoTokenizer
     except ImportError as exc:
@@ -184,6 +187,9 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     if args.encoder not in PERMISSIVE_ENCODERS:
         allowed = ", ".join(sorted(PERMISSIVE_ENCODERS))
         raise SystemExit(f"Encoder `{args.encoder}` is not on the permissive allowlist ({allowed})")
+    if args.teacher_encoder and args.teacher_encoder not in PERMISSIVE_ENCODERS:
+        allowed = ", ".join(sorted(PERMISSIVE_ENCODERS))
+        raise SystemExit(f"Teacher encoder `{args.teacher_encoder}` is not on the permissive allowlist ({allowed})")
 
     rows = load_jsonl_dataset(Path(args.dataset))
     train_rows = [r for r in rows if r.split == "train"]
@@ -202,7 +208,13 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     )
 
     class TwoHeadGector(nn.Module):
-        def __init__(self, encoder_name: str, num_tags: int, truncate_layers: int) -> None:
+        def __init__(
+            self,
+            encoder_name: str,
+            num_tags: int,
+            truncate_layers: int,
+            grad_checkpointing: bool = False,
+        ) -> None:
             super().__init__()
             # Use eager attention for clean standard MatMul/Softmax ONNX export (rten-friendly).
             try:
@@ -211,10 +223,13 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 self.encoder = AutoModel.from_pretrained(encoder_name)
             kept = truncate_encoder_layers(self.encoder, truncate_layers)
             if kept:
-                print(f"Active transformer layers: {kept}", flush=True)
+                print(f"[{encoder_name}] Active transformer layers: {kept}", flush=True)
             else:
                 total_l = getattr(self.encoder.config, "num_hidden_layers", getattr(self.encoder.config, "n_layers", 0))
-                print(f"Active transformer layers: {total_l} (full encoder)", flush=True)
+                print(f"[{encoder_name}] Active transformer layers: {total_l} (full encoder)", flush=True)
+            if grad_checkpointing and hasattr(self.encoder, "gradient_checkpointing_enable"):
+                self.encoder.gradient_checkpointing_enable()
+                print(f"[{encoder_name}] Gradient checkpointing enabled", flush=True)
             hidden = self.encoder.config.hidden_size
             self.dropout = nn.Dropout(0.1)
             self.edit_head = nn.Linear(hidden, num_tags)
@@ -243,6 +258,52 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.encoder)
     pad_id = int(getattr(tokenizer, "pad_token_id", 0) or 0)
 
+    pretok_cache: dict[int, dict[str, Any]] | None = None
+    if args.pretokenize_ram:
+        t_tok = time.perf_counter()
+        pretok_cache = {}
+        chunk_size = 4096
+        for start in range(0, len(train_rows), chunk_size):
+            chunk = train_rows[start : start + chunk_size]
+            words_batch = [["$START", *r.tokens] for r in chunk]
+            enc = tokenizer(
+                words_batch,
+                is_split_into_words=True,
+                truncation=True,
+                max_length=args.max_length,
+            )
+            ids_batch = enc["input_ids"]
+            mask_batch = enc["attention_mask"]
+            for b_idx, row in enumerate(chunk):
+                word_ids = enc.word_ids(batch_index=b_idx)
+                edit_targets: list[int] = []
+                det_targets: list[float] = []
+                det_mask: list[float] = []
+                seen: set[int] = set()
+                for w_id in word_ids:
+                    if w_id is None or w_id in seen or w_id >= len(row.tags):
+                        edit_targets.append(-100)
+                        det_targets.append(0.0)
+                        det_mask.append(0.0)
+                    else:
+                        seen.add(w_id)
+                        t_id = tag_to_id.get(row.tags[w_id], 0)
+                        edit_targets.append(t_id)
+                        det_targets.append(0.0 if t_id == 0 else 1.0)
+                        det_mask.append(1.0)
+                pretok_cache[id(row)] = {
+                    "input_ids": ids_batch[b_idx],
+                    "attention_mask": mask_batch[b_idx],
+                    "edit_targets": edit_targets,
+                    "det_targets": det_targets,
+                    "det_mask": det_mask,
+                }
+        print(
+            f"[pretokenize-ram] Cached {len(pretok_cache)} tokenized training rows in system RAM "
+            f"in {time.perf_counter() - t_tok:.1f}s",
+            flush=True,
+        )
+
     class GectorDataset(Dataset):
         def __init__(self, items: list[SampleRow]) -> None:
             self.items = items
@@ -252,6 +313,10 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
 
         def __getitem__(self, idx: int) -> dict[str, Any]:
             row = self.items[idx]
+            if pretok_cache is not None:
+                cached_item = pretok_cache.get(id(row))
+                if cached_item is not None:
+                    return cached_item
             words = ["$START", *row.tokens]
             enc = tokenizer(
                 words,
@@ -341,29 +406,43 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         flush=True,
     )
 
-    model = TwoHeadGector(args.encoder, len(vocab), args.truncate_layers).to(device)
     # Slightly downweight $KEEP to counter ~90% class imbalance while preserving precision.
     class_weights = torch.ones(len(vocab), dtype=torch.float32, device=device)
     class_weights[0] = 0.35
-    edit_loss_fn = nn.CrossEntropyLoss(weight=class_weights, ignore_index=-100)
+    edit_loss_fn = nn.CrossEntropyLoss(
+        weight=class_weights,
+        ignore_index=-100,
+        label_smoothing=max(0.0, min(0.1, float(args.label_smoothing))),
+    )
     detect_loss_fn = nn.BCEWithLogitsLoss(reduction="none")
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
-    def run_stage(stage_rows: list[SampleRow], epochs: int, lr: float, label: str) -> None:
+    def run_stage(
+        target_model: nn.Module,
+        stage_rows: list[SampleRow],
+        epochs: int,
+        lr: float,
+        label: str,
+        stage_batch_size: int,
+        stage_grad_accum: int,
+        teacher_model: nn.Module | None = None,
+    ) -> None:
         if not stage_rows or epochs <= 0:
             return
-        loader = DataLoader(
-            GectorDataset(stage_rows),
-            batch_size=args.batch_size,
-            shuffle=True,
-            collate_fn=collate_batch,
-            num_workers=args.num_workers,
-            pin_memory=(device.type == "cuda"),
-            persistent_workers=(args.num_workers > 0),
-        )
-        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+        dl_kwargs: dict[str, Any] = {
+            "batch_size": stage_batch_size,
+            "shuffle": True,
+            "collate_fn": collate_batch,
+            "num_workers": args.num_workers,
+            "pin_memory": (device.type == "cuda"),
+            "persistent_workers": (args.num_workers > 0),
+        }
+        if args.num_workers > 0:
+            dl_kwargs["prefetch_factor"] = 4
+        loader = DataLoader(GectorDataset(stage_rows), **dl_kwargs)
+        optimizer = torch.optim.AdamW(target_model.parameters(), lr=lr, weight_decay=0.01)
         total_batches = len(loader)
-        opt_steps_per_epoch = max(1, math.ceil(total_batches / grad_accum))
+        opt_steps_per_epoch = max(1, math.ceil(total_batches / stage_grad_accum))
         total_steps = max(1, opt_steps_per_epoch * epochs)
         warmup_steps = int(total_steps * max(0.0, min(0.5, args.warmup_ratio)))
 
@@ -374,7 +453,11 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             return max(0.05, 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress))))
 
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-        model.train()
+        target_model.train()
+        distill_t = max(0.5, float(args.distill_temp))
+        distill_alpha = max(0.0, min(0.9, float(args.distill_alpha)))
+        distill_k = min(32, len(vocab))
+
         for epoch in range(epochs):
             total_loss = 0.0
             steps = 0
@@ -386,28 +469,57 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 y_det = batch["det_targets"].to(device, non_blocking=True)
                 m_det = batch["det_mask"].to(device, non_blocking=True)
 
+                if teacher_model is not None:
+                    with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                        t_edit, t_det = teacher_model.forward_logits(input_ids, attn_mask)
+
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-                    edit_logits, detect_logits = model.forward_logits(input_ids, attn_mask)
+                    edit_logits, detect_logits = target_model.forward_logits(input_ids, attn_mask)
                     loss_e = edit_loss_fn(edit_logits.view(-1, len(vocab)), y_edit.view(-1))
                     raw_d = detect_loss_fn(detect_logits.squeeze(-1), y_det) * m_det
                     loss_d = raw_d.sum() / m_det.sum().clamp_min(1.0)
-                    loss = loss_e + 0.5 * loss_d
-                    scaled_loss = loss / grad_accum
+                    hard_loss = loss_e + 0.5 * loss_d
+
+                    if teacher_model is not None and distill_alpha > 0.0:
+                        valid = y_edit != -100
+                        if valid.any():
+                            t_valid = t_edit[valid]
+                            s_valid = edit_logits[valid]
+                            t_top_vals, t_top_idx = torch.topk(t_valid, k=distill_k, dim=-1)
+                            s_top_vals = torch.gather(s_valid, dim=-1, index=t_top_idx)
+                            p_t = F.softmax(t_top_vals.float() / distill_t, dim=-1)
+                            log_p_s = F.log_softmax(s_top_vals.float() / distill_t, dim=-1)
+                            loss_kl = F.kl_div(log_p_s, p_t, reduction="batchmean") * (distill_t * distill_t)
+                        else:
+                            loss_kl = torch.zeros((), device=device, dtype=torch.float32)
+                        t_det_p = torch.sigmoid(t_det.squeeze(-1).float())
+                        loss_det_kd = (
+                            F.binary_cross_entropy_with_logits(
+                                detect_logits.squeeze(-1).float(),
+                                t_det_p,
+                                reduction="none",
+                            )
+                            * m_det
+                        ).sum() / m_det.sum().clamp_min(1.0)
+                        loss = (1.0 - distill_alpha) * hard_loss + distill_alpha * (loss_kl + 0.5 * loss_det_kd)
+                    else:
+                        loss = hard_loss
+                    scaled_loss = loss / stage_grad_accum
 
                 if use_scaler:
                     scaler.scale(scaled_loss).backward()
                 else:
                     scaled_loss.backward()
 
-                is_step = (batch_idx % grad_accum == 0) or (batch_idx == total_batches)
+                is_step = (batch_idx % stage_grad_accum == 0) or (batch_idx == total_batches)
                 if is_step:
                     if use_scaler:
                         scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        torch.nn.utils.clip_grad_norm_(target_model.parameters(), 1.0)
                         scaler.step(optimizer)
                         scaler.update()
                     else:
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        torch.nn.utils.clip_grad_norm_(target_model.parameters(), 1.0)
                         optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     scheduler.step()
@@ -428,15 +540,208 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             avg = total_loss / max(steps, 1)
             print(f"[{label}] epoch {epoch + 1}/{epochs} steps={steps} avg_loss={avg:.4f}", flush=True)
 
-    # Stage 1: synthetic errors; Stage 2: multi-error focus; Stage 3: full precision mix
+    def export_bundle(
+        export_model: nn.Module,
+        bundle_model_id: str,
+        bundle_encoder: str,
+        cal_metrics: dict[str, Any],
+        frz_metrics: dict[str, Any],
+        bundle_dir: Path,
+        extra_meta: dict[str, Any] | None = None,
+    ) -> None:
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        fp32_onnx = bundle_dir / f"{bundle_model_id}-fp32.onnx"
+        final_onnx = fp32_onnx
+
+        export_model.eval().to(device="cpu", dtype=torch.float32)
+        dummy_ids = torch.ones((1, 16), dtype=torch.int32)
+        dummy_mask = torch.ones((1, 16), dtype=torch.int32)
+        export_kwargs: dict[str, Any] = {
+            "input_names": ["input_ids", "attention_mask"],
+            "output_names": ["edit_logits", "detect_probs"],
+            "dynamic_axes": {
+                "input_ids": {0: "batch", 1: "seq"},
+                "attention_mask": {0: "batch", 1: "seq"},
+                "edit_logits": {0: "batch", 1: "seq"},
+                "detect_probs": {0: "batch", 1: "seq"},
+            },
+            "opset_version": 17,
+        }
+        if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+            export_kwargs["dynamo"] = False
+        torch.onnx.export(export_model, (dummy_ids, dummy_mask), str(fp32_onnx), **export_kwargs)
+
+        if args.quantize_int8:
+            try:
+                from onnxruntime.quantization import QuantType, quantize_dynamic
+
+                quant_input = fp32_onnx
+                prep_onnx = bundle_dir / f"{bundle_model_id}-prep.onnx"
+                try:
+                    from onnxruntime.quantization.shape_inference import quant_pre_process
+
+                    quant_pre_process(str(fp32_onnx), str(prep_onnx))
+                    quant_input = prep_onnx
+                except Exception as prep_exc:
+                    print(f"info: skipping quant_pre_process ({prep_exc})")
+
+                int8_onnx = bundle_dir / f"{bundle_model_id}-int8.onnx"
+                quantize_dynamic(
+                    model_input=str(quant_input),
+                    model_output=str(int8_onnx),
+                    weight_type=QuantType.QInt8,
+                )
+                prep_onnx.unlink(missing_ok=True)
+                final_onnx = int8_onnx
+                if not args.keep_fp32:
+                    fp32_onnx.unlink(missing_ok=True)
+            except ImportError:
+                print("warning: onnxruntime quantization unavailable; keeping FP32 ONNX artifact.")
+
+        tok_meta = export_wordpiece_vocab(tokenizer, bundle_dir / "vocab.txt")
+        onnx_sha = sha256_file(final_onnx)
+        gector_meta: dict[str, Any] = {
+            "schema_version": 1,
+            "model_id": bundle_model_id,
+            "lang": lang,
+            "encoder": bundle_encoder,
+            "spdx_license": PERMISSIVE_ENCODERS[bundle_encoder],
+            "onnx_filename": final_onnx.name,
+            "onnx_sha256": onnx_sha,
+            "vocab_filename": "vocab.txt",
+            "max_length": args.max_length,
+            "keep_index": 0,
+            "vocab": vocab,
+            "tokenizer": tok_meta,
+            "calibration": {
+                "keep_bias": cal_metrics["keep_bias"],
+                "min_error_prob": cal_metrics["min_error_prob"],
+                "min_edit_confidence": 0.45,
+                "max_iterations": args.max_iterations,
+                "verify_edits": args.verify_edits,
+            },
+            "dev_metrics": cal_metrics,
+            "frozen_metrics": frz_metrics,
+        }
+        if extra_meta:
+            gector_meta.update(extra_meta)
+        (bundle_dir / "gector_meta.json").write_text(
+            json.dumps(gector_meta, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        manifest = build_manifest_entry(
+            model_id=bundle_model_id,
+            label=f"GrammarCraft GECToR {lang} ({bundle_encoder})",
+            onnx_path=final_onnx,
+            spdx_license=PERMISSIVE_ENCODERS[bundle_encoder],
+            release_url=f"https://models.storytold.org/grammarcraft/{final_onnx.name}",
+        )
+        (bundle_dir / "onnx-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        size_mb = final_onnx.stat().st_size / (1024 * 1024)
+        print(f"Exported ONNX bundle in {bundle_dir}: {final_onnx.name} ({size_mb:.1f} MB, sha256={onnx_sha})", flush=True)
+        if args.benchmark_onnx:
+            benchmark_onnx_cpu_latency(final_onnx, iterations=args.benchmark_iterations, budget_ms=args.budget_ms)
+
+    # Stage splits: Stage 1 synthetic errors; Stage 2 multi-error focus; Stage 3 full precision mix
     stage1_rows = [r for r in train_rows if r.error_kinds]
     stage2_rows = [r for r in stage1_rows if len(r.error_kinds) >= 2] or stage1_rows
-    run_stage(stage1_rows, args.stage1_epochs, args.lr, "stage1-synthetic")
-    run_stage(stage2_rows, args.stage2_epochs, args.lr * 0.5, "stage2-hard")
-    run_stage(train_rows, args.stage3_epochs, args.lr * 0.25, "stage3-precision")
-
-    # Dev calibration search (keep_bias, min_error_prob) + isolated FrozenTest evaluation.
     eval_bs = max(32, min(args.batch_size, 128))
+
+    teacher_model: TwoHeadGector | None = None
+    teacher_meta: dict[str, Any] = {}
+    if args.teacher_encoder:
+        t_bs = args.teacher_batch_size or max(32, args.batch_size // 2)
+        t_ga = args.teacher_grad_accum or max(1, (args.batch_size * grad_accum) // t_bs)
+        t_lr = args.teacher_lr or (args.lr * 0.65)
+        print(
+            f"=== Phase A: Training Teacher `{args.teacher_encoder}` "
+            f"(batch={t_bs}x{t_ga}={t_bs * t_ga}, lr={t_lr:.2e}) ===",
+            flush=True,
+        )
+        teacher_model = TwoHeadGector(
+            args.teacher_encoder,
+            len(vocab),
+            truncate_layers=0,
+            grad_checkpointing=args.grad_checkpointing,
+        ).to(device)
+        run_stage(teacher_model, stage1_rows, args.teacher_stage1_epochs, t_lr, "teacher-s1", t_bs, t_ga)
+        run_stage(teacher_model, stage2_rows, args.teacher_stage2_epochs, t_lr * 0.5, "teacher-s2", t_bs, t_ga)
+        run_stage(teacher_model, train_rows, args.teacher_stage3_epochs, t_lr * 0.25, "teacher-s3", t_bs, t_ga)
+
+        t_cal = calibrate_on_dev(
+            teacher_model,
+            tokenizer,
+            dev_rows,
+            tag_to_id,
+            device,
+            args.max_length,
+            args.dev_eval_limit,
+            eval_batch_size=min(eval_bs, 64),
+            use_amp=use_amp,
+            amp_dtype=amp_dtype,
+        )
+        print(f"Teacher Dev calibration: {json.dumps(t_cal)}", flush=True)
+        t_frozen = evaluate_split_with_calibration(
+            teacher_model,
+            tokenizer,
+            frozen_rows,
+            tag_to_id,
+            device,
+            args.max_length,
+            args.dev_eval_limit,
+            t_cal["keep_bias"],
+            t_cal["min_error_prob"],
+            eval_batch_size=min(eval_bs, 64),
+            use_amp=use_amp,
+            amp_dtype=amp_dtype,
+        )
+        print(f"Teacher FrozenTest evaluation: {json.dumps(t_frozen)}", flush=True)
+        teacher_meta = {
+            "teacher_encoder": args.teacher_encoder,
+            "teacher_dev_metrics": t_cal,
+            "teacher_frozen_metrics": t_frozen,
+            "distill_alpha": args.distill_alpha,
+            "distill_temp": args.distill_temp,
+        }
+        if args.teacher_out_dir:
+            export_bundle(
+                teacher_model,
+                f"{args.model_id}-teacher",
+                args.teacher_encoder,
+                t_cal,
+                t_frozen,
+                Path(args.teacher_out_dir),
+            )
+            teacher_model.to(device)
+
+        teacher_model.eval()
+        for param in teacher_model.parameters():
+            param.requires_grad_(False)
+        if use_amp and device.type == "cuda":
+            teacher_model.to(dtype=amp_dtype)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        print(
+            f"=== Phase B: Distilling `{args.teacher_encoder}` -> Student `{args.encoder}` "
+            f"(alpha={args.distill_alpha}, T={args.distill_temp}) ===",
+            flush=True,
+        )
+
+    model = TwoHeadGector(
+        args.encoder,
+        len(vocab),
+        args.truncate_layers,
+        grad_checkpointing=args.grad_checkpointing,
+    ).to(device)
+    run_stage(model, stage1_rows, args.stage1_epochs, args.lr, "stage1-synthetic", args.batch_size, grad_accum, teacher_model)
+    run_stage(model, stage2_rows, args.stage2_epochs, args.lr * 0.5, "stage2-hard", args.batch_size, grad_accum, teacher_model)
+    run_stage(model, train_rows, args.stage3_epochs, args.lr * 0.25, "stage3-precision", args.batch_size, grad_accum, teacher_model)
+
+    if teacher_model is not None:
+        del teacher_model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
     best_cal = calibrate_on_dev(
         model,
         tokenizer,
@@ -466,98 +771,15 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     )
     print(f"FrozenTest evaluation: {json.dumps(frozen_metrics)}", flush=True)
 
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    fp32_onnx = out_dir / f"{args.model_id}-fp32.onnx"
-    final_onnx = fp32_onnx
-
-    model.eval().to("cpu")
-    dummy_ids = torch.ones((1, 16), dtype=torch.int32)
-    dummy_mask = torch.ones((1, 16), dtype=torch.int32)
-    export_kwargs: dict[str, Any] = {
-        "input_names": ["input_ids", "attention_mask"],
-        "output_names": ["edit_logits", "detect_probs"],
-        "dynamic_axes": {
-            "input_ids": {0: "batch", 1: "seq"},
-            "attention_mask": {0: "batch", 1: "seq"},
-            "edit_logits": {0: "batch", 1: "seq"},
-            "detect_probs": {0: "batch", 1: "seq"},
-        },
-        "opset_version": 17,
-    }
-    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
-        export_kwargs["dynamo"] = False
-    torch.onnx.export(model, (dummy_ids, dummy_mask), str(fp32_onnx), **export_kwargs)
-
-    if args.quantize_int8:
-        try:
-            from onnxruntime.quantization import QuantType, quantize_dynamic
-
-            quant_input = fp32_onnx
-            prep_onnx = out_dir / f"{args.model_id}-prep.onnx"
-            try:
-                from onnxruntime.quantization.shape_inference import quant_pre_process
-
-                quant_pre_process(str(fp32_onnx), str(prep_onnx))
-                quant_input = prep_onnx
-            except Exception as prep_exc:
-                print(f"info: skipping quant_pre_process ({prep_exc})")
-
-            int8_onnx = out_dir / f"{args.model_id}-int8.onnx"
-            quantize_dynamic(
-                model_input=str(quant_input),
-                model_output=str(int8_onnx),
-                weight_type=QuantType.QInt8,
-            )
-            prep_onnx.unlink(missing_ok=True)
-            final_onnx = int8_onnx
-            if not args.keep_fp32:
-                fp32_onnx.unlink(missing_ok=True)
-        except ImportError:
-            print("warning: onnxruntime quantization unavailable; keeping FP32 ONNX artifact.")
-
-    tok_meta = export_wordpiece_vocab(tokenizer, out_dir / "vocab.txt")
-    onnx_sha = sha256_file(final_onnx)
-    gector_meta = {
-        "schema_version": 1,
-        "model_id": args.model_id,
-        "lang": lang,
-        "encoder": args.encoder,
-        "spdx_license": PERMISSIVE_ENCODERS[args.encoder],
-        "onnx_filename": final_onnx.name,
-        "onnx_sha256": onnx_sha,
-        "vocab_filename": "vocab.txt",
-        "max_length": args.max_length,
-        "keep_index": 0,
-        "vocab": vocab,
-        "tokenizer": tok_meta,
-        "calibration": {
-            "keep_bias": best_cal["keep_bias"],
-            "min_error_prob": best_cal["min_error_prob"],
-            "min_edit_confidence": 0.45,
-            "max_iterations": args.max_iterations,
-            "verify_edits": args.verify_edits,
-        },
-        "dev_metrics": best_cal,
-        "frozen_metrics": frozen_metrics,
-    }
-    (out_dir / "gector_meta.json").write_text(
-        json.dumps(gector_meta, indent=2, ensure_ascii=False),
-        encoding="utf-8",
+    export_bundle(
+        model,
+        args.model_id,
+        args.encoder,
+        best_cal,
+        frozen_metrics,
+        Path(args.out_dir),
+        extra_meta=teacher_meta or None,
     )
-    manifest = build_manifest_entry(
-        model_id=args.model_id,
-        label=f"GrammarCraft GECToR {lang} ({args.encoder})",
-        onnx_path=final_onnx,
-        spdx_license=PERMISSIVE_ENCODERS[args.encoder],
-        release_url=f"https://models.storytold.org/grammarcraft/{final_onnx.name}",
-    )
-    (out_dir / "onnx-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    size_mb = final_onnx.stat().st_size / (1024 * 1024)
-    print(f"Exported ONNX bundle in {out_dir}: {final_onnx.name} ({size_mb:.1f} MB, sha256={onnx_sha})")
-
-    if args.benchmark_onnx:
-        benchmark_onnx_cpu_latency(final_onnx, iterations=args.benchmark_iterations, budget_ms=args.budget_ms)
 
 
 def _collect_top1_predictions(
@@ -781,6 +1003,19 @@ def parse_args() -> argparse.Namespace:
         help="Mixed precision mode (auto selects BF16+TF32 on A100/L4/H100, FP16 on T4)",
     )
     parser.add_argument("--warmup-ratio", type=float, default=0.1, help="Linear LR warmup fraction before cosine decay")
+    parser.add_argument("--label-smoothing", type=float, default=0.0, help="Cross-entropy label smoothing (e.g. 0.02)")
+    parser.add_argument("--pretokenize-ram", action="store_true", help="Pre-tokenize entire train split into system RAM once")
+    parser.add_argument("--grad-checkpointing", action="store_true", help="Enable gradient checkpointing on encoder")
+    parser.add_argument("--teacher-encoder", default=None, choices=sorted(PERMISSIVE_ENCODERS), help="Optional larger teacher encoder for top-32 KL distillation")
+    parser.add_argument("--teacher-batch-size", type=int, default=0, help="Teacher mini-batch size (0 = batch_size // 2)")
+    parser.add_argument("--teacher-grad-accum", type=int, default=0, help="Teacher gradient accumulation steps")
+    parser.add_argument("--teacher-lr", type=float, default=0.0, help="Teacher learning rate (0 = 0.65 * lr)")
+    parser.add_argument("--teacher-stage1-epochs", type=int, default=2)
+    parser.add_argument("--teacher-stage2-epochs", type=int, default=1)
+    parser.add_argument("--teacher-stage3-epochs", type=int, default=1)
+    parser.add_argument("--distill-alpha", type=float, default=0.45, help="Weight of teacher top-32 KL + detect KD loss")
+    parser.add_argument("--distill-temp", type=float, default=2.0, help="Distillation softmax temperature")
+    parser.add_argument("--teacher-out-dir", default=None, help="Optional output dir to also export the 24-layer teacher INT8 ONNX bundle")
     parser.add_argument("--stage1-epochs", type=int, default=2)
     parser.add_argument("--stage2-epochs", type=int, default=1)
     parser.add_argument("--stage3-epochs", type=int, default=1)

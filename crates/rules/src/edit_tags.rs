@@ -43,10 +43,18 @@ pub enum GectorTransform {
     SuffixDropEd,
     SuffixAddIng,
     SuffixDropIng,
+    PtPluralAo,
+    PtSingularAo,
+    PtPluralL,
+    PtVerb3Pl,
+    PtAddM,
+    PtDropM,
+    PtAddCrasis,
+    PtDropCrasis,
 }
 
 impl GectorTransform {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 19] = [
         Self::CaseCapital,
         Self::CaseLower,
         Self::CaseUpper,
@@ -58,6 +66,14 @@ impl GectorTransform {
         Self::SuffixDropEd,
         Self::SuffixAddIng,
         Self::SuffixDropIng,
+        Self::PtPluralAo,
+        Self::PtSingularAo,
+        Self::PtPluralL,
+        Self::PtVerb3Pl,
+        Self::PtAddM,
+        Self::PtDropM,
+        Self::PtAddCrasis,
+        Self::PtDropCrasis,
     ];
 
     pub const fn as_label(self) -> &'static str {
@@ -73,6 +89,14 @@ impl GectorTransform {
             Self::SuffixDropEd => "$TRANSFORM_SUFFIX_DROP_ED",
             Self::SuffixAddIng => "$TRANSFORM_SUFFIX_ADD_ING",
             Self::SuffixDropIng => "$TRANSFORM_SUFFIX_DROP_ING",
+            Self::PtPluralAo => "$TRANSFORM_PT_PLURAL_AO",
+            Self::PtSingularAo => "$TRANSFORM_PT_SINGULAR_AO",
+            Self::PtPluralL => "$TRANSFORM_PT_PLURAL_L",
+            Self::PtVerb3Pl => "$TRANSFORM_PT_VERB_3PL",
+            Self::PtAddM => "$TRANSFORM_PT_ADD_M",
+            Self::PtDropM => "$TRANSFORM_PT_DROP_M",
+            Self::PtAddCrasis => "$TRANSFORM_PT_ADD_CRASIS",
+            Self::PtDropCrasis => "$TRANSFORM_PT_DROP_CRASIS",
         }
     }
 
@@ -100,8 +124,99 @@ impl GectorTransform {
             Self::SuffixDropEd => strip_alpha_suffix(token, "ed"),
             Self::SuffixAddIng => append_alpha_suffix(token, "ing"),
             Self::SuffixDropIng => strip_alpha_suffix(token, "ing"),
+            Self::PtPluralAo => pt_replace_suffix(token, "ão", "ões"),
+            Self::PtSingularAo => pt_replace_suffix(token, "ões", "ão"),
+            Self::PtPluralL => pt_plural_l(token),
+            Self::PtVerb3Pl => pt_verb_3pl(token),
+            Self::PtAddM => append_alpha_suffix(token, "m"),
+            Self::PtDropM => strip_alpha_suffix(token, "m"),
+            Self::PtAddCrasis => pt_toggle_crasis(token, true),
+            Self::PtDropCrasis => pt_toggle_crasis(token, false),
         }
     }
+}
+
+fn match_token_case(source: &str, lower_target: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    if chars.len() > 1 && chars.iter().all(|c| !c.is_alphabetic() || c.is_uppercase()) {
+        return lower_target.to_uppercase();
+    }
+    if chars.first().is_some_and(|c| c.is_uppercase()) {
+        let mut tchars = lower_target.chars();
+        if let Some(first) = tchars.next() {
+            let mut out = String::new();
+            for ch in first.to_uppercase() {
+                out.push(ch);
+            }
+            out.push_str(tchars.as_str());
+            return out;
+        }
+    }
+    lower_target.to_owned()
+}
+
+fn pt_replace_suffix(token: &str, from: &str, to: &str) -> Option<String> {
+    if !token.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let low = token.to_lowercase();
+    let stem = low.strip_suffix(from)?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(match_token_case(token, &format!("{stem}{to}")))
+}
+
+fn pt_plural_l(token: &str) -> Option<String> {
+    if !token.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let low = token.to_lowercase();
+    for (from, to) in [("al", "ais"), ("el", "eis"), ("ol", "ois"), ("ul", "uis")] {
+        if let Some(stem) = low.strip_suffix(from)
+            && !stem.is_empty()
+        {
+            return Some(match_token_case(token, &format!("{stem}{to}")));
+        }
+    }
+    None
+}
+
+fn pt_verb_3pl(token: &str) -> Option<String> {
+    if !token.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let low = token.to_lowercase();
+    for (from, to) in [("ou", "aram"), ("eu", "eram"), ("iu", "iram")] {
+        if let Some(stem) = low.strip_suffix(from)
+            && stem.chars().count() >= 2
+        {
+            return Some(match_token_case(token, &format!("{stem}{to}")));
+        }
+    }
+    None
+}
+
+fn pt_toggle_crasis(token: &str, add: bool) -> Option<String> {
+    let low = token.to_lowercase();
+    let pairs = [
+        ("a", "à"),
+        ("as", "às"),
+        ("aquele", "àquele"),
+        ("aquela", "àquela"),
+        ("aqueles", "àqueles"),
+        ("aquelas", "àquelas"),
+        ("aquilo", "àquilo"),
+    ];
+    for (plain, crasis) in pairs {
+        if add && low == plain {
+            return Some(match_token_case(token, crasis));
+        }
+        if !add && low == crasis {
+            return Some(match_token_case(token, plain));
+        }
+    }
+    None
 }
 
 fn capitalize_token(token: &str) -> Option<String> {
@@ -675,4 +790,57 @@ pub fn score_edit_pair(source: &str, hypothesis: &str, reference: &str) -> (usiz
     let fp = hyp_edits.len().saturating_sub(tp);
     let fn_count = ref_edits.len().saturating_sub(tp);
     (tp, fp, fn_count)
+}
+
+#[cfg(test)]
+mod pt_transform_tests {
+    use super::{GectorEditTag, GectorTransform};
+
+    #[test]
+    fn pt_morphological_transforms_roundtrip_and_preserve_case() {
+        assert_eq!(
+            GectorTransform::PtPluralAo.apply("ação").as_deref(),
+            Some("ações")
+        );
+        assert_eq!(
+            GectorTransform::PtPluralAo.apply("Lição").as_deref(),
+            Some("Lições")
+        );
+        assert_eq!(
+            GectorTransform::PtSingularAo.apply("decisões").as_deref(),
+            Some("decisão")
+        );
+        assert_eq!(
+            GectorTransform::PtPluralL.apply("local").as_deref(),
+            Some("locais")
+        );
+        assert_eq!(
+            GectorTransform::PtVerb3Pl.apply("entregou").as_deref(),
+            Some("entregaram")
+        );
+        assert_eq!(
+            GectorTransform::PtVerb3Pl.apply("vendeu").as_deref(),
+            Some("venderam")
+        );
+        assert_eq!(
+            GectorTransform::PtAddM.apply("estava").as_deref(),
+            Some("estavam")
+        );
+        assert_eq!(
+            GectorTransform::PtDropM.apply("falam").as_deref(),
+            Some("fala")
+        );
+        assert_eq!(
+            GectorTransform::PtAddCrasis.apply("A").as_deref(),
+            Some("À")
+        );
+        assert_eq!(
+            GectorTransform::PtDropCrasis.apply("às").as_deref(),
+            Some("as")
+        );
+        assert_eq!(
+            GectorEditTag::parse("$TRANSFORM_PT_PLURAL_AO"),
+            Some(GectorEditTag::Transform(GectorTransform::PtPluralAo))
+        );
+    }
 }
