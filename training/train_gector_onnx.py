@@ -573,6 +573,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
 
         if args.quantize_int8:
             try:
+                import onnx
                 from onnxruntime.quantization import QuantType, quantize_dynamic
 
                 quant_input = fp32_onnx
@@ -585,16 +586,106 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                 except Exception as prep_exc:
                     print(f"info: skipping quant_pre_process ({prep_exc})")
 
+                # Exclude classification heads (edit_head, detect_head) to avoid INT8 logit squashing.
+                proto = onnx.load(str(quant_input), load_external_data=False)
+                all_node_names = [n.name for n in proto.graph.node if n.name]
+                head_nodes = [n for n in all_node_names if "edit_head" in n or "detect_head" in n]
+                deep_tail_nodes = sorted(
+                    set(
+                        head_nodes
+                        + [
+                            n
+                            for n in all_node_names
+                            if any(
+                                tag in n
+                                for tag in (
+                                    "layer.9/",
+                                    "layer.10/",
+                                    "layer.11/",
+                                    "layer.21/",
+                                    "layer.22/",
+                                    "layer.23/",
+                                )
+                            )
+                        ]
+                    )
+                )
+
                 int8_onnx = bundle_dir / f"{bundle_model_id}-int8.onnx"
+                quant_mode = "int8_per_channel_fp32_heads"
                 quantize_dynamic(
                     model_input=str(quant_input),
                     model_output=str(int8_onnx),
                     weight_type=QuantType.QInt8,
+                    per_channel=True,
+                    nodes_to_exclude=head_nodes,
                 )
+
+                # Verify actual exported ONNX F0.5 on Dev subset to catch 12L/24L outlier collapse!
+                fp32_dev_f05 = float(cal_metrics.get("f05", 0.0))
+                onnx_check = evaluate_onnx_split(
+                    int8_onnx,
+                    tokenizer,
+                    dev_rows,
+                    tag_to_id,
+                    args.max_length,
+                    limit=min(400, max(100, args.dev_eval_limit)),
+                    keep_bias=cal_metrics["keep_bias"],
+                    min_error_prob=cal_metrics["min_error_prob"],
+                )
+                if onnx_check is not None:
+                    print(
+                        f"ONNX INT8 Dev check ({quant_mode}): {json.dumps(onnx_check)} "
+                        f"(fp32_dev_f05={fp32_dev_f05:.4f})",
+                        flush=True,
+                    )
+                    if fp32_dev_f05 > 0.2 and onnx_check["f05"] < fp32_dev_f05 * 0.95:
+                        print(
+                            "warning: per-channel INT8 dropped >5% F0.5 (deep transformer outlier channels); "
+                            "retrying mixed INT8 with FP32 tail layers + heads...",
+                            flush=True,
+                        )
+                        quant_mode = "int8_mixed_fp32_tail_and_heads"
+                        quantize_dynamic(
+                            model_input=str(quant_input),
+                            model_output=str(int8_onnx),
+                            weight_type=QuantType.QInt8,
+                            per_channel=True,
+                            nodes_to_exclude=deep_tail_nodes,
+                        )
+                        onnx_check = evaluate_onnx_split(
+                            int8_onnx,
+                            tokenizer,
+                            dev_rows,
+                            tag_to_id,
+                            args.max_length,
+                            limit=min(400, max(100, args.dev_eval_limit)),
+                            keep_bias=cal_metrics["keep_bias"],
+                            min_error_prob=cal_metrics["min_error_prob"],
+                        )
+                        print(
+                            f"ONNX Mixed INT8 Dev check ({quant_mode}): {json.dumps(onnx_check)}",
+                            flush=True,
+                        )
+
                 prep_onnx.unlink(missing_ok=True)
-                final_onnx = int8_onnx
-                if not args.keep_fp32:
-                    fp32_onnx.unlink(missing_ok=True)
+                if onnx_check is not None and fp32_dev_f05 > 0.2 and onnx_check["f05"] < fp32_dev_f05 * 0.90:
+                    print(
+                        "warning: INT8 still degraded >10% F0.5; keeping lossless FP32 ONNX artifact.",
+                        flush=True,
+                    )
+                    int8_onnx.unlink(missing_ok=True)
+                    final_onnx = fp32_onnx
+                    quant_mode = "fp32_fallback"
+                else:
+                    final_onnx = int8_onnx
+                    if not args.keep_fp32:
+                        fp32_onnx.unlink(missing_ok=True)
+                if extra_meta is None:
+                    extra_meta = {}
+                extra_meta["quantization_mode"] = quant_mode
+                if onnx_check is not None:
+                    extra_meta["onnx_dev_verification"] = onnx_check
             except ImportError:
                 print("warning: onnxruntime quantization unavailable; keeping FP32 ONNX artifact.")
 
@@ -948,6 +1039,61 @@ def evaluate_split_with_calibration(
     )
     if not cached:
         return {"precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
+    return _score_cached(cached, keep_bias, min_error_prob)
+
+
+def evaluate_onnx_split(
+    onnx_path: Path,
+    tokenizer: Any,
+    rows: list[SampleRow],
+    tag_to_id: dict[str, int],
+    max_length: int,
+    limit: int,
+    keep_bias: float,
+    min_error_prob: float,
+) -> dict[str, Any] | None:
+    """Runs actual exported ONNX inference via `onnxruntime` on Dev rows to verify quantization fidelity."""
+    try:
+        import numpy as np
+        import onnxruntime as ort
+    except ImportError:
+        return None
+
+    subset = rows[:limit] if limit > 0 else rows
+    if not subset:
+        return None
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    cached: list[tuple[list[tuple[int, float, int, float]], float]] = []
+    for row in subset:
+        words = ["$START", *row.tokens]
+        enc = tokenizer(words, is_split_into_words=True, truncation=True, max_length=max_length)
+        word_ids = enc.word_ids()
+        ids_arr = np.array([enc["input_ids"]], dtype=np.int32)
+        mask_arr = np.array([enc["attention_mask"]], dtype=np.int32)
+        edit_logits, det_probs = sess.run(None, {"input_ids": ids_arr, "attention_mask": mask_arr})
+        logits = edit_logits[0]
+        logits = logits - logits.max(axis=-1, keepdims=True)
+        exps = np.exp(logits)
+        probs = exps / exps.sum(axis=-1, keepdims=True)
+        dets = det_probs[0].reshape(-1)
+        word_entries: list[tuple[int, float, int, float]] = []
+        sent_err = 0.0
+        seen: set[int] = set()
+        for pos, w_id in enumerate(word_ids):
+            if w_id is None or w_id in seen or w_id >= len(row.tags):
+                continue
+            seen.add(w_id)
+            gold = tag_to_id.get(row.tags[w_id], 0)
+            p_keep = float(probs[pos, 0])
+            if probs.shape[-1] > 1:
+                alt_rel = int(np.argmax(probs[pos, 1:]))
+                alt_id = alt_rel + 1
+                p_alt = float(probs[pos, alt_id])
+            else:
+                alt_id, p_alt = 0, 0.0
+            word_entries.append((gold, p_keep, alt_id, p_alt))
+            sent_err = max(sent_err, float(dets[pos]))
+        cached.append((word_entries, sent_err))
     return _score_cached(cached, keep_bias, min_error_prob)
 
 
