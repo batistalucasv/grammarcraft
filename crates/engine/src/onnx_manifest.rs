@@ -221,7 +221,8 @@ impl OnnxModelManifest {
             schema_version: 1,
             models: vec![
                 builtin_rten_gec_tiny_spec(),
-                builtin_gector_pt_br_v4_distill_spec(),
+                builtin_gector_pt_br_v5_distill_spec(),
+                builtin_gector_pt_br_v5_fast_6l_spec(),
                 builtin_gector_en_us_spec(),
             ],
         }
@@ -967,19 +968,19 @@ fn builtin_rten_gec_tiny_spec() -> OnnxModelSpec {
     }
 }
 
-fn builtin_gector_pt_br_v4_distill_spec() -> OnnxModelSpec {
+fn builtin_gector_pt_br_v5_distill_spec() -> OnnxModelSpec {
     const BASE: &str =
-        "https://models.storytold.org/grammarcraft/grammarcraft-gector-pt-br-v4-distill-int8";
-    const ONNX_FILENAME: &str = "grammarcraft-gector-pt-br-v4-distill-int8.onnx";
-    const ONNX_SHA256: &str = "62f11fb6e3623666b5594a3c3f4b3a67af46239a8506533a8012ae3f3621769f";
-    const ONNX_SIZE: u64 = 146_418_447;
+        "https://models.storytold.org/grammarcraft/grammarcraft-gector-pt-br-v5-distill-int8";
+    const ONNX_FILENAME: &str = "grammarcraft-gector-pt-br-v5-distill-int8.onnx";
+    const ONNX_SHA256: &str = "95b507d9b3734d44002ba7c181f00593bfee5c31f04d531402efec88be11f68c";
+    const ONNX_SIZE: u64 = 158_722_447;
 
     OnnxModelSpec {
-        id: "grammarcraft-gector-pt-br-v4-distill-int8".to_owned(),
-        label: "GrammarCraft GECToR pt-BR v4 Distill INT8 (neuralmind/bert-base-portuguese-cased)"
+        id: "grammarcraft-gector-pt-br-v5-distill-int8".to_owned(),
+        label: "GrammarCraft GECToR pt-BR v5 Distill INT8 (neuralmind/bert-base-portuguese-cased)"
             .to_owned(),
         task: "text.complete".to_owned(),
-        version: "0.4.0".to_owned(),
+        version: "0.5.0".to_owned(),
         spdx_license: "MIT".to_owned(),
         source_url: format!("{BASE}/{ONNX_FILENAME}"),
         sha256: ONNX_SHA256.to_owned(),
@@ -990,9 +991,54 @@ fn builtin_gector_pt_br_v4_distill_spec() -> OnnxModelSpec {
             OnnxBundleFile {
                 filename: "gector_meta.json".to_owned(),
                 url: format!("{BASE}/gector_meta.json"),
-                sha256: "b7376f513ac34bbb33e996e60e37b6641292ae32856a5e736df2171f2d052141"
+                sha256: "a06ade5fb62e7dcdb0ab9ea1df552251c86a341446c04efc51ef6dfc69699f23"
                     .to_owned(),
-                size_bytes: 303_694,
+                size_bytes: 404_949,
+            },
+            OnnxBundleFile {
+                filename: "vocab.txt".to_owned(),
+                url: format!("{BASE}/vocab.txt"),
+                sha256: "69c28584c67a0e5018f85ca734aa272cc38e26b5dd0d33fffa28059299f21707"
+                    .to_owned(),
+                size_bytes: 209_528,
+            },
+            OnnxBundleFile {
+                filename: ONNX_FILENAME.to_owned(),
+                url: format!("{BASE}/{ONNX_FILENAME}"),
+                sha256: ONNX_SHA256.to_owned(),
+                size_bytes: ONNX_SIZE,
+            },
+        ],
+        slot: Some("active-pt-br".to_owned()),
+    }
+}
+
+fn builtin_gector_pt_br_v5_fast_6l_spec() -> OnnxModelSpec {
+    const BASE: &str =
+        "https://models.storytold.org/grammarcraft/grammarcraft-gector-pt-br-v5-fast-6l-int8";
+    const ONNX_FILENAME: &str = "grammarcraft-gector-pt-br-v5-fast-6l-int8.onnx";
+    const ONNX_SHA256: &str = "dcd4142f285ef2ed446d6388b2d8785333a98eccf346513389ba43c7c60b63d2";
+    const ONNX_SIZE: u64 = 115_627_428;
+
+    OnnxModelSpec {
+        id: "grammarcraft-gector-pt-br-v5-fast-6l-int8".to_owned(),
+        label: "GrammarCraft GECToR pt-BR v5 Fast 6L INT8 (neuralmind/bert-base-portuguese-cased)"
+            .to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.5.0".to_owned(),
+        spdx_license: "MIT".to_owned(),
+        source_url: format!("{BASE}/{ONNX_FILENAME}"),
+        sha256: ONNX_SHA256.to_owned(),
+        size_bytes: ONNX_SIZE,
+        filename: ONNX_FILENAME.to_owned(),
+        rten_compat: "0.28".to_owned(),
+        bundle_files: vec![
+            OnnxBundleFile {
+                filename: "gector_meta.json".to_owned(),
+                url: format!("{BASE}/gector_meta.json"),
+                sha256: "8c293f86f28815bcb7282985417654c8f5760bc9fe1bd00bf833424401d1b077"
+                    .to_owned(),
+                size_bytes: 404_948,
             },
             OnnxBundleFile {
                 filename: "vocab.txt".to_owned(),
@@ -1101,17 +1147,24 @@ mod tests {
     fn builtin_manifest_is_valid_and_contains_tiny_plus_specialists() {
         let manifest = OnnxModelManifest::builtin();
         manifest.validate().expect("builtin manifest must validate");
-        assert_eq!(manifest.models.len(), 3);
+        assert_eq!(manifest.models.len(), 4);
         assert_eq!(manifest.models[0].id, "grammar-rten-gec-tiny");
         assert!(manifest.models[0].bundle_files.is_empty());
         assert_eq!(manifest.models[0].slot, None);
 
-        let pt = manifest
-            .find("grammarcraft-gector-pt-br-v4-distill-int8")
-            .expect("pt-br specialist present");
-        assert_eq!(pt.slot.as_deref(), Some("active-pt-br"));
-        assert_eq!(pt.spdx_license, "MIT");
-        assert_eq!(pt.bundle_files.len(), 3);
+        let pt_distill = manifest
+            .find("grammarcraft-gector-pt-br-v5-distill-int8")
+            .expect("pt-br v5-distill specialist present");
+        assert_eq!(pt_distill.slot.as_deref(), Some("active-pt-br"));
+        assert_eq!(pt_distill.spdx_license, "MIT");
+        assert_eq!(pt_distill.bundle_files.len(), 3);
+
+        let pt_fast = manifest
+            .find("grammarcraft-gector-pt-br-v5-fast-6l-int8")
+            .expect("pt-br v5-fast-6l specialist present");
+        assert_eq!(pt_fast.slot.as_deref(), Some("active-pt-br"));
+        assert_eq!(pt_fast.spdx_license, "MIT");
+        assert_eq!(pt_fast.bundle_files.len(), 3);
 
         let en = manifest
             .find("grammarcraft-gector-en-us-int8")
