@@ -505,7 +505,34 @@ impl WordPieceTokenizer {
         if let Some(&id) = self.vocab.get(&normalized) {
             return vec![id];
         }
-        let chars: Vec<char> = normalized.chars().collect();
+        // Mirror HuggingFace BasicTokenizer punctuation splitting (e.g. "$START" -> ["$", "START"]).
+        let mut chunks = Vec::new();
+        let mut buf = String::new();
+        for ch in normalized.chars() {
+            if is_bert_punctuation(ch) {
+                if !buf.is_empty() {
+                    chunks.push(std::mem::take(&mut buf));
+                }
+                chunks.push(ch.to_string());
+            } else {
+                buf.push(ch);
+            }
+        }
+        if !buf.is_empty() {
+            chunks.push(buf);
+        }
+        let mut all_ids = Vec::new();
+        for chunk in chunks {
+            all_ids.extend(self.wordpiece_chunk(&chunk));
+        }
+        all_ids
+    }
+
+    fn wordpiece_chunk(&self, token: &str) -> Vec<i32> {
+        if let Some(&id) = self.vocab.get(token) {
+            return vec![id];
+        }
+        let chars: Vec<char> = token.chars().collect();
         if chars.len() > 100 {
             return vec![self.unk_id];
         }
@@ -536,6 +563,11 @@ impl WordPieceTokenizer {
         }
         out
     }
+}
+
+fn is_bert_punctuation(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(cp, 33..=47 | 58..=64 | 91..=96 | 123..=126) || ch.is_ascii_punctuation()
 }
 
 #[derive(Debug, Clone, Deserialize)]
