@@ -9,6 +9,7 @@
 //! command (`cargo xtask`) that CI and contributors share.
 
 mod assets;
+mod checks;
 mod layers;
 
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ commands:
   test     workspace tests (cargo nextest when installed, else cargo test)
   layers   enforce the crate layering (docs/architecture.md § Layers)
   assets   check that every asset file is attributed in ATTRIBUTION.md
+  wasm     clippy extension wasm crate + check core/rules for wasm32-unknown-unknown
+  ext      syntax-check browser extension JS and run extension tests when present
+  python   compile-check training/benchmarks scripts and run training/tests
+  deny     verify third-party dependency licenses with cargo-deny
 ";
 
 fn main() -> ExitCode {
@@ -35,6 +40,10 @@ fn main() -> ExitCode {
         Some("test") => cmd_test(),
         Some("layers") => cmd_layers(),
         Some("assets") => assets::run(&root()),
+        Some("wasm") => checks::cmd_wasm(&root()),
+        Some("ext") => checks::cmd_ext(&root()),
+        Some("python") => checks::cmd_python(&root()),
+        Some("deny") => checks::cmd_deny(&root()),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
@@ -64,7 +73,7 @@ fn cargo() -> Command {
     command
 }
 
-fn run(mut command: Command, what: &str) -> Result<(), String> {
+pub(crate) fn run(mut command: Command, what: &str) -> Result<(), String> {
     eprintln!("$ {what}");
     let status = command
         .status()

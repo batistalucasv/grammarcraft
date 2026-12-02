@@ -23,15 +23,19 @@
 
   const isFirefox = typeof browser !== "undefined";
   const api = isFirefox ? browser : chrome;
-  const IDLE_DEBOUNCE_MS = 850;
-  const FOCUS_SETTLE_MS = 250;
-  const PASTE_SETTLE_MS = 450;
-  const HOVER_OPEN_DELAY_MS = 160;
-  const HOVER_CLOSE_DELAY_MS = 260;
+  const TextUtils =
+    typeof globalThis !== "undefined" && globalThis.GrammarCraftTextUtils
+      ? globalThis.GrammarCraftTextUtils
+      : null;
+  const IDLE_DEBOUNCE_MS = TextUtils ? TextUtils.IDLE_DEBOUNCE_MS : 850;
+  const FOCUS_SETTLE_MS = TextUtils ? TextUtils.FOCUS_SETTLE_MS : 250;
+  const PASTE_SETTLE_MS = TextUtils ? TextUtils.PASTE_SETTLE_MS : 450;
+  const HOVER_OPEN_DELAY_MS = TextUtils ? TextUtils.HOVER_OPEN_DELAY_MS : 160;
+  const HOVER_CLOSE_DELAY_MS = TextUtils ? TextUtils.HOVER_CLOSE_DELAY_MS : 260;
   const MIN_FIELD_WIDTH = 120;
   const MIN_FIELD_HEIGHT = 20;
   const VIEWPORT_MARGIN = 12;
-  const SINGLE_WORD_RE = /^[\p{L}\p{M}'’-]{2,64}$/u;
+  const SINGLE_WORD_RE = TextUtils ? TextUtils.SINGLE_WORD_RE : /^[\p{L}\p{M}'’-]{2,64}$/u;
   const NON_TYPING_KEYS = new Set([
     "Shift",
     "Control",
@@ -791,6 +795,9 @@
   }
 
   function utf8ByteToCharIndex(text, byteIndex) {
+    if (TextUtils && typeof TextUtils.utf8ByteToCharIndex === "function") {
+      return TextUtils.utf8ByteToCharIndex(text, byteIndex);
+    }
     const encoder = new TextEncoder();
     const decoder = new TextDecoder("utf-8");
     const bytes = encoder.encode(text);
@@ -799,6 +806,9 @@
   }
 
   function applyUtf8ByteReplacement(text, byteStart, byteEnd, replacement) {
+    if (TextUtils && typeof TextUtils.applyUtf8ByteReplacement === "function") {
+      return TextUtils.applyUtf8ByteReplacement(text, byteStart, byteEnd, replacement);
+    }
     const encoder = new TextEncoder();
     const decoder = new TextDecoder("utf-8");
     const bytes = encoder.encode(text);
@@ -1042,6 +1052,9 @@
   }
 
   function isSingleWordSnippet(snippet) {
+    if (TextUtils && typeof TextUtils.isSingleWordSnippet === "function") {
+      return TextUtils.isSingleWordSnippet(snippet);
+    }
     return typeof snippet === "string" && SINGLE_WORD_RE.test(snippet.trim());
   }
 

@@ -550,6 +550,7 @@ async function handleMessage(message) {
       model_profile: message.model_profile || settings.modelProfile || "gector-compact-int8",
       offset: Number(message.offset) || 0,
       char_offset: Number(message.char_offset) || 0,
+      personal_dictionary: settings.personalDictionary || [],
     };
     let report;
     if (settings.engineMode === "native") {
