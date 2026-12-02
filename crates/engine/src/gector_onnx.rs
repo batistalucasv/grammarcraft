@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use craft_atomic::atomic_write;
@@ -606,11 +607,22 @@ pub struct GectorOnnxMeta {
     pub calibration: CalibrationMetaJson,
 }
 
+const MAX_ONNX_SENTENCE_CACHE: usize = 4_096;
+
+#[derive(Debug, Clone, PartialEq)]
+struct CachedOnnxEdit {
+    rel_start: usize,
+    rel_end: usize,
+    replacement: String,
+    confidence_prob: f32,
+}
+
 /// Loaded specialist Transformer GECToR ONNX bundle (PT-BR or EN) exported by Colab/PyTorch.
 pub struct GectorOnnxSpecialist {
     meta: GectorOnnxMeta,
     tokenizer: WordPieceTokenizer,
     runner: RtenGectorOnnxRunner,
+    sentence_cache: Mutex<HashMap<u64, Vec<CachedOnnxEdit>>>,
 }
 
 impl std::fmt::Debug for GectorOnnxSpecialist {
@@ -662,7 +674,15 @@ impl GectorOnnxSpecialist {
             meta,
             tokenizer,
             runner,
+            sentence_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn sentence_cache_len(&self) -> usize {
+        self.sentence_cache
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
     }
 
     pub fn lang(&self) -> &str {
@@ -744,6 +764,11 @@ impl GectorOnnxSpecialist {
 
     /// Merges non-overlapping `model.gector.onnx` suggestions into an existing [`AnalysisReport`]
     /// strictly below spelling and deterministic rule priority (`Spelling > Rule > Model`).
+    ///
+    /// Splits multi-sentence text into sentence chunks (preserving exact UTF-8 byte offsets so
+    /// long documents are never truncated past `meta.max_length`), runs up to 2 iterative passes
+    /// with original-span composition and optional `verify_edits` gating, and caches results per
+    /// sentence.
     pub fn merge_into_report(
         &self,
         text: &str,
@@ -751,13 +776,8 @@ impl GectorOnnxSpecialist {
         personal_dict: &PersonalDictionary,
         ignored: &IgnoredIssueSet,
     ) -> Result<(), CmdError> {
-        let tokens = tokenize_gector(text);
-        if tokens.is_empty() {
-            return Ok(());
-        }
-        let surface: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
-        let decoded = self.run_tokens_pass(&surface, self.calibration())?;
-        if decoded.gated_by_min_error_prob {
+        let sentences = split_sentences_with_offsets(text);
+        if sentences.is_empty() {
             return Ok(());
         }
         let is_pt = self.meta.lang.starts_with("pt");
@@ -769,70 +789,97 @@ impl GectorOnnxSpecialist {
             .unwrap_or(0)
             .saturating_add(1);
 
-        for (idx, tok) in tokens.iter().enumerate() {
-            let Some(tag) = decoded.tags.get(idx + 1) else {
-                continue;
-            };
-            if tag.is_keep() {
-                continue;
+        for (sent_offset, sent_text) in sentences {
+            let edits = self.infer_sentence_edits(sent_text)?;
+            for edit in edits {
+                if push_onnx_edit(
+                    text,
+                    sent_offset,
+                    &edit,
+                    is_pt,
+                    next_id,
+                    report,
+                    personal_dict,
+                    ignored,
+                ) {
+                    next_id = next_id.saturating_add(1);
+                }
             }
-            let Some((start, end, replacement)) =
-                onnx_span_and_replacement(text, tok.byte_start, tok.byte_end, &tok.text, tag)
-            else {
-                continue;
-            };
-            if report
-                .issues
-                .iter()
-                .any(|existing| existing.span.start() < end && start < existing.span.end())
-            {
-                continue;
-            }
-            let Ok(span) = TextSpan::new(text, start, end) else {
-                continue;
-            };
-            let snippet = span.slice(text).unwrap_or("");
-            if personal_dict.contains(snippet) {
-                continue;
-            }
-            if let Ok(key) = IgnoredIssueKey::new("model.gector.onnx", start, snippet)
-                && ignored.is_ignored(&key)
-            {
-                continue;
-            }
-            let conf_p = decoded.tag_confidences.get(idx + 1).copied().unwrap_or(0.5);
-            let confidence = if conf_p >= 0.80 {
-                Confidence::High
-            } else if conf_p >= 0.55 {
-                Confidence::Medium
-            } else {
-                Confidence::Low
-            };
-            let (title, explanation) = if is_pt {
-                (
-                    "Correção gramatical (Transformer INT8)".to_owned(),
-                    format!("Substituir por `{replacement}` conforme o contexto da frase."),
-                )
-            } else {
-                (
-                    "Grammar correction (INT8 Transformer)".to_owned(),
-                    format!("Replace with `{replacement}` based on sentence context."),
-                )
-            };
-            report.issues.push(grammarcraft_core::Issue {
-                id: IssueId::from_raw(next_id),
-                rule_id: "model.gector.onnx".to_owned(),
-                category: IssueCategory::SpellingAndGrammar,
-                severity: Severity::Warning,
-                confidence,
-                span,
-                title,
-                explanation,
-                replacements: vec![Replacement::new(replacement)],
-            });
-            next_id = next_id.saturating_add(1);
         }
         Ok(())
+    }
+
+    fn infer_sentence_edits(&self, sent_text: &str) -> Result<Vec<CachedOnnxEdit>, CmdError> {
+        let key = fnv1a64(sent_text.as_bytes());
+        if let Ok(cache) = self.sentence_cache.lock()
+            && let Some(cached) = cache.get(&key)
+        {
+            return Ok(cached.clone());
+        }
+
+        let tokens = tokenize_gector(sent_text);
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let cfg = self.calibration();
+        let max_passes = cfg.max_iterations.clamp(1, 2);
+        let mut current_tokens: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
+        let mut orig_spans: Vec<Option<(usize, usize)>> = tokens
+            .iter()
+            .map(|t| Some((t.byte_start, t.byte_end)))
+            .collect();
+        let mut edits_by_span: BTreeMap<(usize, usize), (String, f32)> = BTreeMap::new();
+        let mut pending_decoded: Option<DecodedPass> = None;
+
+        for _ in 0..max_passes {
+            let decoded = match pending_decoded.take() {
+                Some(prev) => prev,
+                None => self.run_tokens_pass(&current_tokens, cfg)?,
+            };
+            if decoded.gated_by_min_error_prob || decoded.tags.iter().all(GectorEditTag::is_keep) {
+                break;
+            }
+            let (next_tokens, next_spans, pass_edits) =
+                apply_pass_with_spans(sent_text, &current_tokens, &orig_spans, &decoded);
+            if next_tokens == current_tokens || pass_edits.is_empty() {
+                break;
+            }
+
+            if self.meta.calibration.verify_edits {
+                let verify = self.run_tokens_pass(&next_tokens, cfg)?;
+                if verify.sentence_error_prob > decoded.sentence_error_prob + 0.05 {
+                    break;
+                }
+                pending_decoded = Some(verify);
+            }
+
+            for (span, rep, conf) in pass_edits {
+                edits_by_span.insert(span, (rep, conf));
+            }
+            current_tokens = next_tokens;
+            orig_spans = next_spans;
+        }
+
+        let result: Vec<CachedOnnxEdit> = edits_by_span
+            .into_iter()
+            .map(
+                |((rel_start, rel_end), (replacement, confidence_prob))| CachedOnnxEdit {
+                    rel_start,
+                    rel_end,
+                    replacement,
+                    confidence_prob,
+                },
+            )
+            .collect();
+
+        if let Ok(mut cache) = self.sentence_cache.lock() {
+            if cache.len() >= MAX_ONNX_SENTENCE_CACHE {
+                cache.clear();
+            }
+            cache.insert(key, result.clone());
+        }
+        Ok(result)
     }
 
     fn run_tokens_pass(
@@ -1637,4 +1684,320 @@ fn metrics_json(m: EditF05Metrics) -> Value {
 
 fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn is_abbreviation_dot(text: &str, dot_idx: usize) -> bool {
+    let before = text.get(..dot_idx).unwrap_or("");
+    let word = before
+        .rsplit(|c: char| !c.is_alphabetic() && c != '.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        word.as_str(),
+        "sr" | "sra"
+            | "dr"
+            | "dra"
+            | "prof"
+            | "mr"
+            | "mrs"
+            | "ms"
+            | "etc"
+            | "ex"
+            | "vs"
+            | "p"
+            | "fig"
+            | "a.e.c"
+            | "a.c"
+            | "d.c"
+    )
+}
+
+/// Splits multi-paragraph / multi-sentence text into `(byte_offset, sentence_slice)` chunks
+/// preserving exact UTF-8 byte offsets into `text`.
+fn split_sentences_with_offsets(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            if let Some(chunk) = trimmed_slice_with_offset(text, start, i) {
+                out.push(chunk);
+            }
+            i += 1;
+            start = i;
+            continue;
+        }
+        if matches!(b, b'.' | b'!' | b'?') {
+            let mut end = i + 1;
+            while end < bytes.len() && matches!(bytes[end], b'.' | b'!' | b'?' | b'"' | b'\'') {
+                end += 1;
+            }
+            let at_boundary = end >= bytes.len() || bytes[end].is_ascii_whitespace();
+            let abbrev = b == b'.' && is_abbreviation_dot(text, i);
+            if at_boundary && !abbrev {
+                if let Some(chunk) = trimmed_slice_with_offset(text, start, end) {
+                    out.push(chunk);
+                }
+                i = end;
+                start = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if start < text.len()
+        && let Some(chunk) = trimmed_slice_with_offset(text, start, text.len())
+    {
+        out.push(chunk);
+    }
+    out
+}
+
+fn trimmed_slice_with_offset(
+    text: &str,
+    raw_start: usize,
+    raw_end: usize,
+) -> Option<(usize, &str)> {
+    let slice = text.get(raw_start..raw_end)?;
+    let trimmed_start = slice.trim_start();
+    let leading = slice.len().saturating_sub(trimmed_start.len());
+    let trimmed = trimmed_start.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some((raw_start.saturating_add(leading), trimmed))
+}
+
+type SpanEdit = ((usize, usize), String, f32);
+
+fn apply_pass_with_spans(
+    sent_text: &str,
+    tokens: &[String],
+    orig_spans: &[Option<(usize, usize)>],
+    decoded: &DecodedPass,
+) -> (Vec<String>, Vec<Option<(usize, usize)>>, Vec<SpanEdit>) {
+    let mut next_tokens = Vec::with_capacity(tokens.len());
+    let mut next_spans = Vec::with_capacity(tokens.len());
+    let mut pass_edits = Vec::new();
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        let span_opt = orig_spans.get(idx).copied().flatten();
+        let tag = decoded.tags.get(idx + 1).unwrap_or(&GectorEditTag::Keep);
+        let conf = decoded.tag_confidences.get(idx + 1).copied().unwrap_or(0.5);
+
+        match tag {
+            GectorEditTag::Keep => {
+                next_tokens.push(tok.clone());
+                next_spans.push(span_opt);
+            }
+            GectorEditTag::Delete => {
+                if let Some((orig_s, orig_e)) = span_opt
+                    && let Some((s, e, rep)) =
+                        onnx_span_and_replacement(sent_text, orig_s, orig_e, tok, tag)
+                {
+                    pass_edits.push(((s, e), rep, conf));
+                }
+            }
+            GectorEditTag::Replace(rep) => {
+                next_tokens.push(rep.clone());
+                next_spans.push(span_opt);
+                if let Some(span) = span_opt {
+                    pass_edits.push((span, rep.clone(), conf));
+                }
+            }
+            GectorEditTag::Transform(tr) => {
+                if let Some(rep) = tr.apply(tok) {
+                    next_tokens.push(rep.clone());
+                    next_spans.push(span_opt);
+                    if let Some(span) = span_opt {
+                        pass_edits.push((span, rep, conf));
+                    }
+                } else {
+                    next_tokens.push(tok.clone());
+                    next_spans.push(span_opt);
+                }
+            }
+            GectorEditTag::Append(ins) => {
+                next_tokens.push(tok.clone());
+                next_spans.push(span_opt);
+                next_tokens.push(ins.clone());
+                next_spans.push(None);
+                if let Some((orig_s, orig_e)) = span_opt
+                    && let Some((s, e, rep)) =
+                        onnx_span_and_replacement(sent_text, orig_s, orig_e, tok, tag)
+                {
+                    pass_edits.push(((s, e), rep, conf));
+                }
+            }
+        }
+    }
+
+    (next_tokens, next_spans, pass_edits)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_onnx_edit(
+    text: &str,
+    sent_offset: usize,
+    edit: &CachedOnnxEdit,
+    is_pt: bool,
+    next_id: u64,
+    report: &mut grammarcraft_rules::AnalysisReport,
+    personal_dict: &PersonalDictionary,
+    ignored: &IgnoredIssueSet,
+) -> bool {
+    let start = sent_offset.saturating_add(edit.rel_start);
+    let end = sent_offset.saturating_add(edit.rel_end);
+    let replacement = edit.replacement.as_str();
+    let conf_p = edit.confidence_prob;
+    if report
+        .issues
+        .iter()
+        .any(|existing| existing.span.start() < end && start < existing.span.end())
+    {
+        return false;
+    }
+    let Ok(span) = TextSpan::new(text, start, end) else {
+        return false;
+    };
+    let snippet = span.slice(text).unwrap_or("");
+    if snippet == replacement || personal_dict.contains(snippet) {
+        return false;
+    }
+    if let Ok(key) = IgnoredIssueKey::new("model.gector.onnx", start, snippet)
+        && ignored.is_ignored(&key)
+    {
+        return false;
+    }
+    let confidence = if conf_p >= 0.80 {
+        Confidence::High
+    } else if conf_p >= 0.55 {
+        Confidence::Medium
+    } else {
+        Confidence::Low
+    };
+    let (title, explanation) = if is_pt {
+        (
+            "Correção gramatical (Transformer INT8)".to_owned(),
+            format!("Substituir por `{replacement}` conforme o contexto da frase."),
+        )
+    } else {
+        (
+            "Grammar correction (INT8 Transformer)".to_owned(),
+            format!("Replace with `{replacement}` based on sentence context."),
+        )
+    };
+    report.issues.push(grammarcraft_core::Issue {
+        id: IssueId::from_raw(next_id),
+        rule_id: "model.gector.onnx".to_owned(),
+        category: IssueCategory::SpellingAndGrammar,
+        severity: Severity::Warning,
+        confidence,
+        span,
+        title,
+        explanation,
+        replacements: vec![Replacement::new(replacement.to_owned())],
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_sentences_preserves_utf8_offsets_and_skips_abbreviations() {
+        let text = "O Dr. João foi à reunião ontem.\nEla chegou às 10h! Tudo bem?";
+        let chunks = split_sentences_with_offsets(text);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].1, "O Dr. João foi à reunião ontem.");
+        assert_eq!(chunks[1].1, "Ela chegou às 10h!");
+        assert_eq!(chunks[2].1, "Tudo bem?");
+        for (offset, slice) in chunks {
+            assert_eq!(text.get(offset..offset + slice.len()), Some(slice));
+        }
+    }
+
+    #[test]
+    fn apply_pass_with_spans_composes_two_passes_on_original_byte_spans() {
+        let sent = "As nova funcionalidade ficou boa.";
+        let toks = tokenize_gector(sent);
+        let tokens0: Vec<String> = toks.iter().map(|t| t.text.clone()).collect();
+        let spans0: Vec<Option<(usize, usize)>> = toks
+            .iter()
+            .map(|t| Some((t.byte_start, t.byte_end)))
+            .collect();
+
+        // Pass 1 edits "nova" -> "novas" and "ficou" -> "ficaram"
+        let pass1 = DecodedPass {
+            tags: vec![
+                GectorEditTag::Keep, // $START
+                GectorEditTag::Keep, // As
+                GectorEditTag::Replace("novas".to_owned()),
+                GectorEditTag::Keep, // funcionalidade
+                GectorEditTag::Replace("ficaram".to_owned()),
+                GectorEditTag::Keep, // boa
+                GectorEditTag::Keep, // .
+            ],
+            tag_confidences: vec![1.0; 7],
+            sentence_error_prob: 0.98,
+            gated_by_min_error_prob: false,
+        };
+        let (tokens1, spans1, edits1) = apply_pass_with_spans(sent, &tokens0, &spans0, &pass1);
+        assert_eq!(edits1.len(), 2);
+
+        // Pass 2 edits "funcionalidade" -> "funcionalidades" and "boa" -> "boas"
+        let pass2 = DecodedPass {
+            tags: vec![
+                GectorEditTag::Keep,
+                GectorEditTag::Keep,
+                GectorEditTag::Keep,
+                GectorEditTag::Replace("funcionalidades".to_owned()),
+                GectorEditTag::Keep,
+                GectorEditTag::Replace("boas".to_owned()),
+                GectorEditTag::Keep,
+            ],
+            tag_confidences: vec![1.0; 7],
+            sentence_error_prob: 0.91,
+            gated_by_min_error_prob: false,
+        };
+        let (_tokens2, _spans2, edits2) = apply_pass_with_spans(sent, &tokens1, &spans1, &pass2);
+        assert_eq!(edits2.len(), 2);
+
+        let mut composed = BTreeMap::new();
+        for (span, rep, conf) in edits1.into_iter().chain(edits2) {
+            composed.insert(span, (rep, conf));
+        }
+        assert_eq!(composed.len(), 4);
+        for ((s, e), (rep, _)) in &composed {
+            let orig = sent.get(*s..*e).expect("valid original span");
+            assert_ne!(orig, rep.as_str());
+        }
+        assert_eq!(
+            composed
+                .get(&(toks[2].byte_start, toks[2].byte_end))
+                .map(|v| v.0.as_str()),
+            Some("funcionalidades")
+        );
+        assert_eq!(
+            composed
+                .get(&(toks[4].byte_start, toks[4].byte_end))
+                .map(|v| v.0.as_str()),
+            Some("boas")
+        );
+    }
 }
