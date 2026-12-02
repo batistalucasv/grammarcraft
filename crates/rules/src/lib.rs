@@ -447,8 +447,12 @@ fn compute_deterministic_findings(
     goals: WritingGoals,
     style_guide: &StyleGuide,
 ) -> Vec<RawFinding> {
-    let mut findings = proof_adapter::check_paragraph(sent_text, proof_lang);
-    for f in spellcheck::check_paragraph(sent_text, proof_lang) {
+    // High-precision curated spelling (`PT_TYPOS` + `PT_SYMSPELL`) runs before the generic
+    // system dictionary (`proof_adapter`) so curated fixes like `obrigdo -> obrigado`,
+    // `trablho -> trabalho`, `analizar -> analisar`, and `apartir -> a partir` are never
+    // shadowed by weaker Hunspell guesses (`obrigo`, `tralho`, `abalizar`, `partir`).
+    let mut findings = spellcheck::check_paragraph(sent_text, proof_lang);
+    for f in proof_adapter::check_paragraph(sent_text, proof_lang) {
         if !findings
             .iter()
             .any(|existing| existing.rel_start == f.rel_start && existing.rel_end == f.rel_end)
