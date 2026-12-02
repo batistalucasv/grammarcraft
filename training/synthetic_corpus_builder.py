@@ -60,7 +60,9 @@ PT_HOMOPHONES: dict[str, list[str]] = {
     "trás": ["traz"],
     "senão": ["se não"],
     "porque": ["por que"],
+    "por que": ["porque"],
     "porquê": ["porque"],
+    "por quê": ["porque"],
     "este": ["esse"],
     "sobre": ["sob"],
     "sob": ["sobre"],
@@ -78,12 +80,17 @@ PT_HOMOPHONES: dict[str, list[str]] = {
 PT_PHRASE_CORRUPTIONS: list[tuple[str, str, str]] = [
     ("a gente", "agente", "homophone"),
     ("o que", "oque", "spacing"),
-    ("de repente", "derepente", "spacing"),
+    ("de repente", "derrepente", "spacing"),
     ("com certeza", "concerteza", "spacing"),
+    ("a partir", "apartir", "spacing"),
+    ("por isso", "porisso", "spacing"),
+    ("de novo", "denovo", "spacing"),
     ("por favor", "porfavor", "spacing"),
     ("embaixo", "em baixo", "spacing"),
     ("através", "atravez", "homophone"),
     ("a partir de", "à partir de", "crasis"),
+    ("a fim de", "afim de", "homophone"),
+    ("entre mim e", "entre eu e", "pronoun_case"),
     ("em vez de", "ao invés de", "regencia"),
     # 1st & 2nd person conversational & work/corporate PT-BR (v3)
     ("eu preciso", "eu precisa", "verbal_agreement"),
@@ -131,6 +138,10 @@ PT_PHRASE_CORRUPTIONS: list[tuple[str, str, str]] = [
     ("para eu ver", "para mim ver", "pronoun_case"),
     ("para eu ir", "para mim ir", "pronoun_case"),
     ("para eu poder", "para mim poder", "pronoun_case"),
+    ("para eu ler", "para mim ler", "pronoun_case"),
+    ("para eu falar", "para mim falar", "pronoun_case"),
+    ("para eu entregar", "para mim entregar", "pronoun_case"),
+    ("para eu revisar", "para mim revisar", "pronoun_case"),
     ("portanto,", "portanto", "punctuation"),
     ("no entanto,", "no entanto", "punctuation"),
     ("além disso,", "além disso", "punctuation"),
@@ -194,6 +205,72 @@ PT_CONTRACTION_SPLITS: dict[str, list[str]] = {
     "nesta": ["nessa"],
     "naquele": ["nesse"],
     "naquela": ["nessa"],
+}
+
+PT_A_GENTE_TO_1PL: dict[str, str] = {
+    "foi": "fomos",
+    "vai": "vamos",
+    "está": "estamos",
+    "tem": "temos",
+    "pode": "podemos",
+    "quer": "queremos",
+    "fez": "fizemos",
+    "precisa": "precisamos",
+    "sabe": "sabemos",
+    "estava": "estávamos",
+    "tinha": "tínhamos",
+    "ficou": "ficamos",
+    "chegou": "chegamos",
+    "era": "éramos",
+    "faz": "fazemos",
+    "diz": "dizemos",
+    "deve": "devemos",
+    "consegue": "conseguimos",
+    "gosta": "gostamos",
+    "trabalha": "trabalhamos",
+    "mora": "moramos",
+    "volta": "voltamos",
+    "é": "somos",
+}
+
+PT_MEIA_FEM_ADJS: set[str] = {
+    "cansada", "nervosa", "preocupada", "estranha", "confusa", "louca", "doida", "maluca",
+    "chateada", "assustada", "tonta", "perdida", "doente", "ocupada", "atrasada", "surpresa",
+    "triste", "calada", "parada", "aberta", "fechada", "tímida", "bêbada", "enjoada",
+    "desconfiada", "indecisa", "irritada", "pálida", "desanimada", "empolgada", "acordada",
+}
+
+PT_NON_INFINITIVE_OR_R_NOUNS: set[str] = {
+    "melhor", "maior", "menor", "pior", "lugar", "mar", "par", "cor", "flor", "dor", "amor",
+    "calor", "valor", "favor", "setor", "autor", "professor", "diretor", "senhor", "computador",
+    "servidor", "motor", "interior", "exterior", "superior", "inferior", "anterior", "posterior",
+    "mulher", "colher", "talher", "prazer", "dever", "poder", "ser", "lazer",
+}
+
+PT_HARD_SPELLING_MAP: dict[str, str] = {
+    "exceção": "excessão", "analisar": "analizar", "analisou": "analizou", "analisando": "analizando",
+    "paralisar": "paralizar", "pesquisar": "pesquizar", "pesquisa": "pesquiza",
+    "precisar": "precizar", "precisa": "preciza", "preciso": "precizo", "precisamos": "precizamos",
+    "avisar": "avizar", "avisei": "avizei", "avisou": "avizou",
+    "utilizar": "utilisar", "realizar": "realisar", "organizar": "organisar",
+    "beneficente": "beneficiente", "privilégio": "previlégio", "adivinhar": "advinhar",
+    "empecilho": "impecilho", "reivindicar": "reinvindicar", "jeito": "geito",
+    "mexer": "mecher", "mexeu": "mecheu", "enxergar": "enchergar",
+    "atrasado": "atrazado", "atrasada": "atrazada", "atraso": "atrazo",
+    "através": "atravez", "talvez": "talves", "vezes": "veses",
+    "fazer": "faser", "dizer": "diser", "trazer": "traser",
+    "certeza": "certesa", "natureza": "naturesa", "beleza": "belesa", "tristeza": "tristesa",
+    "empresa": "empreza", "empresas": "emprezas", "surpresa": "surpreza", "despesa": "despeza",
+    "consciência": "conciencia", "adolescente": "adolecente", "piscina": "picina",
+    "nascer": "nacer", "crescer": "creçer", "descer": "deçer",
+    "esquecer": "esquesser", "esqueci": "esquessi", "amanhecer": "amanhesser",
+    "acontecer": "acontesser", "parecer": "paresser", "conhecer": "conhesser",
+    "oferecer": "oferesser", "merecer": "meresser", "aparecer": "aparesser",
+    "necessário": "nessesário", "necessidade": "nessesidade", "sucesso": "susesso",
+    "processo": "prosesso", "acesso": "asesso", "professor": "profesor", "professora": "profesora",
+    "passado": "pasado", "passar": "pasar", "pessoa": "pesoa", "pessoas": "pesoas",
+    "assunto": "asunto", "assinatura": "asinatura", "assinar": "asinar",
+    "conseguir": "consegir", "conseguiu": "consegui",
 }
 
 # EN clean-room grammatical corruption maps (clean -> corrupted)
@@ -518,6 +595,146 @@ def corrupt_pt_crasis(tokens: list[str], rng: random.Random) -> bool:
     return False
 
 
+def apply_tags_tokens(src_tokens: list[str], tags: list[str]) -> list[str]:
+    """Applies GECToR tags in Python matching `crates/rules/src/edit_tags.rs::apply_edit_pass`."""
+    out: list[str] = []
+    if tags and tags[0].startswith("$APPEND_"):
+        out.append(tags[0][len("$APPEND_") :])
+    for idx, src_tok in enumerate(src_tokens):
+        tag = tags[idx + 1] if idx + 1 < len(tags) else "$KEEP"
+        if tag == "$KEEP":
+            out.append(src_tok)
+        elif tag == "$DELETE":
+            continue
+        elif tag.startswith("$REPLACE_"):
+            out.append(tag[len("$REPLACE_") :])
+        elif tag.startswith("$APPEND_"):
+            out.append(src_tok)
+            out.append(tag[len("$APPEND_") :])
+        elif tag == "$TRANSFORM_CASE_LOWER":
+            out.append(src_tok.lower())
+        elif tag == "$TRANSFORM_CASE_UPPER":
+            out.append(src_tok.upper())
+        elif tag == "$TRANSFORM_CASE_CAPITAL":
+            out.append(src_tok[:1].upper() + src_tok[1:].lower())
+        elif tag == "$TRANSFORM_SUFFIX_ADD_S":
+            out.append(src_tok + "s")
+        elif tag == "$TRANSFORM_SUFFIX_DROP_S" and src_tok.endswith("s"):
+            out.append(src_tok[:-1])
+        elif tag == "$TRANSFORM_SUFFIX_ADD_ES":
+            out.append(src_tok + "es")
+        elif tag == "$TRANSFORM_SUFFIX_DROP_ES" and src_tok.endswith("es"):
+            out.append(src_tok[:-2])
+        elif tag == "$TRANSFORM_PT_ADD_M":
+            out.append(src_tok + "m")
+        elif tag == "$TRANSFORM_PT_DROP_M" and src_tok.endswith("m"):
+            out.append(src_tok[:-1])
+        elif tag == "$TRANSFORM_PT_ADD_CRASIS":
+            done = False
+            for plain, crasis in PT_CRASIS_PAIRS:
+                if src_tok.lower() == plain:
+                    out.append(match_case(src_tok, crasis))
+                    done = True
+                    break
+            if not done:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_PT_DROP_CRASIS":
+            done = False
+            for plain, crasis in PT_CRASIS_PAIRS:
+                if src_tok.lower() == crasis:
+                    out.append(match_case(src_tok, plain))
+                    done = True
+                    break
+            if not done:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_PT_PLURAL_AO" and src_tok.lower().endswith("ão"):
+            out.append(match_case(src_tok, src_tok.lower()[:-2] + "ões"))
+        elif tag == "$TRANSFORM_PT_SINGULAR_AO" and src_tok.lower().endswith("ões"):
+            out.append(match_case(src_tok, src_tok.lower()[:-3] + "ão"))
+        elif tag == "$TRANSFORM_PT_PLURAL_L":
+            low = src_tok.lower()
+            replaced = False
+            for frm, to in (("al", "ais"), ("el", "eis"), ("ol", "ois"), ("ul", "uis")):
+                if low.endswith(frm):
+                    out.append(match_case(src_tok, low[:-2] + to))
+                    replaced = True
+                    break
+            if not replaced:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_PT_VERB_3PL":
+            low = src_tok.lower()
+            replaced = False
+            for frm, to in (("ou", "aram"), ("eu", "eram"), ("iu", "iram")):
+                if low.endswith(frm) and len(low) >= 5:
+                    out.append(match_case(src_tok, low[:-2] + to))
+                    replaced = True
+                    break
+            if not replaced:
+                out.append(src_tok)
+        else:
+            out.append(src_tok)
+    return out
+
+
+def extract_multi_pass_tags(
+    src_tokens: list[str], tgt_tokens: list[str], max_passes: int = 2
+) -> list[tuple[list[str], list[str]]]:
+    """Extracts up to `max_passes` iterative GECToR passes so 1->2 token splits (e.g. `apartir` -> `a partir`) are fully aligned."""
+    passes: list[tuple[list[str], list[str]]] = []
+    cur = list(src_tokens)
+    for _ in range(max(1, max_passes)):
+        tags = extract_single_pass_tags(cur, tgt_tokens)
+        if all(t == "$KEEP" for t in tags):
+            break
+        passes.append((cur, tags))
+        nxt = apply_tags_tokens(cur, tags)
+        if nxt == tgt_tokens or nxt == cur:
+            break
+        cur = nxt
+    return passes
+
+
+def corrupt_pt_pronouns_regency(tokens: list[str], rng: random.Random) -> bool:
+    candidates: list[tuple[int, str]] = []
+    for i in range(len(tokens) - 2):
+        w0, w1, w2 = tokens[i].lower(), tokens[i + 1].lower(), tokens[i + 2].lower()
+        if w0 in ("para", "pra") and w1 == "eu" and w2.isalpha() and len(w2) >= 4:
+            if w2.endswith(("ar", "er", "ir")) and w2 not in PT_NON_INFINITIVE_OR_R_NOUNS:
+                candidates.append((i + 1, match_case(tokens[i + 1], "mim")))
+        if w0 == "a" and w1 == "gente" and w2 in PT_A_GENTE_TO_1PL:
+            candidates.append((i + 2, match_case(tokens[i + 2], PT_A_GENTE_TO_1PL[w2])))
+        if w0 == "entre" and w1 == "mim" and w2 == "e":
+            candidates.append((i + 1, match_case(tokens[i + 1], "eu")))
+    for i in range(len(tokens) - 1):
+        w0, w1 = tokens[i].lower(), tokens[i + 1].lower()
+        if w0 == "meio" and w1 in PT_MEIA_FEM_ADJS:
+            candidates.append((i, match_case(tokens[i], "meia")))
+    if not candidates:
+        return False
+    idx, rep = rng.choice(candidates)
+    tokens[idx] = rep
+    return True
+
+
+def corrupt_pt_hard_spelling(tokens: list[str], rng: random.Random) -> bool:
+    candidates: list[tuple[int, str]] = []
+    for i, tok in enumerate(tokens):
+        low = tok.lower()
+        if low in PT_HARD_SPELLING_MAP:
+            candidates.append((i, match_case(tok, PT_HARD_SPELLING_MAP[low])))
+            continue
+        if len(low) >= 6 and tok.isalpha() and tok.islower():
+            if "mp" in low:
+                candidates.append((i, low.replace("mp", "np", 1)))
+            elif "mb" in low:
+                candidates.append((i, low.replace("mb", "nb", 1)))
+    if not candidates:
+        return False
+    idx, rep = rng.choice(candidates)
+    tokens[idx] = rep
+    return True
+
+
 def corrupt_pt_regencia_contraction(tokens: list[str], rng: random.Random) -> bool:
     idxs = [i for i, t in enumerate(tokens) if t.lower() in PT_CONTRACTION_SPLITS]
     if not idxs:
@@ -561,6 +778,8 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
                     "pt_verbal",
                     "pt_nominal",
                     "pt_crasis",
+                    "pt_pronouns",
+                    "pt_hard_spelling",
                     "pt_regencia",
                     "homophone",
                     "accent_or_article",
@@ -571,7 +790,7 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
                     "punct",
                     "drop_func",
                 ],
-                weights=[17, 16, 13, 10, 12, 10, 7, 6, 3, 2, 2, 2],
+                weights=[14, 13, 12, 12, 9, 7, 10, 10, 5, 10, 2, 1, 1, 2],
                 k=1,
             )[0]
         else:
@@ -592,6 +811,14 @@ def corrupt_sentence(clean: str, lang: str, rng: random.Random, max_ops: int = 2
         if op == "pt_crasis":
             if corrupt_pt_crasis(tokens, rng):
                 kinds.append("crasis")
+                continue
+        if op == "pt_pronouns":
+            if corrupt_pt_pronouns_regency(tokens, rng):
+                kinds.append("pronoun_case")
+                continue
+        if op == "pt_hard_spelling":
+            if corrupt_pt_hard_spelling(tokens, rng):
+                kinds.append("hard_spelling")
                 continue
         if op == "pt_regencia":
             if corrupt_pt_regencia_contraction(tokens, rng):
@@ -785,23 +1012,25 @@ def build_dataset(args: argparse.Namespace) -> None:
                 src_tokens = tokenize(corrupted)
                 if not src_tokens:
                     continue
-                tags = extract_single_pass_tags(src_tokens, tgt_tokens)
-                row = {
-                    "id": f"{args.lang}-{idx}-v{v}",
-                    "lang": args.lang,
-                    "split": split,
-                    "license": args.license,
-                    "src": corrupted,
-                    "tgt": clean,
-                    "tokens": src_tokens,
-                    "tags": tags,
-                    "error_kinds": kinds,
-                }
-                out_fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-                split_counts[split] += 1
+                passes = extract_multi_pass_tags(src_tokens, tgt_tokens, max_passes=args.iterative_passes)
+                for p_idx, (p_tokens, tags) in enumerate(passes):
+                    p_src = corrupted if p_idx == 0 else detokenize(p_tokens)
+                    row = {
+                        "id": f"{args.lang}-{idx}-v{v}" if p_idx == 0 else f"{args.lang}-{idx}-v{v}-p{p_idx + 1}",
+                        "lang": args.lang,
+                        "split": split,
+                        "license": args.license,
+                        "src": p_src,
+                        "tgt": clean,
+                        "tokens": p_tokens,
+                        "tags": tags,
+                        "error_kinds": kinds,
+                    }
+                    out_fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    split_counts[split] += 1
+                    total_rows += 1
                 for k in kinds:
                     error_counts[k] += 1
-                total_rows += 1
 
             if (idx + 1) % 50000 == 0:
                 print(
@@ -830,6 +1059,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-sentences", type=int, default=100_000, help="Maximum clean sentences to sample")
     p.add_argument("--variants", type=int, default=2, help="Corrupted variants per clean sentence")
     p.add_argument("--max-errors", type=int, default=2, help="Maximum synthetic errors per variant")
+    p.add_argument("--iterative-passes", type=int, default=2, help="Max alignment passes for 1->2 token splits (default: 2)")
     p.add_argument("--clean-keep-ratio", type=float, default=0.15, help="Fraction of clean $KEEP sentences")
     p.add_argument("--min-chars", type=int, default=18, help="Minimum sentence length in characters")
     p.add_argument("--max-chars", type=int, default=280, help="Maximum sentence length in characters")
