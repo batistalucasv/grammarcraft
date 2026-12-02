@@ -407,9 +407,45 @@ fn stats_measure(session: &mut Session, _params: &Value) -> CmdResult {
     Ok(stats_json(session.doc().stats()))
 }
 
+fn detect_auto_language(text: &str) -> &'static str {
+    let lower = text.to_lowercase();
+    let pt_chars = ['ç', 'ã', 'õ', 'ê', 'â', 'ô', 'à'];
+    let es_chars = ['ñ', '¿', '¡'];
+    let mut pt_score = lower.chars().filter(|c| pt_chars.contains(c)).count() * 2;
+    let mut es_score = lower.chars().filter(|c| es_chars.contains(c)).count() * 3;
+    for word in lower.split(|c: char| !c.is_alphabetic()) {
+        match word {
+            "não" | "nao" | "você" | "voce" | "para" | "com" | "mais" | "mas" | "anos"
+            | "ficou" | "vez" | "claro" | "obrigado" | "olá" | "hoje" | "tudo" | "bem"
+            | "projeto" | "documento" | "documentos" | "reunião" | "como" | "nós" | "estamos"
+            | "aqui" | "fazendo" | "oque" | "isso" | "esse" | "essa" | "muito" | "também"
+            | "então" | "quando" | "foram" | "ontem" | "tarde" | "enviados" => pt_score += 2,
+            "está" | "pero" | "porque" | "muy" | "años" | "gracias" | "hola" | "cambios"
+            | "conclusión" | "evaluación" | "hacia" | "afuera" => es_score += 2,
+            _ => {}
+        }
+    }
+    if pt_score > es_score && pt_score >= 2 {
+        "pt-BR"
+    } else if es_score > pt_score && es_score >= 2 {
+        "es-ES"
+    } else {
+        "en-US"
+    }
+}
+
 fn review_check(session: &mut Session, params: &Value) -> CmdResult {
     p::require_object_or_empty(params)?;
-    let lang_override = p::opt_str(params, "language")?;
+    let raw_lang = match p::opt_str(params, "language")? {
+        Some(v) => Some(v),
+        None => p::opt_str(params, "lang")?,
+    };
+    let lang_override = match raw_lang {
+        Some(v) if v.eq_ignore_ascii_case("auto") => {
+            Some(detect_auto_language(session.doc().text()))
+        }
+        other => other,
+    };
     let fast_only = params
         .get("fast_only")
         .and_then(Value::as_bool)
