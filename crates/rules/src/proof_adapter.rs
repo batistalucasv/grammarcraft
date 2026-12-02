@@ -102,6 +102,238 @@ fn is_accent_only_or_adjacent_transposition(word: &str, suggestion: &str) -> boo
     false
 }
 
+/// Sorted lowercase list of ubiquitous tech, software, product, and chat/internet
+/// loanwords used verbatim in everyday PT-BR/EN/ES writing that generic system
+/// dictionaries (Hunspell) flag with nonsensical suggestions (e.g. `discord -> discordá`,
+/// `launcher -> lanche`, `app -> apo`, `rust -> rus`).
+const COMMON_TECH_AND_CHAT_WORDS: &[&str] = &[
+    "adobe",
+    "afk",
+    "after",
+    "aftercraft",
+    "aka",
+    "android",
+    "api",
+    "app",
+    "apps",
+    "arch",
+    "artcraft",
+    "backend",
+    "backup",
+    "blender",
+    "bot",
+    "bots",
+    "branch",
+    "btw",
+    "bug",
+    "bugada",
+    "bugadas",
+    "bugado",
+    "bugados",
+    "bugs",
+    "cache",
+    "cadcraft",
+    "chat",
+    "chatgpt",
+    "chrome",
+    "claude",
+    "clean",
+    "cli",
+    "click",
+    "client",
+    "commit",
+    "commits",
+    "config",
+    "cpu",
+    "css",
+    "deploy",
+    "design",
+    "designer",
+    "dev",
+    "devs",
+    "discord",
+    "dm",
+    "docker",
+    "download",
+    "dpi",
+    "effectcraft",
+    "effects",
+    "fedora",
+    "feedback",
+    "feedbacks",
+    "figcraft",
+    "figma",
+    "filmcraft",
+    "firefox",
+    "fork",
+    "forks",
+    "fps",
+    "frame",
+    "frames",
+    "frontend",
+    "fullstack",
+    "fyi",
+    "gemini",
+    "gg",
+    "gguf",
+    "github",
+    "gitlab",
+    "godot",
+    "golang",
+    "google",
+    "gpu",
+    "grammarcraft",
+    "gui",
+    "hdd",
+    "hdr",
+    "hover",
+    "html",
+    "http",
+    "https",
+    "illustrator",
+    "imo",
+    "ios",
+    "issue",
+    "issues",
+    "javascript",
+    "jpg",
+    "json",
+    "kubernetes",
+    "lag",
+    "launcher",
+    "layer",
+    "layers",
+    "layout",
+    "lightcraft",
+    "lightroom",
+    "link",
+    "links",
+    "linux",
+    "llm",
+    "lmao",
+    "login",
+    "logout",
+    "lol",
+    "lumetri",
+    "macos",
+    "mcp",
+    "merge",
+    "mn",
+    "mod",
+    "mods",
+    "mp4",
+    "multicam",
+    "nn",
+    "notion",
+    "ocr",
+    "offline",
+    "ollama",
+    "online",
+    "onnx",
+    "open",
+    "openai",
+    "opengl",
+    "pc",
+    "pdf",
+    "pdfcraft",
+    "photocraft",
+    "photoshop",
+    "ping",
+    "pixel",
+    "pixels",
+    "plugin",
+    "plugins",
+    "pm",
+    "png",
+    "port",
+    "premiere",
+    "preset",
+    "presets",
+    "print",
+    "prompt",
+    "prompts",
+    "pull",
+    "push",
+    "python",
+    "ram",
+    "render",
+    "repo",
+    "repos",
+    "rgb",
+    "room",
+    "rs",
+    "rust",
+    "safari",
+    "script",
+    "scripts",
+    "scroll",
+    "sdk",
+    "server",
+    "setup",
+    "shader",
+    "shaders",
+    "slack",
+    "slm",
+    "source",
+    "spam",
+    "spelling",
+    "sql",
+    "srt",
+    "ssd",
+    "ssh",
+    "svg",
+    "tbh",
+    "tech",
+    "telegram",
+    "template",
+    "templates",
+    "timeline",
+    "token",
+    "tokens",
+    "toml",
+    "typescript",
+    "ubuntu",
+    "ui",
+    "unity",
+    "unreal",
+    "update",
+    "upgrade",
+    "upload",
+    "ux",
+    "vectorcraft",
+    "vpn",
+    "vps",
+    "vulkan",
+    "wasm",
+    "whatsapp",
+    "windows",
+    "wordcraft",
+    "yaml",
+    "youtube",
+];
+
+fn is_laughter_token(lower: &str) -> bool {
+    let len = lower.len();
+    if len < 3 || !lower.is_ascii() {
+        return false;
+    }
+    let bytes = lower.as_bytes();
+    let k_count = bytes.iter().filter(|&&b| b == b'k').count();
+    if k_count >= 3 && bytes.iter().all(|&b| matches!(b, b'k' | b'j')) {
+        return true;
+    }
+    if len >= 4
+        && bytes.contains(&b'h')
+        && bytes
+            .iter()
+            .all(|&b| matches!(b, b'h' | b'a' | b'e' | b'i' | b'u'))
+    {
+        return true;
+    }
+    let (pairs, rem) = bytes.as_chunks::<2>();
+    len >= 4 && rem.is_empty() && pairs.iter().all(|c| c == b"rs")
+}
+
 fn should_suppress_spelling_word(
     para_text: &str,
     start: usize,
@@ -110,6 +342,14 @@ fn should_suppress_spelling_word(
     lang: ProofLang,
 ) -> bool {
     if is_all_caps_word(word) || has_internal_uppercase(word) {
+        return true;
+    }
+    let lower = word.to_ascii_lowercase();
+    if COMMON_TECH_AND_CHAT_WORDS
+        .binary_search(&lower.as_str())
+        .is_ok()
+        || is_laughter_token(&lower)
+    {
         return true;
     }
     if !is_title_case(word) {
@@ -258,5 +498,33 @@ mod tests {
             &["relatório".to_owned()],
             ProofLang::Pt
         ));
+    }
+
+    #[test]
+    fn tech_allowlist_is_sorted_and_suppresses_chat_tech_and_laughter() {
+        for win in COMMON_TECH_AND_CHAT_WORDS.windows(2) {
+            assert!(
+                win[0] < win[1],
+                "COMMON_TECH_AND_CHAT_WORDS must be sorted: `{}` >= `{}`",
+                win[0],
+                win[1]
+            );
+        }
+        let s = "no discord o launcher do app com plugins em rust está bugado kkkkk ahhaa rs";
+        for word in [
+            "discord", "launcher", "app", "plugins", "rust", "bugado", "kkkkk", "ahhaa", "rs",
+        ] {
+            let start = s.find(word).expect("word present");
+            assert!(
+                should_suppress_spelling_word(
+                    s,
+                    start,
+                    word,
+                    &["lanche".to_owned()],
+                    ProofLang::Pt
+                ),
+                "expected `{word}` to be suppressed"
+            );
+        }
     }
 }

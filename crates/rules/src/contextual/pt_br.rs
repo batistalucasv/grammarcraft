@@ -1338,6 +1338,34 @@ pub(super) const PT_PATTERNS: &[ContextualPattern] = &[
         title: "Confusão em vez de / ao invés de",
         explanation: "A forma correta da locução é `em vez de` (com `z`).",
     },
+    ContextualPattern {
+        needle: "desde de",
+        target_sub: "desde de",
+        replacement: "desde",
+        title: "Preposição duplicada",
+        explanation: "Use apenas `desde` (sem repetir `de`).",
+    },
+    ContextualPattern {
+        needle: "muita calor",
+        target_sub: "muita calor",
+        replacement: "muito calor",
+        title: "Concordância nominal",
+        explanation: "`Calor` é substantivo masculino; use `muito calor`.",
+    },
+    ContextualPattern {
+        needle: "um brecha",
+        target_sub: "um brecha",
+        replacement: "uma brecha",
+        title: "Concordância nominal",
+        explanation: "`Brecha` é substantivo feminino; use `uma brecha`.",
+    },
+    ContextualPattern {
+        needle: "reinstalar novamente",
+        target_sub: "reinstalar novamente",
+        replacement: "reinstalar",
+        title: "Pleonasmo",
+        explanation: "`Reinstalar` já indica repetição; `novamente` é redundante.",
+    },
 ];
 
 const PT_AGENTE_DETERMINERS: &[&str] = &[
