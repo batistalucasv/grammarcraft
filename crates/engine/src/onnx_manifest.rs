@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::CmdError;
 use crate::ai::{MAX_RTEN_MODEL_BYTES, normalize_sha256_hex, verify_weights_sha256};
+
+pub const MAX_ONNX_MODEL_BYTES: u64 = MAX_RTEN_MODEL_BYTES;
 
 const PERMISSIVE_SPDX_ALLOWLIST: &[&str] = &[
     "MIT",
@@ -81,6 +83,37 @@ impl LocalModelProfile {
     }
 }
 
+/// Single file entry within a multi-file ONNX specialist bundle (e.g. `gector_meta.json`,
+/// `vocab.txt`, and `*-int8.onnx`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnnxBundleFile {
+    pub filename: String,
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+impl OnnxBundleFile {
+    /// Validate safe filename, HTTPS URL, 64-char hex SHA-256, and bounded byte size.
+    pub fn validate(&self, model_id: &str) -> Result<(), CmdError> {
+        validate_safe_segment(&self.filename, "ONNX bundle filename")?;
+        if !self.url.starts_with("https://") || self.url.len() <= "https://".len() {
+            return Err(CmdError::Params(format!(
+                "ONNX bundle file `{}` for `{model_id}` url must use https://",
+                self.filename
+            )));
+        }
+        let _ = normalize_sha256_hex(&self.sha256)?;
+        if self.size_bytes == 0 || self.size_bytes > MAX_ONNX_MODEL_BYTES {
+            return Err(CmdError::Params(format!(
+                "ONNX bundle file `{}` for `{model_id}` size_bytes must be between 1 and {MAX_ONNX_MODEL_BYTES}",
+                self.filename
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Permissive open ONNX model specification for on-demand `RtenTextModelRunner` installation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnnxModelSpec {
@@ -94,10 +127,31 @@ pub struct OnnxModelSpec {
     pub size_bytes: u64,
     pub filename: String,
     pub rten_compat: String,
+    #[serde(default)]
+    pub bundle_files: Vec<OnnxBundleFile>,
+    #[serde(default)]
+    pub slot: Option<String>,
 }
 
 impl OnnxModelSpec {
-    /// Validate required metadata, permissive SPDX license, SHA-256 hex digest, size bound, and safe filename.
+    /// Returns `true` when this entry describes a multi-file specialist bundle.
+    pub fn is_bundle(&self) -> bool {
+        !self.bundle_files.is_empty()
+    }
+
+    /// Total declared byte size across either the single ONNX file or all bundle files.
+    pub fn total_size_bytes(&self) -> u64 {
+        if self.bundle_files.is_empty() {
+            self.size_bytes
+        } else {
+            self.bundle_files
+                .iter()
+                .fold(0u64, |acc, file| acc.saturating_add(file.size_bytes))
+        }
+    }
+
+    /// Validate required metadata, permissive SPDX license, SHA-256 hex digest, size bound,
+    /// safe filename, optional slot, and any multi-file bundle entries.
     pub fn validate(&self) -> Result<(), CmdError> {
         if self.id.trim().is_empty()
             || self.label.trim().is_empty()
@@ -110,11 +164,12 @@ impl OnnxModelSpec {
                     .to_owned(),
             ));
         }
+        validate_safe_segment(&self.id, "ONNX model id")?;
         validate_permissive_spdx(&self.spdx_license)?;
         let _ = normalize_sha256_hex(&self.sha256)?;
-        if self.size_bytes == 0 || self.size_bytes > MAX_RTEN_MODEL_BYTES {
+        if self.size_bytes == 0 || self.size_bytes > MAX_ONNX_MODEL_BYTES {
             return Err(CmdError::Params(format!(
-                "ONNX model `{}` size_bytes must be between 1 and {MAX_RTEN_MODEL_BYTES}",
+                "ONNX model `{}` size_bytes must be between 1 and {MAX_ONNX_MODEL_BYTES}",
                 self.id
             )));
         }
@@ -125,8 +180,26 @@ impl OnnxModelSpec {
                 self.id
             )));
         }
+        validate_bundle_files(&self.id, &self.bundle_files)?;
+        if let Some(slot) = &self.slot {
+            validate_safe_segment(slot, "ONNX model slot")?;
+        }
         Ok(())
     }
+}
+
+fn validate_bundle_files(model_id: &str, files: &[OnnxBundleFile]) -> Result<(), CmdError> {
+    let mut seen = BTreeSet::new();
+    for file in files {
+        file.validate(model_id)?;
+        if !seen.insert(file.filename.as_str()) {
+            return Err(CmdError::Params(format!(
+                "ONNX model `{model_id}` has duplicate bundle filename `{}`",
+                file.filename
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Curated manifest of permissive open ONNX models compatible with `rten`.
@@ -146,20 +219,11 @@ impl OnnxModelManifest {
     pub fn builtin() -> Self {
         Self {
             schema_version: 1,
-            models: vec![OnnxModelSpec {
-                id: "grammar-rten-gec-tiny".to_owned(),
-                label: "GrammarCraft Tiny Proofing ONNX".to_owned(),
-                task: "text.complete".to_owned(),
-                version: "0.1.0".to_owned(),
-                spdx_license: "Apache-2.0".to_owned(),
-                source_url:
-                    "https://models.storytold.org/grammarcraft/grammar-rten-gec-tiny-0.1.0.onnx"
-                        .to_owned(),
-                sha256: BUILTIN_RTEN_MICRO_ONNX_SHA256.to_owned(),
-                size_bytes: 84,
-                filename: "grammar-rten-gec-tiny.onnx".to_owned(),
-                rten_compat: "0.28".to_owned(),
-            }],
+            models: vec![
+                builtin_rten_gec_tiny_spec(),
+                builtin_gector_pt_br_v4_distill_spec(),
+                builtin_gector_en_us_spec(),
+            ],
         }
     }
 
@@ -238,6 +302,11 @@ pub struct InstalledOnnxModel {
     pub size_bytes: u64,
     pub cached: bool,
     pub engine: String,
+    pub verified: bool,
+    #[serde(default)]
+    pub installed_files: Vec<String>,
+    #[serde(default)]
+    pub slot: Option<String>,
 }
 
 /// Pluggable download transport for on-demand ONNX weights.
@@ -249,16 +318,33 @@ pub trait ModelTransport: Send + Sync + std::fmt::Debug {
         config: &ModelDownloadConfig,
         progress: &mut dyn FnMut(SetupProgress),
     ) -> Result<(), CmdError>;
+
+    fn fetch_bundle_file_to_temp(
+        &self,
+        spec: &OnnxModelSpec,
+        file: &OnnxBundleFile,
+        dest_part: &Path,
+        config: &ModelDownloadConfig,
+        progress: &mut dyn FnMut(SetupProgress),
+    ) -> Result<(), CmdError> {
+        let mut file_spec = spec.clone();
+        file_spec.source_url = file.url.clone();
+        file_spec.sha256 = file.sha256.clone();
+        file_spec.size_bytes = file.size_bytes;
+        file_spec.filename = file.filename.clone();
+        self.fetch_to_temp(&file_spec, dest_part, config, progress)
+    }
 }
 
 /// Live HTTPS transport backed by `ureq` with strict size caps and `ModelDownloadConfig` timeouts.
 #[derive(Debug, Default)]
 pub struct HttpModelTransport;
 
-impl ModelTransport for HttpModelTransport {
-    fn fetch_to_temp(
-        &self,
-        spec: &OnnxModelSpec,
+impl HttpModelTransport {
+    fn fetch_url_to_temp(
+        url: &str,
+        label: &str,
+        expected_size: u64,
         dest_part: &Path,
         config: &ModelDownloadConfig,
         progress: &mut dyn FnMut(SetupProgress),
@@ -270,21 +356,56 @@ impl ModelTransport for HttpModelTransport {
             .build()
             .new_agent();
 
-        let mut response = agent.get(&spec.source_url).call().map_err(|err| {
-            CmdError::Failed(format!(
-                "failed fetching ONNX weights for `{}`: {err}",
-                spec.id
-            ))
+        let mut response = agent.get(url).call().map_err(|err| {
+            CmdError::Failed(format!("failed fetching ONNX weights for `{label}`: {err}"))
         })?;
 
-        let mut reader = response.body_mut().as_reader().take(spec.size_bytes + 1);
+        let mut reader = response.body_mut().as_reader().take(expected_size + 1);
         let mut out = std::fs::File::create(dest_part).map_err(|err| {
             CmdError::Failed(format!(
                 "failed creating temp weights `{}`: {err}",
                 dest_part.display()
             ))
         })?;
-        copy_bounded(&mut reader, &mut out, spec.size_bytes, progress)
+        copy_bounded(&mut reader, &mut out, expected_size, progress)
+    }
+}
+
+impl ModelTransport for HttpModelTransport {
+    fn fetch_to_temp(
+        &self,
+        spec: &OnnxModelSpec,
+        dest_part: &Path,
+        config: &ModelDownloadConfig,
+        progress: &mut dyn FnMut(SetupProgress),
+    ) -> Result<(), CmdError> {
+        Self::fetch_url_to_temp(
+            &spec.source_url,
+            &spec.id,
+            spec.size_bytes,
+            dest_part,
+            config,
+            progress,
+        )
+    }
+
+    fn fetch_bundle_file_to_temp(
+        &self,
+        spec: &OnnxModelSpec,
+        file: &OnnxBundleFile,
+        dest_part: &Path,
+        config: &ModelDownloadConfig,
+        progress: &mut dyn FnMut(SetupProgress),
+    ) -> Result<(), CmdError> {
+        let label = format!("{}/{}", spec.id, file.filename);
+        Self::fetch_url_to_temp(
+            &file.url,
+            &label,
+            file.size_bytes,
+            dest_part,
+            config,
+            progress,
+        )
     }
 }
 
@@ -312,17 +433,24 @@ impl MockModelTransport {
         }
     }
 
+    pub fn insert_bundle_file_bytes(&self, model_id: &str, filename: &str, bytes: Vec<u8>) {
+        self.insert_bytes(&format!("{model_id}/{filename}"), bytes);
+    }
+
+    pub fn insert_bundle_file_error(&self, model_id: &str, filename: &str, err: impl Into<String>) {
+        self.insert_error(&format!("{model_id}/{filename}"), err);
+    }
+
     pub fn fetch_count(&self) -> usize {
         self.fetch_count.lock().map_or(0, |guard| *guard)
     }
-}
 
-impl ModelTransport for MockModelTransport {
-    fn fetch_to_temp(
+    fn write_mock_payload(
         &self,
-        spec: &OnnxModelSpec,
+        keys: &[&str],
+        label: &str,
+        expected_size: u64,
         dest_part: &Path,
-        _config: &ModelDownloadConfig,
         progress: &mut dyn FnMut(SetupProgress),
     ) -> Result<(), CmdError> {
         if let Ok(mut count) = self.fetch_count.lock() {
@@ -333,13 +461,13 @@ impl ModelTransport for MockModelTransport {
                 .payloads
                 .lock()
                 .map_err(|_| CmdError::Failed("mock transport lock poisoned".to_owned()))?;
-            match guard.get(&spec.id) {
+            let found = keys.iter().find_map(|key| guard.get(*key));
+            match found {
                 Some(Ok(bytes)) => bytes.clone(),
                 Some(Err(msg)) => return Err(CmdError::Failed(msg.clone())),
                 None => {
                     return Err(CmdError::Failed(format!(
-                        "no mock ONNX payload configured for `{}`",
-                        spec.id
+                        "no mock ONNX payload configured for `{label}`"
                     )));
                 }
             }
@@ -351,7 +479,47 @@ impl ModelTransport for MockModelTransport {
                 dest_part.display()
             ))
         })?;
-        copy_bounded(&mut cursor, &mut out, spec.size_bytes, progress)
+        copy_bounded(&mut cursor, &mut out, expected_size, progress)
+    }
+}
+
+impl ModelTransport for MockModelTransport {
+    fn fetch_to_temp(
+        &self,
+        spec: &OnnxModelSpec,
+        dest_part: &Path,
+        _config: &ModelDownloadConfig,
+        progress: &mut dyn FnMut(SetupProgress),
+    ) -> Result<(), CmdError> {
+        self.write_mock_payload(
+            &[spec.id.as_str()],
+            &spec.id,
+            spec.size_bytes,
+            dest_part,
+            progress,
+        )
+    }
+
+    fn fetch_bundle_file_to_temp(
+        &self,
+        spec: &OnnxModelSpec,
+        file: &OnnxBundleFile,
+        dest_part: &Path,
+        _config: &ModelDownloadConfig,
+        progress: &mut dyn FnMut(SetupProgress),
+    ) -> Result<(), CmdError> {
+        let composite = format!("{}/{}", spec.id, file.filename);
+        self.write_mock_payload(
+            &[
+                composite.as_str(),
+                file.url.as_str(),
+                file.filename.as_str(),
+            ],
+            &composite,
+            file.size_bytes,
+            dest_part,
+            progress,
+        )
     }
 }
 
@@ -391,16 +559,35 @@ pub(crate) fn default_download_config() -> ModelDownloadConfig {
     }
 }
 
-pub(crate) fn is_cached_and_verified(cache_path: &Path, spec: &OnnxModelSpec) -> bool {
-    let Ok(expected_sha) = normalize_sha256_hex(&spec.sha256) else {
+pub(crate) fn is_file_cached_and_verified(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> bool {
+    let Ok(expected_sha) = normalize_sha256_hex(expected_sha256) else {
         return false;
     };
-    let Ok(meta) = std::fs::metadata(cache_path) else {
+    let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
     meta.is_file()
-        && meta.len() == spec.size_bytes
-        && verify_weights_sha256(cache_path, &expected_sha).is_ok()
+        && meta.len() == expected_size
+        && verify_weights_sha256(path, &expected_sha).is_ok()
+}
+
+pub(crate) fn is_cached_and_verified(cache_path: &Path, spec: &OnnxModelSpec) -> bool {
+    is_file_cached_and_verified(cache_path, spec.size_bytes, &spec.sha256)
+}
+
+pub(crate) fn is_bundle_cached_and_verified(bundle_dir: &Path, spec: &OnnxModelSpec) -> bool {
+    !spec.bundle_files.is_empty()
+        && spec.bundle_files.iter().all(|file| {
+            is_file_cached_and_verified(
+                &bundle_dir.join(&file.filename),
+                file.size_bytes,
+                &file.sha256,
+            )
+        })
 }
 
 pub(crate) fn download_and_verify_to_cache(
@@ -445,9 +632,198 @@ pub(crate) fn download_and_verify_to_cache(
     verify_res.map(|()| expected_sha)
 }
 
-fn verify_part_and_promote(
+pub(crate) fn download_and_verify_bundle_to_cache(
+    spec: &OnnxModelSpec,
+    bundle_dir: &Path,
+    transport: &Arc<dyn ModelTransport>,
+) -> Result<(), CmdError> {
+    std::fs::create_dir_all(bundle_dir).map_err(|err| {
+        CmdError::Failed(format!(
+            "failed to create model bundle directory `{}`: {err}",
+            bundle_dir.display()
+        ))
+    })?;
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for file in &spec.bundle_files {
+        let final_path = bundle_dir.join(&file.filename);
+        if is_file_cached_and_verified(&final_path, file.size_bytes, &file.sha256) {
+            continue;
+        }
+        match stage_and_verify_bundle_file(spec, file, bundle_dir, transport) {
+            Ok(part_path) => staged.push((part_path, final_path)),
+            Err(err) => {
+                cleanup_staged_parts(&staged, bundle_dir);
+                return Err(err);
+            }
+        }
+    }
+    for (part_path, final_path) in &staged {
+        if let Err(err) = promote_part_file(part_path, final_path) {
+            cleanup_staged_parts(&staged, bundle_dir);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn stage_and_verify_bundle_file(
+    spec: &OnnxModelSpec,
+    file: &OnnxBundleFile,
+    bundle_dir: &Path,
+    transport: &Arc<dyn ModelTransport>,
+) -> Result<PathBuf, CmdError> {
+    let expected_sha = normalize_sha256_hex(&file.sha256)?;
+    let part_path = bundle_dir.join(format!("{}.part.{}", file.filename, std::process::id()));
+    let _ = std::fs::remove_file(&part_path);
+
+    let mut last_progress = SetupProgress {
+        phase: SetupPhase::Downloading,
+        done: 0,
+        total: file.size_bytes,
+    };
+    let fetch_res = transport.fetch_bundle_file_to_temp(
+        spec,
+        file,
+        &part_path,
+        &default_download_config(),
+        &mut |progress| {
+            last_progress = progress;
+        },
+    );
+    if let Err(err) = fetch_res {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(err);
+    }
+    if let Err(err) = verify_part_file(&part_path, file.size_bytes, &expected_sha) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(err);
+    }
+    Ok(part_path)
+}
+
+fn cleanup_staged_parts(staged: &[(PathBuf, PathBuf)], bundle_dir: &Path) {
+    for (part_path, _) in staged {
+        let _ = std::fs::remove_file(part_path);
+    }
+    let _ = std::fs::remove_dir(bundle_dir);
+}
+
+pub(crate) fn update_bundle_slot(
+    models_root: &Path,
+    slot: &str,
+    target_bundle_dir: &Path,
+) -> Result<(), CmdError> {
+    validate_safe_segment(slot, "ONNX model slot")?;
+    std::fs::create_dir_all(models_root).map_err(|err| {
+        CmdError::Failed(format!(
+            "failed to create models root `{}`: {err}",
+            models_root.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        update_bundle_slot_unix(models_root, slot, target_bundle_dir)
+    }
+    #[cfg(not(unix))]
+    {
+        update_bundle_slot_copy(models_root, slot, target_bundle_dir)
+    }
+}
+
+#[cfg(unix)]
+fn update_bundle_slot_unix(
+    models_root: &Path,
+    slot: &str,
+    target_bundle_dir: &Path,
+) -> Result<(), CmdError> {
+    let slot_path = models_root.join(slot);
+    let tmp_link = models_root.join(format!(".{slot}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_link);
+    let target = target_bundle_dir
+        .file_name()
+        .map(Path::new)
+        .unwrap_or(target_bundle_dir);
+    std::os::unix::fs::symlink(target, &tmp_link).map_err(|err| {
+        CmdError::Failed(format!(
+            "failed to create slot symlink `{}` -> `{}`: {err}",
+            tmp_link.display(),
+            target.display()
+        ))
+    })?;
+    if let Ok(meta) = std::fs::symlink_metadata(&slot_path)
+        && meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        std::fs::remove_dir_all(&slot_path).map_err(|err| {
+            let _ = std::fs::remove_file(&tmp_link);
+            CmdError::Failed(format!(
+                "failed to replace existing slot directory `{}`: {err}",
+                slot_path.display()
+            ))
+        })?;
+    }
+    std::fs::rename(&tmp_link, &slot_path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp_link);
+        CmdError::Failed(format!(
+            "failed to activate model slot `{}`: {err}",
+            slot_path.display()
+        ))
+    })
+}
+
+#[cfg(not(unix))]
+fn update_bundle_slot_copy(
+    models_root: &Path,
+    slot: &str,
+    target_bundle_dir: &Path,
+) -> Result<(), CmdError> {
+    let slot_path = models_root.join(slot);
+    let tmp_dir = models_root.join(format!(".{slot}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|err| {
+        CmdError::Failed(format!(
+            "failed to create staging slot dir `{}`: {err}",
+            tmp_dir.display()
+        ))
+    })?;
+    let entries = std::fs::read_dir(target_bundle_dir).map_err(|err| {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        CmdError::Failed(format!(
+            "failed to read bundle dir `{}`: {err}",
+            target_bundle_dir.display()
+        ))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            CmdError::Failed(format!("failed reading bundle entry: {err}"))
+        })?;
+        let src = entry.path();
+        if src.is_file() {
+            let dst = tmp_dir.join(entry.file_name());
+            std::fs::copy(&src, &dst).map_err(|err| {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                CmdError::Failed(format!(
+                    "failed copying `{}` into slot staging: {err}",
+                    src.display()
+                ))
+            })?;
+        }
+    }
+    if slot_path.exists() {
+        let _ = std::fs::remove_dir_all(&slot_path);
+    }
+    std::fs::rename(&tmp_dir, &slot_path).map_err(|err| {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        CmdError::Failed(format!(
+            "failed to activate model slot `{}`: {err}",
+            slot_path.display()
+        ))
+    })
+}
+
+fn verify_part_file(
     part_path: &Path,
-    cache_path: &Path,
     expected_size: u64,
     expected_sha: &str,
 ) -> Result<(), CmdError> {
@@ -463,13 +839,30 @@ fn verify_part_and_promote(
             meta.len()
         )));
     }
-    verify_weights_sha256(part_path, expected_sha)?;
+    verify_weights_sha256(part_path, expected_sha)
+}
+
+fn promote_part_file(part_path: &Path, cache_path: &Path) -> Result<(), CmdError> {
+    #[cfg(windows)]
+    if cache_path.exists() {
+        let _ = std::fs::remove_file(cache_path);
+    }
     std::fs::rename(part_path, cache_path).map_err(|err| {
         CmdError::Failed(format!(
             "failed to move verified weights into `{}`: {err}",
             cache_path.display()
         ))
     })
+}
+
+fn verify_part_and_promote(
+    part_path: &Path,
+    cache_path: &Path,
+    expected_size: u64,
+    expected_sha: &str,
+) -> Result<(), CmdError> {
+    verify_part_file(part_path, expected_size, expected_sha)?;
+    promote_part_file(part_path, cache_path)
 }
 
 fn copy_bounded(
@@ -522,12 +915,31 @@ pub(crate) fn validate_permissive_spdx(raw: &str) -> Result<(), CmdError> {
     )))
 }
 
+fn validate_safe_segment(raw: &str, kind: &str) -> Result<(), CmdError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed != raw
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return Err(CmdError::Params(format!(
+            "{kind} `{raw}` must be a safe single path segment"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_model_filename(filename: &str) -> Result<(), CmdError> {
     let trimmed = filename.trim();
     if trimmed.is_empty()
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || trimmed.contains('\0')
         || !trimmed.ends_with(".onnx")
     {
         return Err(CmdError::Params(format!(
@@ -535,4 +947,264 @@ fn validate_model_filename(filename: &str) -> Result<(), CmdError> {
         )));
     }
     Ok(())
+}
+
+fn builtin_rten_gec_tiny_spec() -> OnnxModelSpec {
+    OnnxModelSpec {
+        id: "grammar-rten-gec-tiny".to_owned(),
+        label: "GrammarCraft Tiny Proofing ONNX".to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.1.0".to_owned(),
+        spdx_license: "Apache-2.0".to_owned(),
+        source_url: "https://models.storytold.org/grammarcraft/grammar-rten-gec-tiny-0.1.0.onnx"
+            .to_owned(),
+        sha256: BUILTIN_RTEN_MICRO_ONNX_SHA256.to_owned(),
+        size_bytes: 84,
+        filename: "grammar-rten-gec-tiny.onnx".to_owned(),
+        rten_compat: "0.28".to_owned(),
+        bundle_files: Vec::new(),
+        slot: None,
+    }
+}
+
+fn builtin_gector_pt_br_v4_distill_spec() -> OnnxModelSpec {
+    const BASE: &str =
+        "https://models.storytold.org/grammarcraft/grammarcraft-gector-pt-br-v4-distill-int8";
+    const ONNX_FILENAME: &str = "grammarcraft-gector-pt-br-v4-distill-int8.onnx";
+    const ONNX_SHA256: &str = "62f11fb6e3623666b5594a3c3f4b3a67af46239a8506533a8012ae3f3621769f";
+    const ONNX_SIZE: u64 = 146_418_447;
+
+    OnnxModelSpec {
+        id: "grammarcraft-gector-pt-br-v4-distill-int8".to_owned(),
+        label: "GrammarCraft GECToR pt-BR v4 Distill INT8 (neuralmind/bert-base-portuguese-cased)"
+            .to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.4.0".to_owned(),
+        spdx_license: "MIT".to_owned(),
+        source_url: format!("{BASE}/{ONNX_FILENAME}"),
+        sha256: ONNX_SHA256.to_owned(),
+        size_bytes: ONNX_SIZE,
+        filename: ONNX_FILENAME.to_owned(),
+        rten_compat: "0.28".to_owned(),
+        bundle_files: vec![
+            OnnxBundleFile {
+                filename: "gector_meta.json".to_owned(),
+                url: format!("{BASE}/gector_meta.json"),
+                sha256: "b7376f513ac34bbb33e996e60e37b6641292ae32856a5e736df2171f2d052141"
+                    .to_owned(),
+                size_bytes: 303_694,
+            },
+            OnnxBundleFile {
+                filename: "vocab.txt".to_owned(),
+                url: format!("{BASE}/vocab.txt"),
+                sha256: "69c28584c67a0e5018f85ca734aa272cc38e26b5dd0d33fffa28059299f21707"
+                    .to_owned(),
+                size_bytes: 209_528,
+            },
+            OnnxBundleFile {
+                filename: ONNX_FILENAME.to_owned(),
+                url: format!("{BASE}/{ONNX_FILENAME}"),
+                sha256: ONNX_SHA256.to_owned(),
+                size_bytes: ONNX_SIZE,
+            },
+        ],
+        slot: Some("active-pt-br".to_owned()),
+    }
+}
+
+fn builtin_gector_en_us_spec() -> OnnxModelSpec {
+    const BASE: &str = "https://models.storytold.org/grammarcraft/grammarcraft-gector-en-us-int8";
+    const ONNX_FILENAME: &str = "grammarcraft-gector-en-us-int8.onnx";
+    const ONNX_SHA256: &str = "0fd1f7c86d15a0ea298f3df58ed8f46ac99dcff4cf95eb4d7e9d382c2bc90e0b";
+    const ONNX_SIZE: u64 = 68_213_952;
+
+    OnnxModelSpec {
+        id: "grammarcraft-gector-en-us-int8".to_owned(),
+        label: "GrammarCraft GECToR en-US INT8 (distilbert-base-cased)".to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.1.0".to_owned(),
+        spdx_license: "MIT".to_owned(),
+        source_url: format!("{BASE}/{ONNX_FILENAME}"),
+        sha256: ONNX_SHA256.to_owned(),
+        size_bytes: ONNX_SIZE,
+        filename: ONNX_FILENAME.to_owned(),
+        rten_compat: "0.28".to_owned(),
+        bundle_files: vec![
+            OnnxBundleFile {
+                filename: "gector_meta.json".to_owned(),
+                url: format!("{BASE}/gector_meta.json"),
+                sha256: "1f3ee229f04a027d69f453046233a61c3ab72f0b4a8e530328b26052ae448931"
+                    .to_owned(),
+                size_bytes: 82_348,
+            },
+            OnnxBundleFile {
+                filename: "vocab.txt".to_owned(),
+                url: format!("{BASE}/vocab.txt"),
+                sha256: "eeaa9875b23b04b4c54ef759d03db9d1ba1554838f8fb26c5d96fa551df93d02"
+                    .to_owned(),
+                size_bytes: 213_450,
+            },
+            OnnxBundleFile {
+                filename: ONNX_FILENAME.to_owned(),
+                url: format!("{BASE}/{ONNX_FILENAME}"),
+                sha256: ONNX_SHA256.to_owned(),
+                size_bytes: ONNX_SIZE,
+            },
+        ],
+        slot: Some("active-en-us".to_owned()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::{MAX_ONNX_MODEL_BYTES, OnnxBundleFile, OnnxModelManifest, OnnxModelSpec};
+
+    fn sample_bundle_spec() -> OnnxModelSpec {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        OnnxModelSpec {
+            id: "sample-gector-pt-br".to_owned(),
+            label: "Sample Specialist".to_owned(),
+            task: "text.complete".to_owned(),
+            version: "1.0.0".to_owned(),
+            spdx_license: "MIT".to_owned(),
+            source_url: "https://models.storytold.org/sample/model-int8.onnx".to_owned(),
+            sha256: sha.to_owned(),
+            size_bytes: 128,
+            filename: "model-int8.onnx".to_owned(),
+            rten_compat: "0.28".to_owned(),
+            bundle_files: vec![
+                OnnxBundleFile {
+                    filename: "gector_meta.json".to_owned(),
+                    url: "https://models.storytold.org/sample/gector_meta.json".to_owned(),
+                    sha256: sha.to_owned(),
+                    size_bytes: 64,
+                },
+                OnnxBundleFile {
+                    filename: "vocab.txt".to_owned(),
+                    url: "https://models.storytold.org/sample/vocab.txt".to_owned(),
+                    sha256: sha.to_owned(),
+                    size_bytes: 32,
+                },
+                OnnxBundleFile {
+                    filename: "model-int8.onnx".to_owned(),
+                    url: "https://models.storytold.org/sample/model-int8.onnx".to_owned(),
+                    sha256: sha.to_owned(),
+                    size_bytes: 128,
+                },
+            ],
+            slot: Some("active-pt-br".to_owned()),
+        }
+    }
+
+    #[test]
+    fn builtin_manifest_is_valid_and_contains_tiny_plus_specialists() {
+        let manifest = OnnxModelManifest::builtin();
+        manifest.validate().expect("builtin manifest must validate");
+        assert_eq!(manifest.models.len(), 3);
+        assert_eq!(manifest.models[0].id, "grammar-rten-gec-tiny");
+        assert!(manifest.models[0].bundle_files.is_empty());
+        assert_eq!(manifest.models[0].slot, None);
+
+        let pt = manifest
+            .find("grammarcraft-gector-pt-br-v4-distill-int8")
+            .expect("pt-br specialist present");
+        assert_eq!(pt.slot.as_deref(), Some("active-pt-br"));
+        assert_eq!(pt.spdx_license, "MIT");
+        assert_eq!(pt.bundle_files.len(), 3);
+
+        let en = manifest
+            .find("grammarcraft-gector-en-us-int8")
+            .expect("en-us specialist present");
+        assert_eq!(en.slot.as_deref(), Some("active-en-us"));
+        assert_eq!(en.spdx_license, "MIT");
+        assert_eq!(en.bundle_files.len(), 3);
+    }
+
+    #[test]
+    fn multi_file_spec_json_roundtrip_and_backward_compat_defaults() {
+        let spec = sample_bundle_spec();
+        spec.validate().expect("sample bundle spec must validate");
+        let manifest = OnnxModelManifest {
+            schema_version: 1,
+            models: vec![spec.clone()],
+        };
+        let encoded = serde_json::to_string(&manifest).expect("serialize manifest");
+        let decoded = OnnxModelManifest::from_json(&encoded).expect("roundtrip manifest");
+        assert_eq!(decoded, manifest);
+
+        // Legacy JSON omitting `bundle_files` and `slot` must deserialize cleanly.
+        let legacy = r#"{
+            "schema_version": 1,
+            "models": [{
+                "id": "legacy-tiny",
+                "label": "Legacy Tiny",
+                "task": "text.complete",
+                "version": "0.1.0",
+                "spdx_license": "MIT",
+                "source_url": "https://models.storytold.org/legacy.onnx",
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "size_bytes": 64,
+                "filename": "legacy.onnx",
+                "rten_compat": "0.28"
+            }]
+        }"#;
+        let parsed = OnnxModelManifest::from_json(legacy).expect("legacy manifest parses");
+        assert!(parsed.models[0].bundle_files.is_empty());
+        assert_eq!(parsed.models[0].slot, None);
+    }
+
+    #[test]
+    fn multi_file_spec_validation_rejects_malformed_bundle_and_slot_fields() {
+        // Bad SHA-256
+        let mut bad_sha = sample_bundle_spec();
+        bad_sha.bundle_files[0].sha256 = "not-a-sha256".to_owned();
+        assert!(bad_sha.validate().is_err());
+
+        // Path traversal filename
+        for bad_name in [
+            "../escape.json",
+            "sub/meta.json",
+            r"sub\meta.json",
+            "..",
+            ".",
+        ] {
+            let mut bad_file = sample_bundle_spec();
+            bad_file.bundle_files[0].filename = bad_name.to_owned();
+            assert!(
+                bad_file.validate().is_err(),
+                "filename `{bad_name}` must be rejected"
+            );
+        }
+
+        // Duplicate filename
+        let mut dup = sample_bundle_spec();
+        let clone_first = dup.bundle_files[0].clone();
+        dup.bundle_files.push(clone_first);
+        assert!(dup.validate().is_err());
+
+        // Non-HTTPS URL
+        let mut http_url = sample_bundle_spec();
+        http_url.bundle_files[1].url = "http://models.storytold.org/sample/vocab.txt".to_owned();
+        assert!(http_url.validate().is_err());
+
+        // Size bounds (0 or > MAX_ONNX_MODEL_BYTES)
+        let mut zero_size = sample_bundle_spec();
+        zero_size.bundle_files[0].size_bytes = 0;
+        assert!(zero_size.validate().is_err());
+
+        let mut oversize = sample_bundle_spec();
+        oversize.bundle_files[2].size_bytes = MAX_ONNX_MODEL_BYTES + 1;
+        assert!(oversize.validate().is_err());
+
+        // Bad slot values
+        for bad_slot in ["", "  ", "../active-pt-br", "a/b", r"a\b", "..", "."] {
+            let mut bad = sample_bundle_spec();
+            bad.slot = Some(bad_slot.to_owned());
+            assert!(
+                bad.validate().is_err(),
+                "slot `{bad_slot}` must be rejected"
+            );
+        }
+    }
 }

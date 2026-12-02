@@ -1665,6 +1665,8 @@ fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
             size_bytes: onnx_bytes.len() as u64,
             filename: "bad.onnx".to_owned(),
             rten_compat: "0.28".to_owned(),
+            bundle_files: Vec::new(),
+            slot: None,
         };
         assert!(
             bad_spec.validate().is_err(),
@@ -1687,6 +1689,8 @@ fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
         size_bytes: onnx_bytes.len() as u64,
         filename: "micro.onnx".to_owned(),
         rten_compat: "0.28".to_owned(),
+        bundle_files: Vec::new(),
+        slot: None,
     };
     let manifest = OnnxModelManifest {
         schema_version: 1,
@@ -1774,6 +1778,220 @@ fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
     assert_eq!(transport.fetch_count(), 2);
 
     let after_list = run(&mut session, "ai.models", json!({})).expect("list after install");
+    assert_eq!(after_list["models"][0]["installed"], true);
+    assert_eq!(after_list["models"][0]["verified"], true);
+    assert_eq!(after_list["models"][0]["active"], true);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn test_sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    use sha2::{Digest, Sha256};
+
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn build_test_specialist_bundle_spec(
+    meta_bytes: &[u8],
+    vocab_bytes: &[u8],
+    onnx_bytes: &[u8],
+) -> crate::OnnxModelSpec {
+    use crate::OnnxModelSpec;
+    use crate::ai::OnnxBundleFile;
+
+    let onnx_sha = test_sha256_hex(onnx_bytes);
+    OnnxModelSpec {
+        id: "gector-pt-br-bundle-test".to_owned(),
+        label: "GrammarCraft Test Specialist Bundle".to_owned(),
+        task: "text.complete".to_owned(),
+        version: "0.4.0".to_owned(),
+        spdx_license: "MIT".to_owned(),
+        source_url: "https://models.storytold.org/test/bundle/model-int8.onnx".to_owned(),
+        sha256: onnx_sha.clone(),
+        size_bytes: onnx_bytes.len() as u64,
+        filename: "model-int8.onnx".to_owned(),
+        rten_compat: "0.28".to_owned(),
+        bundle_files: vec![
+            OnnxBundleFile {
+                filename: "gector_meta.json".to_owned(),
+                url: "https://models.storytold.org/test/bundle/gector_meta.json".to_owned(),
+                sha256: test_sha256_hex(meta_bytes),
+                size_bytes: meta_bytes.len() as u64,
+            },
+            OnnxBundleFile {
+                filename: "vocab.txt".to_owned(),
+                url: "https://models.storytold.org/test/bundle/vocab.txt".to_owned(),
+                sha256: test_sha256_hex(vocab_bytes),
+                size_bytes: vocab_bytes.len() as u64,
+            },
+            OnnxBundleFile {
+                filename: "model-int8.onnx".to_owned(),
+                url: "https://models.storytold.org/test/bundle/model-int8.onnx".to_owned(),
+                sha256: onnx_sha,
+                size_bytes: onnx_bytes.len() as u64,
+            },
+        ],
+        slot: Some("active-pt-br".to_owned()),
+    }
+}
+
+fn assert_bundle_installed_on_disk(
+    base: &std::path::Path,
+    meta_bytes: &[u8],
+    vocab_bytes: &[u8],
+    onnx_bytes: &[u8],
+) {
+    let bundle_dir = base.join("gector-pt-br-bundle-test");
+    assert_eq!(
+        std::fs::read(bundle_dir.join("gector_meta.json")).expect("read meta"),
+        meta_bytes
+    );
+    assert_eq!(
+        std::fs::read(bundle_dir.join("vocab.txt")).expect("read vocab"),
+        vocab_bytes
+    );
+    assert_eq!(
+        std::fs::read(bundle_dir.join("model-int8.onnx")).expect("read onnx"),
+        onnx_bytes
+    );
+
+    let slot_dir = base.join("active-pt-br");
+    assert!(slot_dir.join("gector_meta.json").is_file());
+    assert!(slot_dir.join("vocab.txt").is_file());
+    assert!(slot_dir.join("model-int8.onnx").is_file());
+    #[cfg(unix)]
+    assert!(
+        std::fs::symlink_metadata(&slot_dir)
+            .expect("slot symlink metadata")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn onnx_multi_file_specialist_bundle_install_verifies_consent_sha256_cache_and_slot() {
+    use std::sync::Arc;
+
+    use crate::{MockModelTransport, OnnxModelManifest};
+
+    let meta_bytes = br#"{"model":"gector-pt-br-test","keep_index":0}"#.to_vec();
+    let vocab_bytes = b"[PAD]\n[UNK]\n$KEEP\n".to_vec();
+    let onnx_bytes = b"fake-int8-onnx-weights-payload-for-bundle-test".to_vec();
+
+    let base = std::env::temp_dir().join(format!("gc-onnx-bundle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp models root");
+
+    let manifest = OnnxModelManifest {
+        schema_version: 1,
+        models: vec![build_test_specialist_bundle_spec(
+            &meta_bytes,
+            &vocab_bytes,
+            &onnx_bytes,
+        )],
+    };
+
+    let transport = Arc::new(MockModelTransport::new());
+    let mut session = Session::new();
+    session.set_model_cache_dir(base.clone());
+    session
+        .set_onnx_manifest(manifest)
+        .expect("valid multi-file bundle manifest");
+    session.set_model_transport(Arc::clone(&transport) as Arc<dyn crate::ModelTransport>);
+
+    // Listed as uninstalled with zero network activity.
+    let listed = run(&mut session, "ai.models", json!({})).expect("list models");
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["models"][0]["installed"], false);
+    assert_eq!(listed["models"][0]["verified"], false);
+    assert_eq!(transport.fetch_count(), 0);
+
+    // Zero-network default: refused before AI consent.
+    let denied = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "gector-pt-br-bundle-test" }),
+    )
+    .expect_err("bundle install without consent must be refused");
+    assert!(matches!(denied, CmdError::Disabled(_)));
+    assert_eq!(transport.fetch_count(), 0);
+
+    // Grant consent, tamper with the third file -> must fail SHA-256, leave no files or slot.
+    run(&mut session, "ai.consent", json!({ "granted": true })).expect("grant consent");
+    transport.insert_bundle_file_bytes(
+        "gector-pt-br-bundle-test",
+        "gector_meta.json",
+        meta_bytes.clone(),
+    );
+    transport.insert_bundle_file_bytes(
+        "gector-pt-br-bundle-test",
+        "vocab.txt",
+        vocab_bytes.clone(),
+    );
+    let mut tampered_onnx = onnx_bytes.clone();
+    tampered_onnx[0] ^= 0xff;
+    transport.insert_bundle_file_bytes(
+        "gector-pt-br-bundle-test",
+        "model-int8.onnx",
+        tampered_onnx,
+    );
+
+    let err = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "gector-pt-br-bundle-test" }),
+    )
+    .expect_err("tampered bundle file must fail SHA-256");
+    assert!(err.to_string().contains("SHA-256 mismatch"));
+    assert!(!base.join("active-pt-br").exists());
+    assert!(
+        !base.join("gector-pt-br-bundle-test").exists(),
+        "failed bundle install must not leave poisoned files or directories"
+    );
+    assert_eq!(transport.fetch_count(), 3);
+
+    // Supply valid bytes for all 3 files -> installs atomically and activates `active-pt-br`.
+    transport.insert_bundle_file_bytes(
+        "gector-pt-br-bundle-test",
+        "model-int8.onnx",
+        onnx_bytes.clone(),
+    );
+    let installed = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "gector-pt-br-bundle-test" }),
+    )
+    .expect("install valid 3-file specialist bundle");
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["model"]["verified"], true);
+    assert_eq!(installed["model"]["cached"], false);
+    assert_eq!(installed["model"]["slot"], "active-pt-br");
+    assert_eq!(
+        installed["model"]["installed_files"],
+        json!(["gector_meta.json", "vocab.txt", "model-int8.onnx"])
+    );
+    assert_eq!(transport.fetch_count(), 6);
+    assert_bundle_installed_on_disk(&base, &meta_bytes, &vocab_bytes, &onnx_bytes);
+
+    // Second install hits verified cache with zero additional fetches.
+    let cached = run(
+        &mut session,
+        "ai.installModel",
+        json!({ "model_id": "gector-pt-br-bundle-test" }),
+    )
+    .expect("second install uses verified bundle cache");
+    assert_eq!(cached["model"]["cached"], true);
+    assert_eq!(cached["model"]["verified"], true);
+    assert_eq!(cached["model"]["slot"], "active-pt-br");
+    assert_eq!(transport.fetch_count(), 6);
+
+    let after_list = run(&mut session, "ai.models", json!({})).expect("list after bundle install");
     assert_eq!(after_list["models"][0]["installed"], true);
     assert_eq!(after_list["models"][0]["verified"], true);
     assert_eq!(after_list["models"][0]["active"], true);

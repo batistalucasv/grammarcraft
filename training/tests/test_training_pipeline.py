@@ -32,6 +32,7 @@ for _p in (str(TRAINING_DIR), str(BENCHMARKS_DIR)):
 import build_ptbr_human_10k as bench10k  # noqa: E402
 import pt_br_multisource_collector as collector  # noqa: E402
 import synthetic_corpus_builder as builder  # noqa: E402
+import train_gector_onnx as trainer  # noqa: E402
 
 
 class TestCarolinaLicenseAndCollector(unittest.TestCase):
@@ -651,6 +652,288 @@ class TestPtBrHuman10kBuilder(unittest.TestCase):
             self.assertIn(edit["wrong"], corrupted)
             self.assertNotIn(edit["right"].lower(), seen_rights)
             seen_rights.add(edit["right"].lower())
+
+
+class TestTrainGectorOnnx(unittest.TestCase):
+    """Fail-fast WordPiece encoder guard, ERRANT edit-span F0.5 scoring, and multi-pass evaluation."""
+
+    def test_validate_wordpiece_encoder_accepts_supported_and_rejects_non_wordpiece(self) -> None:
+        accepted = [
+            "neuralmind/bert-base-portuguese-cased",
+            "neuralmind/bert-large-portuguese-cased",
+            "distilbert-base-cased",
+            "distilbert-base-multilingual-cased",
+            "google/electra-base-discriminator",
+        ]
+        for enc in accepted:
+            with self.subTest(accepted_encoder=enc):
+                trainer.validate_wordpiece_encoder(enc)
+                self.assertIn(enc, trainer.WORDPIECE_ENCODERS)
+                self.assertIn(enc, trainer.PERMISSIVE_ENCODERS)
+
+        rejected = [
+            "microsoft/mdeberta-v3-base",
+            "xlm-roberta-base",
+            "microsoft/deberta-v3-small",
+            "roberta-base",
+            "camembert-base",
+            "albert-base-v2",
+        ]
+        for enc in rejected:
+            with self.subTest(rejected_encoder=enc):
+                self.assertNotIn(enc, trainer.WORDPIECE_ENCODERS)
+                with self.assertRaises(ValueError) as ctx:
+                    trainer.validate_wordpiece_encoder(enc)
+                self.assertIn("WordPiece", str(ctx.exception))
+
+        # CLI main() must fail fast BEFORE reading dataset or importing torch/transformers.
+        with self.assertRaises(ValueError):
+            trainer.main(["--dataset", "/nonexistent/dataset.jsonl", "--encoder", "microsoft/mdeberta-v3-base"])
+
+    def test_export_wordpiece_vocab_validates_tokenizer_and_exports_vocab(self) -> None:
+        class FakeWordPieceTokenizer:
+            name_or_path = "neuralmind/bert-base-portuguese-cased"
+            cls_token_id = 2
+            sep_token_id = 3
+            unk_token_id = 1
+            pad_token_id = 0
+            do_lower_case = False
+
+            def get_vocab(self) -> dict[str, int]:
+                return {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "casa": 4, "##s": 5}
+
+        class FakeSentencePieceTokenizer:
+            name_or_path = "microsoft/mdeberta-v3-base"
+
+            def get_vocab(self) -> dict[str, int]:
+                return {"<pad>": 0, "<unk>": 1, "<s>": 2, "</s>": 3, "\u2581casa": 4}
+
+        class FakeBpeTokenizer:
+            name_or_path = "custom-local-model"
+
+            def get_vocab(self) -> dict[str, int]:
+                return {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "\u0120hello": 4}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = Path(tmpdir) / "vocab.txt"
+            meta = trainer.export_wordpiece_vocab(FakeWordPieceTokenizer(), dest)
+            self.assertEqual(meta["cls_id"], 2)
+            self.assertEqual(meta["sep_id"], 3)
+            self.assertEqual(meta["unk_id"], 1)
+            self.assertEqual(dest.read_text(encoding="utf-8").splitlines(), ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "casa", "##s"])
+
+            bad_dest = Path(tmpdir) / "bad_vocab.txt"
+            with self.assertRaises(ValueError):
+                trainer.export_wordpiece_vocab(FakeSentencePieceTokenizer(), bad_dest)
+            self.assertFalse(bad_dest.exists())
+
+            with self.assertRaises(ValueError):
+                trainer.export_wordpiece_vocab(FakeBpeTokenizer(), bad_dest)
+            self.assertFalse(bad_dest.exists())
+
+    def test_extract_token_edits_and_score_edit_spans(self) -> None:
+        # 1. Single replace: exact match vs wrong replacement
+        src = ["Nós", "vai", "revisar", "hoje", "."]
+        tgt = ["Nós", "vamos", "revisar", "hoje", "."]
+        self.assertEqual(trainer.extract_token_edits(src, tgt), {(1, 2, "vamos")})
+        self.assertEqual(trainer.score_edit_spans(src, tgt, tgt), (1, 0, 0))
+        self.assertEqual(trainer.score_edit_spans(src, ["Nós", "fomos", "revisar", "hoje", "."], tgt), (0, 1, 1))
+
+        # 2. Multi-edit (non-adjacent): all matched, partial, and extra spurious edit
+        src_m = ["Eu", "foi", "ontem", "a", "reunião", "."]
+        tgt_m = ["Eu", "fui", "ontem", "à", "reunião", "."]
+        self.assertEqual(trainer.extract_token_edits(src_m, tgt_m), {(1, 2, "fui"), (3, 4, "à")})
+        self.assertEqual(trainer.score_edit_spans(src_m, tgt_m, tgt_m), (2, 0, 0))
+        self.assertEqual(trainer.score_edit_spans(src_m, ["Eu", "fui", "ontem", "a", "reunião", "."], tgt_m), (1, 0, 1))
+        self.assertEqual(trainer.score_edit_spans(src_m, ["Eu", "fui", "ontem", "à", "reunião", "!"], tgt_m), (2, 1, 0))
+        # Bridging a middle token merges contiguous ops into a single span `(1, 4, "fui hoje à")`.
+        self.assertEqual(trainer.score_edit_spans(src_m, ["Eu", "fui", "hoje", "à", "reunião", "."], tgt_m), (0, 1, 2))
+
+        # 3. Clean sentence: 0 FP when untouched, 1 FP when over-edited
+        clean = ["O", "relatório", "está", "pronto", "."]
+        self.assertEqual(trainer.extract_token_edits(clean, clean), set())
+        self.assertEqual(trainer.score_edit_spans(clean, clean, clean), (0, 0, 0))
+        self.assertEqual(trainer.score_edit_spans(clean, ["O", "relatório", "estava", "pronto", "."], clean), (0, 1, 0))
+
+        # 4. Delete
+        src_d = ["O", "o", "relatório", "."]
+        tgt_d = ["O", "relatório", "."]
+        self.assertEqual(trainer.extract_token_edits(src_d, tgt_d), {(1, 2, "")})
+        self.assertEqual(trainer.score_edit_spans(src_d, tgt_d, tgt_d), (1, 0, 0))
+
+        # 5. Insert (leading + mid-sentence)
+        src_i = ["relatório", "pronto", "."]
+        tgt_i = ["O", "relatório", "está", "pronto", "."]
+        self.assertEqual(trainer.extract_token_edits(src_i, tgt_i), {(0, 0, "O"), (1, 1, "está")})
+        self.assertEqual(trainer.score_edit_spans(src_i, tgt_i, tgt_i), (2, 0, 0))
+
+        # 6. F0.5 calculation
+        p, r, f05 = trainer.compute_f05(tp=2, fp=0, fn=2)
+        self.assertAlmostEqual(p, 1.0, places=6)
+        self.assertAlmostEqual(r, 0.5, places=6)
+        self.assertAlmostEqual(f05, (1.25 * 1.0 * 0.5) / (0.25 * 1.0 + 0.5), places=6)
+
+        p2, r2, f05_2 = trainer.compute_f05(tp=2, fp=1, fn=1)
+        self.assertAlmostEqual(p2, 2.0 / 3.0, places=6)
+        self.assertAlmostEqual(r2, 2.0 / 3.0, places=6)
+        self.assertAlmostEqual(f05_2, 2.0 / 3.0, places=6)
+
+        p_over, _, f05_over = trainer.compute_f05(tp=0, fp=1, fn=0)
+        self.assertEqual(p_over, 0.0)
+        self.assertEqual(f05_over, 0.0)
+
+    def test_apply_edit_tags_to_tokens_matches_rust_transforms(self) -> None:
+        self.assertEqual(
+            trainer.apply_edit_tags_to_tokens(
+                ["o", "relatório", "coração", "a", "falar", "walk"],
+                [
+                    "$APPEND_Sim",
+                    "$DELETE",
+                    "$TRANSFORM_SUFFIX_ADD_S",
+                    "$TRANSFORM_PT_PLURAL_AO",
+                    "$TRANSFORM_PT_ADD_CRASIS",
+                    "$REPLACE_revisar",
+                    "$TRANSFORM_SUFFIX_ADD_ED",
+                ],
+            ),
+            ["Sim", "relatórios", "corações", "à", "revisar", "walked"],
+        )
+
+    def test_calibration_optimizes_edit_span_f05_and_reports_token_metrics(self) -> None:
+        id_to_tag = {0: "$KEEP", 1: "$REPLACE_vamos", 2: "$REPLACE_errado"}
+        # Row 1: genuine error with strong confidence (p_keep=0.05, p_alt=0.92, sent_err=0.95)
+        src1 = ["Nós", "vai", "hoje", "."]
+        tgt1 = ["Nós", "vamos", "hoje", "."]
+        row1 = trainer._CachedRowPred(
+            src_tokens=src1,
+            tgt_tokens=tgt1,
+            ref_edits=frozenset(trainer.extract_token_edits(src1, tgt1)),
+            word_entries=[
+                (0, 0, 0.99, 1, 0.01),
+                (1, 0, 0.99, 1, 0.01),
+                (2, 1, 0.05, 1, 0.92),
+                (3, 0, 0.99, 1, 0.01),
+                (4, 0, 0.99, 1, 0.01),
+            ],
+            sent_err=0.95,
+        )
+        # Row 2: clean sentence with noisy lower-confidence false positive (p_keep=0.35, p_alt=0.62, sent_err=0.65)
+        src2 = ["O", "livro", "está", "novo", "."]
+        row2 = trainer._CachedRowPred(
+            src_tokens=src2,
+            tgt_tokens=src2,
+            ref_edits=frozenset(),
+            word_entries=[
+                (0, 0, 0.98, 2, 0.01),
+                (1, 0, 0.98, 2, 0.01),
+                (2, 0, 0.35, 2, 0.62),
+                (3, 0, 0.98, 2, 0.01),
+                (4, 0, 0.98, 2, 0.01),
+                (5, 0, 0.98, 2, 0.01),
+            ],
+            sent_err=0.65,
+        )
+        best = trainer._select_best_calibration([row1, row2], id_to_tag)
+        # Optimal threshold suppresses the noisy FP on clean row2 while keeping true edit on row1 -> F0.5 = 1.0
+        self.assertEqual(best["edit_tp"], 1)
+        self.assertEqual(best["edit_fp"], 0)
+        self.assertEqual(best["edit_fn"], 0)
+        self.assertEqual(best["precision"], 1.0)
+        self.assertEqual(best["recall"], 1.0)
+        self.assertEqual(best["f05"], 1.0)
+        self.assertEqual(best["token_precision"], 1.0)
+        self.assertEqual(best["token_recall"], 1.0)
+        self.assertEqual(best["token_f05"], 1.0)
+
+    def test_calibration_prefers_edit_span_f05_over_token_f05_on_partial_contiguous_span(self) -> None:
+        id_to_tag = {0: "$KEEP", 1: "$REPLACE_vamos", 2: "$REPLACE_Os", 3: "$REPLACE_livros"}
+        # Row A: clean single-token fix (fires at all thresholds up to mep=0.91)
+        src_a = ["Nós", "vai", "."]
+        tgt_a = ["Nós", "vamos", "."]
+        row_a = trainer._CachedRowPred(
+            src_tokens=src_a,
+            tgt_tokens=tgt_a,
+            ref_edits=frozenset(trainer.extract_token_edits(src_a, tgt_a)),
+            word_entries=[(0, 0, 0.99, 1, 0.01), (1, 0, 0.99, 1, 0.01), (2, 1, 0.02, 1, 0.95), (3, 0, 0.99, 1, 0.01)],
+            sent_err=0.95,
+        )
+        # Row B: contiguous 2-token span (`O livro` -> `Os livros`) where model only predicts `Os`.
+        # Firing Row B improves token_f05 (0.9091 vs 0.7143) but hurts edit-span F0.5 (0.5000 vs 0.8333).
+        src_b = ["O", "livro", "novo", "."]
+        tgt_b = ["Os", "livros", "novo", "."]
+        row_b = trainer._CachedRowPred(
+            src_tokens=src_b,
+            tgt_tokens=tgt_b,
+            ref_edits=frozenset(trainer.extract_token_edits(src_b, tgt_b)),
+            word_entries=[
+                (0, 0, 0.99, 2, 0.01),
+                (1, 2, 0.15, 2, 0.75),
+                (2, 3, 0.90, 3, 0.05),
+                (3, 0, 0.99, 2, 0.01),
+                (4, 0, 0.99, 2, 0.01),
+            ],
+            sent_err=0.68,
+        )
+        best = trainer._select_best_calibration([row_a, row_b], id_to_tag)
+        # Must gate out Row B to maximize edit-span F0.5 (5/6 = 0.8333) rather than token F0.5 (0.9091).
+        self.assertEqual(best["edit_tp"], 1)
+        self.assertEqual(best["edit_fp"], 0)
+        self.assertEqual(best["edit_fn"], 1)
+        self.assertAlmostEqual(best["f05"], round(5.0 / 6.0, 4), places=4)
+        self.assertLess(best["token_f05"], 0.80)
+
+    def test_iterative_multipass_evaluation_converges_and_caps_iterations(self) -> None:
+        # 2-pass split: `apartir` -> pass 1 `a` -> pass 2 `a partir`
+        tag_to_id = {"$KEEP": 0, "$REPLACE_a": 1, "$APPEND_partir": 2}
+        row = trainer.SampleRow(
+            sample_id="pt-mp-1",
+            lang="pt-BR",
+            split="dev",
+            src="Começamos apartir de amanhã.",
+            tgt="Começamos a partir de amanhã.",
+            tokens=["Começamos", "apartir", "de", "amanhã", "."],
+            tags=["$KEEP", "$KEEP", "$REPLACE_a", "$KEEP", "$KEEP", "$KEEP"],
+            error_kinds=["spacing"],
+        )
+
+        def fake_predict(cur_tokens: list[str]) -> tuple[list[tuple[int, float, int, float]], float]:
+            if cur_tokens == ["Começamos", "apartir", "de", "amanhã", "."]:
+                return [(2, 0.05, 1, 0.95)], 0.95
+            if cur_tokens == ["Começamos", "a", "de", "amanhã", "."]:
+                return [(2, 0.05, 2, 0.95)], 0.95
+            return [(0, 0.99, 1, 0.01)], 0.05
+
+        # Single-pass cannot finish 1->2 split (`a` != `a partir`) against true `row.tgt`
+        res_1 = trainer._evaluate_iterative_predictor(
+            fake_predict, [row], tag_to_id, keep_bias=0.25, min_error_prob=0.5, max_iterations=1
+        )
+        self.assertEqual(res_1["max_iterations"], 1)
+        self.assertEqual(res_1["edit_tp"], 0)
+        self.assertEqual(res_1["edit_fp"], 1)
+        self.assertEqual(res_1["edit_fn"], 1)
+        self.assertEqual(res_1["f05"], 0.0)
+        self.assertEqual(res_1["token_f05"], 1.0)
+
+        # Multi-pass (default 2) converges to full `row.tgt` (`a partir`)
+        res_2 = trainer._evaluate_iterative_predictor(
+            fake_predict, [row], tag_to_id, keep_bias=0.25, min_error_prob=0.5, max_iterations=2
+        )
+        self.assertEqual(res_2["max_iterations"], 2)
+        self.assertEqual(res_2["edit_tp"], 1)
+        self.assertEqual(res_2["edit_fp"], 0)
+        self.assertEqual(res_2["edit_fn"], 0)
+        self.assertEqual(res_2["f05"], 1.0)
+        self.assertEqual(res_2["token_f05"], 1.0)
+
+        # Capping check: 99 -> 4, 0 -> 1
+        res_cap_hi = trainer._evaluate_iterative_predictor(
+            fake_predict, [row], tag_to_id, keep_bias=0.25, min_error_prob=0.5, max_iterations=99
+        )
+        self.assertEqual(res_cap_hi["max_iterations"], 4)
+        res_cap_lo = trainer._evaluate_iterative_predictor(
+            fake_predict, [row], tag_to_id, keep_bias=0.25, min_error_prob=0.5, max_iterations=0
+        )
+        self.assertEqual(res_cap_lo["max_iterations"], 1)
 
 
 if __name__ == "__main__":
