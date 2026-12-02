@@ -7,7 +7,8 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const wasmPath = path.join(dir, "dist", "grammarcraft_wasm.wasm");
 const bytes = fs.readFileSync(wasmPath);
 const { instance } = await WebAssembly.instantiate(bytes, {});
-const { memory, gc_alloc, gc_dealloc, gc_analyze_json, gc_clarity_tone_json } = instance.exports;
+const { memory, gc_alloc, gc_dealloc, gc_analyze_json, gc_clarity_tone_json, gc_rewrite_json } =
+  instance.exports;
 
 function callWasm(fn, payload) {
   const encoded = new TextEncoder().encode(JSON.stringify(payload));
@@ -36,6 +37,10 @@ function analyze(payload) {
 
 function analyzeClarityTone(payload) {
   return callWasm(gc_clarity_tone_json, payload);
+}
+
+function rewrite(payload) {
+  return callWasm(gc_rewrite_json, payload);
 }
 
 const en = analyze({
@@ -103,6 +108,32 @@ assert.equal(ct.off_hot_path, true);
 assert.ok(ct.issues.length > 0, "expected decoupled clarity issues");
 assert.ok(ct.dominant_tones.length > 0, "expected decoupled tone signals");
 
+const ptTypo = analyze({
+  text: "Vamos revisar o proejto e o docuemnto hoje.",
+  lang: "pt-BR",
+  fast_only: true,
+});
+assert.equal(ptTypo.ok, true);
+assert.ok(
+  ptTypo.issues.some((i) => i.replacements?.[0] === "projeto"),
+  "expected PT-BR SymSpell `proejto` -> `projeto`"
+);
+assert.ok(
+  ptTypo.issues.some((i) => i.replacements?.[0] === "documento"),
+  "expected PT-BR SymSpell `docuemnto` -> `documento`"
+);
+
+const ptRw = rewrite({
+  text: "Tendo em vista que o prazo acabou, encerramos a etapa.",
+  lang: "pt-BR",
+});
+assert.equal(ptRw.ok, true);
+assert.ok(ptRw.proposals.length >= 1, "expected PT-BR rewrite proposal");
+assert.ok(
+  ptRw.proposals[0].rewritten.includes("Porque"),
+  `expected concise rewrite starting with Porque, got: ${ptRw.proposals[0].rewritten}`
+);
+
 console.log(
-  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues -> "${ptText}"), Clarity/Tone (${ct.issues.length} issues, tones=${ct.dominant_tones.join(",")}).`
+  `WASM smoke test passed: EN (${en.issues.length} issues), PT-BR (${pt.issues.length} issues -> "${ptText}"), PT-BR SymSpell (${ptTypo.issues.length} typos), Rewrite (${ptRw.proposals.length} proposals -> "${ptRw.proposals[0].rewritten}"), Clarity/Tone (${ct.issues.length} issues, tones=${ct.dominant_tones.join(",")}).`
 );

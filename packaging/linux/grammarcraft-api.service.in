@@ -1,0 +1,15 @@
+[Unit]
+Description=GrammarCraft Local HTTP Proofreading Daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@GRAMMARCRAFT_BIN@ api --listen @LISTEN_ADDR@ --token-file @TOKEN_FILE@
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

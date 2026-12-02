@@ -278,6 +278,9 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("review.clarity_tone", "Analyze Clarity & Tone (Optional Off-Hot-Path)", "Review › Clarity & Tone", review_clarity_tone)
             .params(r#"{"text"?: string, "lang"?: string, "include_clarity"?: boolean, "include_tone"?: boolean, "include_inclusive_formality"?: boolean, "include_regional_variants"?: boolean, "offset"?: number, "char_offset"?: number}"#)
             .pure(),
+        CommandSpec::new("review.rewrite", "Rewrite", "Review", review_rewrite)
+            .params(r#"{"text?":"string","lang?":"string","language?":"string"}"#)
+            .pure(),
     ]
 }
 
@@ -1676,6 +1679,57 @@ fn review_clarity_tone(session: &mut Session, params: &Value) -> CmdResult {
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(0);
     session.analyze_clarity_tone_json(text, lang, options, byte_offset, char_offset)
+}
+
+fn review_rewrite(session: &mut Session, params: &Value) -> CmdResult {
+    p::require_object_or_empty(params)?;
+    let explicit_text = p::opt_str(params, "text")?;
+    if let Some(text) = explicit_text
+        && text.len() > MAX_DOCUMENT_BYTES
+    {
+        return Err(CoreError::TextTooLong {
+            max: MAX_DOCUMENT_BYTES,
+        }
+        .into());
+    }
+    let explicit_lang = p::opt_str(params, "lang")?
+        .or(p::opt_str(params, "language")?)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let text = explicit_text.unwrap_or_else(|| session.doc.text());
+    let lang = match explicit_lang {
+        Some(tag) => tag,
+        None if explicit_text.is_some() => "auto",
+        None => {
+            let session_lang = session.language_tag().trim();
+            if session_lang.is_empty() {
+                "auto"
+            } else {
+                session_lang
+            }
+        }
+    };
+    let report = grammarcraft_rules::rewrite::suggest_rewrites(text, lang);
+    let proposals: Vec<Value> = report
+        .proposals
+        .into_iter()
+        .map(|proposal| {
+            json!({
+                "original": proposal.original,
+                "rewritten": proposal.rewritten,
+                "reason": proposal.reason,
+                "savings_chars": proposal.savings_chars,
+                "start": proposal.start,
+                "end": proposal.end,
+                "char_start": proposal.char_start,
+                "char_end": proposal.char_end,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "language": report.language,
+        "proposals": proposals,
+    }))
 }
 
 pub(crate) fn clarity_tone_report_json(

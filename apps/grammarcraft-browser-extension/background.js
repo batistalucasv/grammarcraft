@@ -14,9 +14,11 @@ const DEFAULT_SETTINGS = {
   translateTarget: "off",
   clarityToneOptIn: false,
   disabledHosts: [],
+  personalDictionary: [],
 };
 
 const DAEMON_TIMEOUT_MS = 5000;
+const MAX_PERSONAL_DICTIONARY_WORDS = 2000;
 
 let wasmExportsPromise = null;
 let lastReport = null;
@@ -25,10 +27,36 @@ function getApi() {
   return typeof browser !== "undefined" ? browser : chrome;
 }
 
+function normalizeDictionaryWord(raw) {
+  return String(raw || "").trim().toLowerCase();
+}
+
+function normalizePersonalDictionary(list) {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const word = normalizeDictionaryWord(item);
+    if (!word || seen.has(word)) {
+      continue;
+    }
+    seen.add(word);
+    out.push(word);
+    if (out.length >= MAX_PERSONAL_DICTIONARY_WORDS) {
+      break;
+    }
+  }
+  return out;
+}
+
 async function getSettings() {
   const api = getApi();
   const stored = await api.storage.local.get(DEFAULT_SETTINGS);
-  return { ...DEFAULT_SETTINGS, ...stored };
+  const merged = { ...DEFAULT_SETTINGS, ...stored };
+  merged.personalDictionary = normalizePersonalDictionary(merged.personalDictionary);
+  return merged;
 }
 
 async function loadWasmExports() {
@@ -217,7 +245,173 @@ async function daemonFetchJson(path, { method = "GET", body } = {}, settings = {
   if (!data || !data.ok) {
     throw new Error((data && data.error) || "Daemon returned an error.");
   }
-  return data.result || {};
+  return data.result !== undefined && data.result !== null ? data.result : data;
+}
+
+function utf8ByteSlice(text, byteStart, byteEnd) {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8");
+  const bytes = encoder.encode(text);
+  const s = Math.max(0, Math.min(bytes.length, byteStart));
+  const e = Math.max(s, Math.min(bytes.length, byteEnd));
+  return decoder.decode(bytes.slice(s, e));
+}
+
+function extractIssueSnippet(text, issue, byteOffset = 0, charOffset = 0) {
+  if (typeof text !== "string" || !text.length || !issue) {
+    return "";
+  }
+  if (
+    typeof issue.char_start === "number" &&
+    typeof issue.char_end === "number" &&
+    issue.char_end > issue.char_start
+  ) {
+    const localStart = issue.char_start - charOffset;
+    const localEnd = issue.char_end - charOffset;
+    if (localStart >= 0 && localEnd <= text.length && localEnd > localStart) {
+      return text.slice(localStart, localEnd);
+    }
+  }
+  if (
+    typeof issue.start === "number" &&
+    typeof issue.end === "number" &&
+    issue.end > issue.start
+  ) {
+    const localStart = issue.start - byteOffset;
+    const localEnd = issue.end - byteOffset;
+    if (localStart >= 0 && localEnd > localStart) {
+      return utf8ByteSlice(text, localStart, localEnd);
+    }
+  }
+  return "";
+}
+
+function filterIssuesByPersonalDictionary(
+  issues,
+  text,
+  personalDictionary,
+  byteOffset = 0,
+  charOffset = 0
+) {
+  if (!Array.isArray(issues) || issues.length === 0) {
+    return [];
+  }
+  const normalized = normalizePersonalDictionary(personalDictionary);
+  if (normalized.length === 0) {
+    return issues;
+  }
+  const dictSet = new Set(normalized);
+  return issues.filter((issue) => {
+    const snippet = normalizeDictionaryWord(
+      extractIssueSnippet(text, issue, byteOffset, charOffset)
+    );
+    if (!snippet) {
+      return true;
+    }
+    return !dictSet.has(snippet);
+  });
+}
+
+function normalizeRewriteProposal(proposal) {
+  if (!proposal || typeof proposal !== "object") {
+    return null;
+  }
+  const original = typeof proposal.original === "string" ? proposal.original : "";
+  const rewritten = typeof proposal.rewritten === "string" ? proposal.rewritten : "";
+  if (!rewritten) {
+    return null;
+  }
+  const savings =
+    typeof proposal.savings_chars === "number"
+      ? proposal.savings_chars
+      : Math.max(0, original.length - rewritten.length);
+  return {
+    original,
+    rewritten,
+    reason: typeof proposal.reason === "string" ? proposal.reason : "",
+    savings_chars: savings,
+    start: typeof proposal.start === "number" ? proposal.start : undefined,
+    end: typeof proposal.end === "number" ? proposal.end : undefined,
+    char_start: typeof proposal.char_start === "number" ? proposal.char_start : undefined,
+    char_end: typeof proposal.char_end === "number" ? proposal.char_end : undefined,
+  };
+}
+
+function extractProposalsList(raw) {
+  if (!raw || typeof raw !== "object") {
+    return [];
+  }
+  const list = Array.isArray(raw.proposals)
+    ? raw.proposals
+    : raw.result && Array.isArray(raw.result.proposals)
+      ? raw.result.proposals
+      : [];
+  return list.map(normalizeRewriteProposal).filter(Boolean);
+}
+
+async function rewriteWithDaemon(payload, settings) {
+  const raw = await daemonFetchJson(
+    "/v1/rewrite",
+    {
+      method: "POST",
+      body: {
+        text: payload.text,
+        lang: payload.lang || "auto",
+      },
+    },
+    settings
+  );
+  return {
+    ok: true,
+    engine: "daemon",
+    daemonFallback: false,
+    language:
+      raw.language || (raw.result && raw.result.language) || payload.lang || "auto",
+    proposals: extractProposalsList(raw),
+  };
+}
+
+async function rewriteWithWasm(payload) {
+  const exports = await loadWasmExports();
+  if (typeof exports.gc_rewrite_json !== "function") {
+    return {
+      ok: true,
+      engine: "wasm",
+      unavailable: true,
+      language: payload.lang || "auto",
+      proposals: [],
+    };
+  }
+  const raw = await analyzeWithWasm(
+    {
+      text: payload.text,
+      lang: payload.lang || "auto",
+    },
+    "gc_rewrite_json"
+  );
+  return {
+    ok: true,
+    engine: "wasm",
+    language: (raw && raw.language) || payload.lang || "auto",
+    proposals: extractProposalsList(raw),
+  };
+}
+
+async function rewriteWithNative(payload) {
+  const reply = await sendNativeCommand("review.rewrite", {
+    text: payload.text,
+    lang: payload.lang || "auto",
+  });
+  if (!reply || !reply.ok) {
+    throw new Error((reply && reply.error) || "Native review.rewrite failed");
+  }
+  const result = reply.result || reply;
+  return {
+    ok: true,
+    engine: "native",
+    language: (result && result.language) || payload.lang || "auto",
+    proposals: extractProposalsList(result),
+  };
 }
 
 async function analyzeWithDaemon(payload, settings) {
@@ -341,7 +535,8 @@ async function translateWithNative(text, targetLang) {
 
 async function handleMessage(message) {
   const settings = await getSettings();
-  if (message.type === "analyze") {
+  const msgType = (message && (message.type || message.action)) || "";
+  if (msgType === "analyze") {
     const disabled = Array.isArray(settings.disabledHosts) ? settings.disabledHosts : [];
     if (message.host && disabled.includes(message.host)) {
       return { ok: true, disabled: true, issues: [], disabledHosts: disabled };
@@ -372,13 +567,85 @@ async function handleMessage(message) {
       report = await analyzeWithWasm(payload);
       report.engine = "wasm";
     }
+    if (report && Array.isArray(report.issues)) {
+      report.issues = filterIssuesByPersonalDictionary(
+        report.issues,
+        payload.text,
+        settings.personalDictionary,
+        payload.offset,
+        payload.char_offset
+      );
+    }
     report.translateTarget = settings.translateTarget;
     report.clarityToneOptIn = Boolean(settings.clarityToneOptIn);
     report.disabledHosts = disabled;
     lastReport = report;
     return report;
   }
-  if (message.type === "analyzeClarityTone") {
+  if (msgType === "rewrite") {
+    const payload = {
+      text: String(message.text || ""),
+      lang: message.lang || settings.lang || "auto",
+    };
+    if (payload.text.trim().length < 2) {
+      return { ok: true, language: payload.lang, proposals: [] };
+    }
+    if (settings.engineMode === "native") {
+      try {
+        return await rewriteWithNative(payload);
+      } catch (err) {
+        const fallback = await rewriteWithWasm(payload);
+        fallback.nativeFallback = true;
+        fallback.nativeError = err instanceof Error ? err.message : String(err);
+        return fallback;
+      }
+    }
+    if (settings.engineMode === "daemon") {
+      try {
+        return await rewriteWithDaemon(payload, settings);
+      } catch (err) {
+        const fallback = await rewriteWithWasm(payload);
+        fallback.daemonFallback = true;
+        fallback.daemonError = err instanceof Error ? err.message : String(err);
+        return fallback;
+      }
+    }
+    return rewriteWithWasm(payload);
+  }
+  if (msgType === "addDictionaryWord") {
+    const word = normalizeDictionaryWord(message.word);
+    if (!word) {
+      return { ok: false, error: "Empty dictionary word" };
+    }
+    const current = normalizePersonalDictionary(settings.personalDictionary);
+    const nextDict = current.includes(word)
+      ? current
+      : [...current, word].slice(-MAX_PERSONAL_DICTIONARY_WORDS);
+    const next = { ...settings, personalDictionary: nextDict };
+    await api.storage.local.set(next);
+
+    if (settings.engineMode === "daemon" && String(settings.daemonToken || "").trim()) {
+      daemonFetchJson(
+        "/v1/dict/add",
+        { method: "POST", body: { word } },
+        settings
+      ).catch(() => {});
+    } else if (settings.engineMode === "native") {
+      sendNativeCommand("dict.add", { word }).catch(() => {});
+    }
+    return {
+      ok: true,
+      word,
+      count: nextDict.length,
+      personalDictionary: nextDict,
+    };
+  }
+  if (msgType === "clearDictionary") {
+    const next = { ...settings, personalDictionary: [] };
+    await api.storage.local.set(next);
+    return { ok: true, count: 0, personalDictionary: [] };
+  }
+  if (msgType === "analyzeClarityTone") {
     if (!settings.clarityToneOptIn && !message.force) {
       return {
         ok: true,
@@ -421,7 +688,7 @@ async function handleMessage(message) {
     ctReport.engine = "wasm";
     return ctReport;
   }
-  if (message.type === "checkDaemonHealth") {
+  if (msgType === "checkDaemonHealth") {
     try {
       const effective = {
         daemonUrl:
@@ -449,7 +716,7 @@ async function handleMessage(message) {
       };
     }
   }
-  if (message.type === "translate") {
+  if (msgType === "translate") {
     if (settings.engineMode !== "native") {
       return {
         ok: false,
@@ -461,10 +728,10 @@ async function handleMessage(message) {
       message.targetLang || settings.translateTarget
     );
   }
-  if (message.type === "getStatus") {
+  if (msgType === "getStatus") {
     return { ok: true, settings, lastReport };
   }
-  if (message.type === "updateSettings") {
+  if (msgType === "updateSettings") {
     const patch = { ...(message.settings || {}) };
     if (typeof patch.daemonUrl === "string") {
       try {
@@ -479,11 +746,14 @@ async function handleMessage(message) {
     if (typeof patch.daemonToken === "string") {
       patch.daemonToken = patch.daemonToken.trim();
     }
+    if (Array.isArray(patch.personalDictionary)) {
+      patch.personalDictionary = normalizePersonalDictionary(patch.personalDictionary);
+    }
     const next = { ...settings, ...patch };
     await api.storage.local.set(next);
     return { ok: true, settings: next };
   }
-  if (message.type === "toggleHostDisabled") {
+  if (msgType === "toggleHostDisabled") {
     const host = String(message.host || "").trim();
     if (!host) {
       return { ok: false, error: "Missing host" };

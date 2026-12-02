@@ -23,12 +23,48 @@
 
   const isFirefox = typeof browser !== "undefined";
   const api = isFirefox ? browser : chrome;
-  const DEBOUNCE_MS = 280;
+  const IDLE_DEBOUNCE_MS = 850;
+  const FOCUS_SETTLE_MS = 250;
+  const PASTE_SETTLE_MS = 450;
   const HOVER_OPEN_DELAY_MS = 160;
   const HOVER_CLOSE_DELAY_MS = 260;
   const MIN_FIELD_WIDTH = 120;
   const MIN_FIELD_HEIGHT = 20;
   const VIEWPORT_MARGIN = 12;
+  const SINGLE_WORD_RE = /^[\p{L}\p{M}'’-]{2,64}$/u;
+  const NON_TYPING_KEYS = new Set([
+    "Shift",
+    "Control",
+    "Alt",
+    "AltGraph",
+    "Meta",
+    "OS",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "Escape",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "ContextMenu",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+  ]);
 
   let activeElement = null;
   let debounceTimer = null;
@@ -49,7 +85,12 @@
 
   let currentIssues = [];
   let dismissedKeys = new Set();
+  let sessionDictionaryWords = new Set();
   let prevParagraphs = null;
+  let isTyping = false;
+  let analysisSeq = 0;
+  let lastPasteAt = 0;
+  let isApplyingProgrammaticEdit = false;
   let isAnalyzing = false;
   let isHostDisabled = false;
   let isGoogleDocsMode = false;
@@ -58,6 +99,13 @@
   let popoverAnchorRect = null;
   let popoverIssues = [];
   let lastTextNonEmpty = false;
+  let rewriteState = {
+    status: "idle", // "idle" | "loading" | "done" | "error"
+    proposals: [],
+    baseText: "",
+    baseCharOffset: 0,
+    message: "",
+  };
 
   const SHADOW_STYLES = `
     :host {
@@ -195,6 +243,23 @@
 
     .gc-pill.gc-pill-busy {
       opacity: 0.78;
+    }
+
+    .gc-pill.gc-pill-typing {
+      background: rgba(100, 116, 139, 0.76);
+      opacity: 0.76;
+    }
+
+    .gc-pill.gc-pill-typing:hover {
+      background: rgba(100, 116, 139, 0.9);
+    }
+
+    .gc-typing-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.88);
+      display: block;
     }
 
     .gc-pill svg {
@@ -475,7 +540,8 @@
       white-space: nowrap;
     }
 
-    .gc-gdocs-footer {
+    .gc-gdocs-footer,
+    .gc-popover-footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -484,6 +550,144 @@
       padding-top: 9px;
       border-top: 1px solid var(--gc-divider);
       flex-wrap: wrap;
+    }
+
+    .gc-btn-dict {
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--gc-border);
+      background: var(--gc-btn-sec-bg);
+      color: var(--gc-btn-sec-text);
+      font-weight: 500;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .gc-btn-dict:hover {
+      background: var(--gc-btn-sec-hover);
+      color: var(--gc-text);
+    }
+
+    .gc-btn-rewrite {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(124, 58, 237, 0.28);
+      background: rgba(124, 58, 237, 0.1);
+      color: var(--gc-style);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .gc-root.gc-dark .gc-btn-rewrite {
+      color: #c4b5fd;
+      border-color: rgba(196, 181, 253, 0.28);
+      background: rgba(124, 58, 237, 0.2);
+    }
+
+    .gc-btn-rewrite:hover:not(:disabled) {
+      background: rgba(124, 58, 237, 0.18);
+      border-color: rgba(124, 58, 237, 0.45);
+    }
+
+    .gc-btn-rewrite:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .gc-rewrite-section {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--gc-divider);
+    }
+
+    .gc-rewrite-loading {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--gc-muted);
+    }
+
+    .gc-rewrite-spinner {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 2px solid var(--gc-border);
+      border-top-color: var(--gc-style);
+      animation: gc-spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+
+    .gc-rewrite-empty {
+      padding: 6px 9px;
+      border-radius: 7px;
+      background: rgba(22, 163, 74, 0.1);
+      border: 1px solid rgba(22, 163, 74, 0.22);
+      color: var(--gc-ok);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .gc-rewrite-error {
+      font-size: 12px;
+      color: var(--gc-muted);
+    }
+
+    .gc-rewrite-card {
+      padding: 8px 9px;
+      margin-top: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--gc-border);
+      background: var(--gc-bg-subtle);
+    }
+
+    .gc-rewrite-card:first-child {
+      margin-top: 0;
+    }
+
+    .gc-rewrite-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+
+    .gc-rewrite-savings {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(22, 163, 74, 0.12);
+      color: var(--gc-ok);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    .gc-rewrite-orig {
+      font-size: 11.5px;
+      color: var(--gc-muted);
+      text-decoration: line-through;
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+
+    .gc-rewrite-next {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--gc-text);
+      margin-bottom: 5px;
+      word-break: break-word;
+    }
+
+    .gc-rewrite-reason {
+      font-size: 11.5px;
+      color: var(--gc-muted);
+      margin-bottom: 7px;
     }
   `;
 
@@ -701,76 +905,460 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  function runProgrammaticEdit(fn) {
+    isApplyingProgrammaticEdit = true;
+    try {
+      return fn();
+    } finally {
+      isApplyingProgrammaticEdit = false;
+    }
+  }
+
   function replaceSingleIssue(el, issue, replacement) {
-    const text = getElementText(el);
-    const charStart = utf8ByteToCharIndex(text, issue.start);
-    const charEnd = utf8ByteToCharIndex(text, issue.end);
+    return runProgrammaticEdit(() => {
+      const text = getElementText(el);
+      const charStart = utf8ByteToCharIndex(text, issue.start);
+      const charEnd = utf8ByteToCharIndex(text, issue.end);
 
-    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
+        setInputOrTextareaValue(el, updated, charStart + replacement.length);
+        return;
+      }
+
+      // Surgical Range edit preserves formatting, mentions, emojis, and undo history in Lexical/Slate/Gmail.
+      el.focus();
+      const range = buildContentEditableRange(el, text, charStart, charEnd);
+      const sel = window.getSelection();
+      if (range && sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
+          return;
+        }
+      }
+
       const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-      setInputOrTextareaValue(el, updated, charStart + replacement.length);
-      return;
-    }
-
-    // Surgical Range edit preserves formatting, mentions, emojis, and undo history in Lexical/Slate/Gmail.
-    el.focus();
-    const range = buildContentEditableRange(el, text, charStart, charEnd);
-    const sel = window.getSelection();
-    if (range && sel) {
-      sel.removeAllRanges();
-      sel.addRange(range);
-      if (document.execCommand && document.execCommand("insertText", false, replacement)) {
-        return;
+      if (sel) {
+        sel.selectAllChildren(el);
+        if (document.execCommand && document.execCommand("insertText", false, updated)) {
+          return;
+        }
       }
-    }
-
-    const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-    if (sel) {
-      sel.selectAllChildren(el);
-      if (document.execCommand && document.execCommand("insertText", false, updated)) {
-        return;
-      }
-    }
-    el.innerText = updated;
-    el.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: updated,
-      })
-    );
+      el.innerText = updated;
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: updated,
+        })
+      );
+    });
   }
 
   function applyAllFixesInElement(el, issues) {
-    const sorted = [...issues]
-      .filter((i) => Array.isArray(i.replacements) && i.replacements.length > 0)
-      .sort((a, b) => b.start - a.start);
-    let lastStart = Infinity;
-    const actionable = [];
-    for (const issue of sorted) {
-      if (issue.end > lastStart) {
-        continue;
+    return runProgrammaticEdit(() => {
+      const sorted = [...issues]
+        .filter((i) => Array.isArray(i.replacements) && i.replacements.length > 0)
+        .sort((a, b) => b.start - a.start);
+      let lastStart = Infinity;
+      const actionable = [];
+      for (const issue of sorted) {
+        if (issue.end > lastStart) {
+          continue;
+        }
+        actionable.push(issue);
+        lastStart = issue.start;
       }
-      actionable.push(issue);
-      lastStart = issue.start;
-    }
-    if (!actionable.length) {
-      return;
-    }
+      if (!actionable.length) {
+        return;
+      }
 
-    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      let updated = getElementText(el);
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        let updated = getElementText(el);
+        for (const issue of actionable) {
+          updated = applyUtf8ByteReplacement(updated, issue.start, issue.end, issue.replacements[0]);
+        }
+        setInputOrTextareaValue(el, updated);
+        return;
+      }
+
+      // Apply in reverse offset order surgically so earlier ranges stay valid.
       for (const issue of actionable) {
-        updated = applyUtf8ByteReplacement(updated, issue.start, issue.end, issue.replacements[0]);
+        replaceSingleIssue(el, issue, issue.replacements[0]);
       }
-      setInputOrTextareaValue(el, updated);
+    });
+  }
+
+  function isNonTypingKeyEvent(event) {
+    if (!event) {
+      return true;
+    }
+    const key = String(event.key || "");
+    if (!key || NON_TYPING_KEYS.has(key)) {
+      return true;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const lower = key.toLowerCase();
+      if (
+        lower !== "v" &&
+        lower !== "x" &&
+        lower !== "z" &&
+        lower !== "y" &&
+        key !== "Backspace" &&
+        key !== "Delete"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getIssueSnippet(text, issue) {
+    if (!text || !issue) {
+      return "";
+    }
+    if (
+      typeof issue.char_start === "number" &&
+      typeof issue.char_end === "number" &&
+      issue.char_start >= 0 &&
+      issue.char_end > issue.char_start &&
+      issue.char_end <= text.length
+    ) {
+      return text.slice(issue.char_start, issue.char_end).trim();
+    }
+    if (
+      typeof issue.start === "number" &&
+      typeof issue.end === "number" &&
+      issue.end > issue.start
+    ) {
+      const cStart = utf8ByteToCharIndex(text, issue.start);
+      const cEnd = utf8ByteToCharIndex(text, issue.end);
+      if (cEnd > cStart) {
+        return text.slice(cStart, cEnd).trim();
+      }
+    }
+    return "";
+  }
+
+  function isSingleWordSnippet(snippet) {
+    return typeof snippet === "string" && SINGLE_WORD_RE.test(snippet.trim());
+  }
+
+  function resetRewriteState() {
+    rewriteState = {
+      status: "idle",
+      proposals: [],
+      baseText: "",
+      baseCharOffset: 0,
+      message: "",
+    };
+  }
+
+  function clearUnderlinesWhileTyping() {
+    if (underlineLayerEl) {
+      underlineLayerEl.innerHTML = "";
+      underlineLayerEl.hidden = true;
+    }
+  }
+
+  function filterIssuesAgainstSessionDict(issues, text) {
+    if (!Array.isArray(issues) || issues.length === 0 || sessionDictionaryWords.size === 0) {
+      return issues || [];
+    }
+    return issues.filter((item) => {
+      const snippet = getIssueSnippet(text, item).toLowerCase();
+      return !snippet || !sessionDictionaryWords.has(snippet);
+    });
+  }
+
+  async function addWordToPersonalDictionary(word, textForFiltering) {
+    const clean = String(word || "").trim();
+    const normalized = clean.toLowerCase();
+    if (!normalized) {
+      return;
+    }
+    sessionDictionaryWords.add(normalized);
+    currentIssues = currentIssues.filter((item) => {
+      const itemSnippet = getIssueSnippet(textForFiltering, item).toLowerCase();
+      return itemSnippet !== normalized;
+    });
+    popoverIssues = currentIssues;
+    closePopover();
+    if (!isGoogleDocsMode) {
+      renderUnderlines();
+    }
+    renderPill();
+    showFloatingToast(`"${clean}" adicionada ao dicionário`);
+    await sendMsg({
+      type: "addDictionaryWord",
+      action: "addDictionaryWord",
+      word: clean,
+    });
+  }
+
+  function extractRewriteTargetFromElement(el) {
+    const fullText = getElementText(el);
+    if (!fullText || fullText.trim().length < 2) {
+      return { text: "", baseCharOffset: 0 };
+    }
+    if (fullText.length <= 4000) {
+      return { text: fullText, baseCharOffset: 0 };
+    }
+    // For very long fields, isolate the paragraph around the focused issue (or tail).
+    let anchorChar = fullText.length;
+    if (popoverIssues && popoverIssues.length === 1) {
+      const issue = popoverIssues[0];
+      if (typeof issue.char_start === "number") {
+        anchorChar = Math.max(0, Math.min(fullText.length, issue.char_start));
+      } else if (typeof issue.start === "number") {
+        anchorChar = utf8ByteToCharIndex(fullText, issue.start);
+      }
+    }
+    const prevNl = fullText.lastIndexOf("\n", Math.max(0, anchorChar - 1));
+    const start = prevNl === -1 ? 0 : prevNl + 1;
+    const nextNl = fullText.indexOf("\n", anchorChar);
+    const end = nextNl === -1 ? fullText.length : nextNl;
+    const slice = fullText.slice(start, end);
+    if (slice.trim().length >= 2) {
+      return { text: slice, baseCharOffset: start };
+    }
+    const tailStart = Math.max(0, fullText.length - 4000);
+    return { text: fullText.slice(tailStart), baseCharOffset: tailStart };
+  }
+
+  function applyRewriteProposalInElement(el, baseText, proposal, baseCharOffset = 0) {
+    if (!el || !proposal || typeof proposal.rewritten !== "string") {
+      return false;
+    }
+    const currentText = getElementText(el);
+    let charStart =
+      typeof proposal.char_start === "number" ? proposal.char_start + baseCharOffset : -1;
+    let charEnd =
+      typeof proposal.char_end === "number" ? proposal.char_end + baseCharOffset : -1;
+
+    if (
+      (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) &&
+      typeof proposal.start === "number" &&
+      typeof proposal.end === "number" &&
+      proposal.end > proposal.start
+    ) {
+      const localStart = utf8ByteToCharIndex(baseText, proposal.start);
+      const localEnd = utf8ByteToCharIndex(baseText, proposal.end);
+      charStart = localStart + baseCharOffset;
+      charEnd = localEnd + baseCharOffset;
+    }
+
+    if (
+      proposal.original &&
+      (charStart < 0 ||
+        charEnd <= charStart ||
+        charEnd > currentText.length ||
+        currentText.slice(charStart, charEnd) !== proposal.original)
+    ) {
+      const searchFrom = Math.max(0, (charStart >= 0 ? charStart : baseCharOffset) - 32);
+      let idx = currentText.indexOf(proposal.original, searchFrom);
+      if (idx === -1) {
+        idx = currentText.indexOf(proposal.original);
+      }
+      if (idx !== -1) {
+        charStart = idx;
+        charEnd = idx + proposal.original.length;
+      }
+    }
+
+    if (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) {
+      return false;
+    }
+
+    const replacement = proposal.rewritten;
+    return runProgrammaticEdit(() => {
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const updated =
+          currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
+        setInputOrTextareaValue(el, updated, charStart + replacement.length);
+        return true;
+      }
+
+      el.focus();
+      const range = buildContentEditableRange(el, currentText, charStart, charEnd);
+      const sel = window.getSelection();
+      if (range && sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
+          return true;
+        }
+      }
+      const updated =
+        currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
+      if (sel) {
+        sel.selectAllChildren(el);
+        if (document.execCommand && document.execCommand("insertText", false, updated)) {
+          return true;
+        }
+      }
+      el.innerText = updated;
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: updated,
+        })
+      );
+      return true;
+    });
+  }
+
+  async function requestSentenceRewrite(targetText, baseCharOffset = 0) {
+    const clean = String(targetText || "");
+    if (clean.trim().length < 2) {
+      rewriteState = {
+        status: "done",
+        proposals: [],
+        baseText: clean,
+        baseCharOffset,
+        message: "Digite uma frase para melhorar a clareza.",
+      };
+      renderPopoverContent();
+      positionUi();
+      return;
+    }
+    const reqSeq = analysisSeq;
+    rewriteState = {
+      status: "loading",
+      proposals: [],
+      baseText: clean,
+      baseCharOffset,
+      message: "",
+    };
+    renderPopoverContent();
+    positionUi();
+
+    const res = await sendMsg({
+      type: "rewrite",
+      action: "rewrite",
+      text: clean,
+    });
+    if (!popoverEl || popoverEl.hidden || isTyping || reqSeq !== analysisSeq) {
+      return;
+    }
+    if (!res || !res.ok) {
+      rewriteState = {
+        status: "error",
+        proposals: [],
+        baseText: clean,
+        baseCharOffset,
+        message: (res && res.error) || "Não foi possível gerar sugestão de reescrita.",
+      };
+    } else {
+      const proposals = Array.isArray(res.proposals) ? res.proposals : [];
+      rewriteState = {
+        status: "done",
+        proposals,
+        baseText: clean,
+        baseCharOffset,
+        message: proposals.length === 0 ? "Frase já está clara e concisa!" : "",
+      };
+    }
+    renderPopoverContent();
+    positionUi();
+  }
+
+  function renderRewriteSection(bodyEl, onApplyProposal) {
+    if (!rewriteState || rewriteState.status === "idle") {
+      return;
+    }
+    const section = document.createElement("div");
+    section.className = "gc-rewrite-section";
+
+    if (rewriteState.status === "loading") {
+      const loading = document.createElement("div");
+      loading.className = "gc-rewrite-loading";
+      const spin = document.createElement("span");
+      spin.className = "gc-rewrite-spinner";
+      loading.appendChild(spin);
+      const txt = document.createElement("span");
+      txt.textContent = "Analisando clareza da frase…";
+      loading.appendChild(txt);
+      section.appendChild(loading);
+      bodyEl.appendChild(section);
       return;
     }
 
-    // Apply in reverse offset order surgically so earlier ranges stay valid.
-    for (const issue of actionable) {
-      replaceSingleIssue(el, issue, issue.replacements[0]);
+    if (rewriteState.status === "error") {
+      const errEl = document.createElement("div");
+      errEl.className = "gc-rewrite-error";
+      errEl.textContent = rewriteState.message || "Não foi possível melhorar a frase.";
+      section.appendChild(errEl);
+      bodyEl.appendChild(section);
+      return;
     }
+
+    if (!rewriteState.proposals.length) {
+      const empty = document.createElement("div");
+      empty.className = "gc-rewrite-empty";
+      empty.textContent = rewriteState.message || "Frase já está clara e concisa!";
+      section.appendChild(empty);
+      bodyEl.appendChild(section);
+      return;
+    }
+
+    for (const proposal of rewriteState.proposals.slice(0, 3)) {
+      const card = document.createElement("div");
+      card.className = "gc-rewrite-card";
+
+      const head = document.createElement("div");
+      head.className = "gc-rewrite-card-head";
+      const badge = document.createElement("span");
+      badge.className = "gc-badge-src";
+      badge.textContent = "✨ Melhorar frase";
+      head.appendChild(badge);
+
+      if (typeof proposal.savings_chars === "number" && proposal.savings_chars > 0) {
+        const savings = document.createElement("span");
+        savings.className = "gc-rewrite-savings";
+        savings.textContent = `-${proposal.savings_chars} caracteres`;
+        head.appendChild(savings);
+      }
+      card.appendChild(head);
+
+      if (proposal.original) {
+        const orig = document.createElement("div");
+        orig.className = "gc-rewrite-orig";
+        orig.textContent = proposal.original;
+        card.appendChild(orig);
+      }
+
+      const next = document.createElement("div");
+      next.className = "gc-rewrite-next";
+      next.textContent = proposal.rewritten;
+      card.appendChild(next);
+
+      if (proposal.reason) {
+        const reason = document.createElement("div");
+        reason.className = "gc-rewrite-reason";
+        reason.textContent = proposal.reason;
+        card.appendChild(reason);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "gc-issue-actions";
+
+      const applyBtn = document.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "gc-btn-primary";
+      applyBtn.textContent = "Aplicar";
+      applyBtn.addEventListener("click", () => {
+        onApplyProposal(proposal, rewriteState.baseText, rewriteState.baseCharOffset);
+      });
+      actions.appendChild(applyBtn);
+
+      card.appendChild(actions);
+      section.appendChild(card);
+    }
+
+    bodyEl.appendChild(section);
   }
 
   function parseRgba(colorStr) {
@@ -880,6 +1468,7 @@
     clearTimeout(hoverCloseTimer);
     popoverMode = null;
     popoverAnchorRect = null;
+    resetRewriteState();
     if (popoverEl) {
       popoverEl.classList.remove("gc-open");
       popoverEl.hidden = true;
@@ -1087,7 +1676,13 @@
   function renderUnderlines() {
     ensureUi();
     underlineLayerEl.innerHTML = "";
-    if (!activeElement || !activeElement.isConnected || currentIssues.length === 0 || isHostDisabled) {
+    if (
+      isTyping ||
+      !activeElement ||
+      !activeElement.isConnected ||
+      currentIssues.length === 0 ||
+      isHostDisabled
+    ) {
       underlineLayerEl.hidden = true;
       return;
     }
@@ -1197,11 +1792,18 @@
       return;
     }
     const count = currentIssues.length;
-    pillEl.classList.toggle("gc-pill-issues", count > 0);
-    pillEl.classList.toggle("gc-pill-busy", isAnalyzing);
+    pillEl.classList.toggle("gc-pill-typing", isTyping);
+    pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+    pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
     pillEl.innerHTML = "";
 
-    if (isAnalyzing && count === 0) {
+    if (isTyping) {
+      // Calm, steady indicator while typing: never flash red counts or a busy spinner mid-word.
+      const quietDot = document.createElement("span");
+      quietDot.className = "gc-typing-dot";
+      pillEl.appendChild(quietDot);
+      pillEl.title = "GrammarCraft: aguardando pausa na digitação…";
+    } else if (isAnalyzing && count === 0) {
       const spin = document.createElement("span");
       spin.className = "gc-spinner";
       pillEl.appendChild(spin);
@@ -1212,7 +1814,7 @@
     } else {
       pillEl.innerHTML =
         '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
-      pillEl.title = "GrammarCraft: tudo certo";
+      pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
     }
     positionUi();
   }
@@ -1232,6 +1834,7 @@
 
   function openPopover(list, anchorRect, mode) {
     ensureUi();
+    resetRewriteState();
     popoverIssues = list || [];
     popoverAnchorRect = anchorRect || null;
     popoverMode = mode || "pill";
@@ -1286,7 +1889,7 @@
         }
         applyAllFixesInElement(activeElement, currentIssues);
         closePopover();
-        scheduleAnalyze();
+        scheduleAnalyze(FOCUS_SETTLE_MS);
       });
       headerActions.appendChild(fixAll);
     }
@@ -1324,81 +1927,139 @@
 
     const body = document.createElement("div");
     body.className = "gc-popover-body";
+    const fieldText = activeElement ? getElementText(activeElement) : "";
 
     if (!popoverIssues.length) {
       const empty = document.createElement("div");
       empty.className = "gc-empty";
       empty.textContent = "Nenhum erro encontrado neste texto.";
       body.appendChild(empty);
-      popoverEl.appendChild(body);
-      return;
+    } else {
+      for (const issue of popoverIssues.slice(0, 6)) {
+        const card = document.createElement("div");
+        card.className = "gc-issue";
+
+        const top = document.createElement("div");
+        top.className = "gc-issue-top";
+
+        const srcBadge = document.createElement("span");
+        srcBadge.className = "gc-badge-src";
+        srcBadge.textContent = sourceBadgeLabel(issue.source);
+        top.appendChild(srcBadge);
+
+        const title = document.createElement("span");
+        title.className = "gc-issue-title";
+        title.textContent = issue.title;
+        top.appendChild(title);
+        card.appendChild(top);
+
+        if (issue.explanation) {
+          const desc = document.createElement("div");
+          desc.className = "gc-issue-desc";
+          desc.textContent = issue.explanation;
+          card.appendChild(desc);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "gc-issue-actions";
+
+        if (Array.isArray(issue.replacements) && issue.replacements.length > 0) {
+          for (const rep of issue.replacements.slice(0, 2)) {
+            const fixBtn = document.createElement("button");
+            fixBtn.type = "button";
+            fixBtn.className = "gc-btn-primary";
+            fixBtn.textContent = rep;
+            fixBtn.addEventListener("click", () => {
+              if (!activeElement) {
+                return;
+              }
+              replaceSingleIssue(activeElement, issue, rep);
+              closePopover();
+              scheduleAnalyze(FOCUS_SETTLE_MS);
+            });
+            actions.appendChild(fixBtn);
+          }
+        }
+
+        const snippet = getIssueSnippet(fieldText, issue);
+        if (isSingleWordSnippet(snippet)) {
+          const dictBtn = document.createElement("button");
+          dictBtn.type = "button";
+          dictBtn.className = "gc-btn-dict";
+          dictBtn.textContent = "+ Dicionário";
+          dictBtn.title = `Adicionar "${snippet}" ao dicionário pessoal`;
+          dictBtn.addEventListener("click", () => {
+            addWordToPersonalDictionary(snippet, fieldText);
+          });
+          actions.appendChild(dictBtn);
+        }
+
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "gc-btn-secondary";
+        dismissBtn.textContent = "Ignorar";
+        dismissBtn.addEventListener("click", () => {
+          dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
+          currentIssues = currentIssues.filter(
+            (item) =>
+              `${item.rule_id}:${item.start}:${item.end}` !==
+              `${issue.rule_id}:${issue.start}:${issue.end}`
+          );
+          closePopover();
+          renderUnderlines();
+          renderPill();
+        });
+        actions.appendChild(dismissBtn);
+
+        card.appendChild(actions);
+        body.appendChild(card);
+      }
     }
 
-    for (const issue of popoverIssues.slice(0, 6)) {
-      const card = document.createElement("div");
-      card.className = "gc-issue";
-
-      const top = document.createElement("div");
-      top.className = "gc-issue-top";
-
-      const srcBadge = document.createElement("span");
-      srcBadge.className = "gc-badge-src";
-      srcBadge.textContent = sourceBadgeLabel(issue.source);
-      top.appendChild(srcBadge);
-
-      const title = document.createElement("span");
-      title.className = "gc-issue-title";
-      title.textContent = issue.title;
-      top.appendChild(title);
-      card.appendChild(top);
-
-      if (issue.explanation) {
-        const desc = document.createElement("div");
-        desc.className = "gc-issue-desc";
-        desc.textContent = issue.explanation;
-        card.appendChild(desc);
+    renderRewriteSection(body, (proposal, baseText, baseCharOffset) => {
+      if (!activeElement) {
+        return;
       }
-
-      const actions = document.createElement("div");
-      actions.className = "gc-issue-actions";
-
-      if (Array.isArray(issue.replacements) && issue.replacements.length > 0) {
-        for (const rep of issue.replacements.slice(0, 2)) {
-          const fixBtn = document.createElement("button");
-          fixBtn.type = "button";
-          fixBtn.className = "gc-btn-primary";
-          fixBtn.textContent = rep;
-          fixBtn.addEventListener("click", () => {
-            if (!activeElement) {
-              return;
-            }
-            replaceSingleIssue(activeElement, issue, rep);
-            closePopover();
-            scheduleAnalyze();
-          });
-          actions.appendChild(fixBtn);
-        }
-      }
-
-      const dismissBtn = document.createElement("button");
-      dismissBtn.type = "button";
-      dismissBtn.className = "gc-btn-secondary";
-      dismissBtn.textContent = "Ignorar";
-      dismissBtn.addEventListener("click", () => {
-        dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
-        currentIssues = currentIssues.filter(
-          (item) =>
-            `${item.rule_id}:${item.start}:${item.end}` !==
-            `${issue.rule_id}:${issue.start}:${issue.end}`
-        );
+      const applied = applyRewriteProposalInElement(
+        activeElement,
+        baseText,
+        proposal,
+        baseCharOffset
+      );
+      if (applied) {
+        showFloatingToast("Frase melhorada aplicada");
         closePopover();
-        renderUnderlines();
-        renderPill();
-      });
-      actions.appendChild(dismissBtn);
+        scheduleAnalyze(FOCUS_SETTLE_MS);
+      } else {
+        copyTextToClipboard(proposal.rewritten).then((copied) => {
+          showFloatingToast(
+            copied
+              ? "Frase melhorada copiada — pressione Ctrl+V"
+              : "Não foi possível aplicar a reescrita."
+          );
+        });
+      }
+    });
 
-      card.appendChild(actions);
-      body.appendChild(card);
+    if (fieldText.trim().length >= 2) {
+      const footer = document.createElement("div");
+      footer.className = "gc-popover-footer";
+
+      const rewriteBtn = document.createElement("button");
+      rewriteBtn.type = "button";
+      rewriteBtn.className = "gc-btn-rewrite";
+      rewriteBtn.disabled = rewriteState.status === "loading";
+      rewriteBtn.textContent =
+        rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
+      rewriteBtn.addEventListener("click", () => {
+        if (!activeElement) {
+          return;
+        }
+        const target = extractRewriteTargetFromElement(activeElement);
+        requestSentenceRewrite(target.text, target.baseCharOffset);
+      });
+      footer.appendChild(rewriteBtn);
+      body.appendChild(footer);
     }
 
     popoverEl.appendChild(body);
@@ -1465,24 +2126,76 @@
     }
   }
 
-  function activateElement(el) {
+  function activateElement(el, options = {}) {
     if (!el || el === activeElement) {
       return;
     }
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    analysisSeq += 1;
     activeElement = el;
     prevParagraphs = null;
     dismissedKeys.clear();
     currentIssues = [];
+    isTyping = Boolean(options.typing);
+    isAnalyzing = false;
     lastTextNonEmpty = getElementText(el).trim().length >= 2;
     closePopover();
     attachObservers(el);
+    renderUnderlines();
     renderPill();
-    scheduleAnalyze();
+    if (!options.skipInitialAnalyze && !isTyping && lastTextNonEmpty) {
+      scheduleAnalyze(FOCUS_SETTLE_MS);
+    }
   }
 
-  function scheduleAnalyze() {
+  function markUserTyping(el, delayMs = IDLE_DEBOUNCE_MS) {
+    if (!el) {
+      return;
+    }
+    if (el !== activeElement) {
+      activateElement(el, { typing: true, skipInitialAnalyze: true });
+    }
+    isTyping = true;
+    analysisSeq += 1;
+    const seq = analysisSeq;
     clearTimeout(debounceTimer);
-    if (!activeElement) {
+    debounceTimer = null;
+    isAnalyzing = false;
+
+    if (popoverEl && !popoverEl.hidden) {
+      closePopover();
+    }
+    clearUnderlinesWhileTyping();
+
+    const trimmed = getElementText(el).trim();
+    lastTextNonEmpty = trimmed.length >= 2;
+    if (!lastTextNonEmpty) {
+      prevParagraphs = null;
+      currentIssues = [];
+      isTyping = false;
+      renderUnderlines();
+      renderPill();
+      return;
+    }
+
+    renderPill();
+
+    const targetSnapshot = el;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (seq !== analysisSeq || activeElement !== targetSnapshot || !targetSnapshot.isConnected) {
+        return;
+      }
+      isTyping = false;
+      runAnalysis(targetSnapshot, seq);
+    }, delayMs);
+  }
+
+  function scheduleAnalyze(delayMs = IDLE_DEBOUNCE_MS) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    if (!activeElement || isTyping) {
       return;
     }
     const trimmed = getElementText(activeElement).trim();
@@ -1496,67 +2209,97 @@
       return;
     }
 
+    analysisSeq += 1;
+    const seq = analysisSeq;
+    const targetSnapshot = activeElement;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (
+        seq !== analysisSeq ||
+        isTyping ||
+        !activeElement ||
+        activeElement !== targetSnapshot ||
+        !activeElement.isConnected
+      ) {
+        return;
+      }
+      runAnalysis(targetSnapshot, seq);
+    }, delayMs);
+  }
+
+  async function runAnalysis(targetSnapshot, seq) {
+    if (
+      seq !== analysisSeq ||
+      isTyping ||
+      !activeElement ||
+      activeElement !== targetSnapshot ||
+      !activeElement.isConnected
+    ) {
+      isAnalyzing = false;
+      return;
+    }
+    const text = getElementText(activeElement);
+    lastTextNonEmpty = text.trim().length >= 2;
+    if (!lastTextNonEmpty) {
+      prevParagraphs = null;
+      currentIssues = [];
+      isAnalyzing = false;
+      renderUnderlines();
+      renderPill();
+      return;
+    }
+
     isAnalyzing = true;
     renderPill();
 
-    const targetSnapshot = activeElement;
-    debounceTimer = setTimeout(async () => {
-      if (!activeElement || activeElement !== targetSnapshot || !activeElement.isConnected) {
+    const delta = computeSingleParagraphDelta(text);
+    const payload = delta || { text, offset: 0, char_offset: 0, isDelta: false };
+    const report = await sendMsg({
+      type: "analyze",
+      text: payload.text,
+      offset: payload.offset,
+      char_offset: payload.char_offset,
+      fast_only: true,
+      host: window.location.hostname || "",
+    });
+    // Discard stale in-flight response immediately if user resumed typing or switched fields.
+    if (seq !== analysisSeq || isTyping || activeElement !== targetSnapshot) {
+      if (seq === analysisSeq) {
         isAnalyzing = false;
-        return;
       }
-      const text = getElementText(activeElement);
-      lastTextNonEmpty = text.trim().length >= 2;
-      if (!lastTextNonEmpty) {
-        prevParagraphs = null;
-        currentIssues = [];
-        isAnalyzing = false;
-        renderUnderlines();
-        renderPill();
-        return;
-      }
-      const delta = computeSingleParagraphDelta(text);
-      const payload = delta || { text, offset: 0, char_offset: 0, isDelta: false };
-      const report = await sendMsg({
-        type: "analyze",
-        text: payload.text,
-        offset: payload.offset,
-        char_offset: payload.char_offset,
-        fast_only: true,
-        host: window.location.hostname || "",
-      });
-      isAnalyzing = false;
-      if (activeElement !== targetSnapshot) {
-        return;
-      }
-      if (!report || !report.ok || report.disabled) {
-        isHostDisabled = Boolean(report && report.disabled);
-        currentIssues = [];
-        renderUnderlines();
-        renderPill();
-        return;
-      }
-      isHostDisabled = false;
-      const incoming = (report.issues || []).filter(
-        (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
-      );
-      if (payload.isDelta) {
-        const kept = currentIssues.filter(
-          (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
-        );
-        currentIssues = [...kept, ...incoming];
-      } else {
-        currentIssues = incoming;
-      }
-      if (currentIssues.length === 0 && popoverMode === "issue") {
-        closePopover();
-      } else if (popoverEl && !popoverEl.hidden && popoverMode === "pill") {
-        popoverIssues = currentIssues;
-        renderPopoverContent();
-      }
+      return;
+    }
+    isAnalyzing = false;
+    if (!report || !report.ok || report.disabled) {
+      isHostDisabled = Boolean(report && report.disabled);
+      currentIssues = [];
       renderUnderlines();
       renderPill();
-    }, DEBOUNCE_MS);
+      return;
+    }
+    isHostDisabled = false;
+    const incoming = filterIssuesAgainstSessionDict(
+      (report.issues || []).filter(
+        (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
+      ),
+      text
+    );
+    if (payload.isDelta) {
+      const kept = currentIssues.filter(
+        (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
+      );
+      currentIssues = [...kept, ...incoming];
+    } else {
+      currentIssues = incoming;
+    }
+    if (currentIssues.length === 0 && popoverMode === "issue") {
+      closePopover();
+    } else if (popoverEl && !popoverEl.hidden && popoverMode === "pill") {
+      popoverIssues = currentIssues;
+      renderPopoverContent();
+    }
+    renderUnderlines();
+    renderPill();
   }
 
   // ---------------------------------------------------------------------------
@@ -2055,7 +2798,10 @@
     let domWatchObserver = null;
     let domWatchDebounce = null;
     let selectionTimer = null;
-    let analyzeSeq = 0;
+    let gdocsIdlePollTimer = null;
+    let lastGdocsKeystrokeAt = 0;
+    let lastGdocsTextChangeAt = 0;
+    let lastObservedDomText = "";
 
     let isComposing = false;
     let lastInserted = { text: "", ts: 0, via: "" };
@@ -2067,6 +2813,25 @@
     let sourceMode = "idle"; // "idle" | "buffer" | "selection" | "dom" | "clipboard"
     let inlineNotice = "";
     let inlineNoticeTimer = null;
+
+    function extractGoogleDocsText() {
+      return extractGoogleDocsDomText(document, containerEl);
+    }
+
+    function markGdocsTypingActivity(isPaste = false) {
+      lastGdocsKeystrokeAt = Date.now();
+      isTyping = true;
+      analysisSeq += 1;
+      isAnalyzing = false;
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+      if (popoverEl && !popoverEl.hidden) {
+        closePopover();
+      }
+      if (!isPaste) {
+        renderGoogleDocsPill();
+      }
+    }
 
     function setInlineNotice(msg, durationMs = 3000) {
       clearTimeout(inlineNoticeTimer);
@@ -2171,10 +2936,17 @@
       }
     }
 
-    function onBufferMutated() {
+    function onBufferMutated(isPaste = false) {
       const text = buffer.getText();
+      lastGdocsTextChangeAt = Date.now();
+      analysisSeq += 1;
       sourceMode = text.trim().length >= 2 ? "buffer" : "idle";
-      scheduleGoogleDocsAnalyze(text, sourceMode, false);
+      scheduleGoogleDocsAnalyze(
+        text,
+        sourceMode,
+        false,
+        isPaste ? PASTE_SETTLE_MS : IDLE_DEBOUNCE_MS
+      );
     }
 
     function bindEventIframe() {
@@ -2216,6 +2988,24 @@
           clearTimeout(pendingKeyTimer);
           pendingKeyTimer = null;
           pendingKeyChar = null;
+          markGdocsTypingActivity(false);
+        },
+        true
+      );
+
+      iframeDoc.addEventListener(
+        "compositionupdate",
+        () => {
+          markGdocsTypingActivity(false);
+        },
+        true
+      );
+
+      iframeDoc.addEventListener(
+        "beforeinput",
+        (ev) => {
+          const inputType = (ev && ev.inputType) || "";
+          markGdocsTypingActivity(inputType === "insertFromPaste");
         },
         true
       );
@@ -2230,7 +3020,7 @@
           const data = cleanGoogleDocsText(ev && ev.data);
           if (data && buffer.insert(data)) {
             lastInserted = { text: data, ts: Date.now(), via: "compositionend" };
-            onBufferMutated();
+            onBufferMutated(false);
           }
         },
         true
@@ -2242,12 +3032,13 @@
           clearTimeout(pendingKeyTimer);
           pendingKeyTimer = null;
           pendingKeyChar = null;
+          markGdocsTypingActivity(true);
           const pasted = cleanGoogleDocsText(
             ev && ev.clipboardData && ev.clipboardData.getData("text/plain")
           );
           if (pasted && buffer.insert(pasted)) {
             lastInserted = { text: pasted, ts: Date.now(), via: "paste" };
-            onBufferMutated();
+            onBufferMutated(true);
           }
         },
         true
@@ -2337,6 +3128,9 @@
           if (ev.key === "Escape") {
             closePopover();
             return;
+          }
+          if (!isNonTypingKeyEvent(ev)) {
+            markGdocsTypingActivity(false);
           }
           if (ev.isComposing || ev.key === "Dead" || ev.key === "Process" || isComposing) {
             return;
@@ -2469,8 +3263,14 @@
       }, 45);
     }
 
-    function scheduleGoogleDocsAnalyze(textOverride = null, modeOverride = null, immediate = false) {
+    function scheduleGoogleDocsAnalyze(
+      textOverride = null,
+      modeOverride = null,
+      immediate = false,
+      delayOverride = null
+    ) {
       clearTimeout(debounceTimer);
+      debounceTimer = null;
       if (isHostDisabled) {
         return;
       }
@@ -2479,7 +3279,7 @@
       let mode = modeOverride || sourceMode;
 
       if (candidate.trim().length < 2) {
-        const domText = extractGoogleDocsDomText(document, containerEl);
+        const domText = extractGoogleDocsText();
         if (domText.length >= 2) {
           candidate = domText;
           mode = "dom";
@@ -2498,6 +3298,7 @@
         analyzedText = "";
         sourceMode = "idle";
         currentIssues = [];
+        isTyping = false;
         isAnalyzing = false;
         renderGoogleDocsPill();
         if (popoverEl && !popoverEl.hidden) {
@@ -2508,11 +3309,13 @@
       }
 
       sourceMode = mode;
-      isAnalyzing = true;
-      renderGoogleDocsPill();
 
       const run = async () => {
-        const reqSeq = ++analyzeSeq;
+        const reqSeq = ++analysisSeq;
+        isTyping = false;
+        isAnalyzing = true;
+        renderGoogleDocsPill();
+
         const report = await sendMsg({
           type: "analyze",
           text: candidate,
@@ -2521,7 +3324,10 @@
           fast_only: true,
           host: window.location.hostname || "docs.google.com",
         });
-        if (reqSeq !== analyzeSeq) {
+        if (reqSeq !== analysisSeq || isTyping) {
+          if (reqSeq === analysisSeq) {
+            isAnalyzing = false;
+          }
           return;
         }
         isAnalyzing = false;
@@ -2533,8 +3339,11 @@
         }
         isHostDisabled = false;
         analyzedText = candidate;
-        currentIssues = (report.issues || []).filter(
-          (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
+        currentIssues = filterIssuesAgainstSessionDict(
+          (report.issues || []).filter(
+            (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
+          ),
+          candidate
         );
         if (popoverEl && !popoverEl.hidden && popoverMode === "pill") {
           popoverIssues = currentIssues;
@@ -2544,10 +3353,43 @@
       };
 
       if (immediate) {
+        isTyping = false;
         run();
-      } else {
-        debounceTimer = setTimeout(run, DEBOUNCE_MS);
+        return;
       }
+
+      const minDelay =
+        typeof delayOverride === "number" ? delayOverride : IDLE_DEBOUNCE_MS;
+      const scheduledSeq = analysisSeq;
+
+      const scheduleWhenIdle = () => {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+        if (scheduledSeq !== analysisSeq) {
+          return;
+        }
+        const now = Date.now();
+        const sinceKeystroke = lastGdocsKeystrokeAt ? now - lastGdocsKeystrokeAt : Infinity;
+        const sinceTextChange = lastGdocsTextChangeAt ? now - lastGdocsTextChangeAt : Infinity;
+        const remaining = Math.max(
+          minDelay - sinceKeystroke,
+          minDelay - sinceTextChange,
+          0
+        );
+        if (remaining > 0) {
+          isTyping = true;
+          renderGoogleDocsPill();
+          debounceTimer = setTimeout(scheduleWhenIdle, remaining + 15);
+          return;
+        }
+        isTyping = false;
+        run();
+      };
+
+      if (isTyping) {
+        renderGoogleDocsPill();
+      }
+      debounceTimer = setTimeout(scheduleWhenIdle, minDelay);
     }
 
     function positionGoogleDocsUi() {
@@ -2603,11 +3445,17 @@
         return;
       }
       const count = currentIssues.length;
-      pillEl.classList.toggle("gc-pill-issues", count > 0);
-      pillEl.classList.toggle("gc-pill-busy", isAnalyzing);
+      pillEl.classList.toggle("gc-pill-typing", isTyping);
+      pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+      pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
       pillEl.innerHTML = "";
 
-      if (isAnalyzing && count === 0) {
+      if (isTyping) {
+        const quietDot = document.createElement("span");
+        quietDot.className = "gc-typing-dot";
+        pillEl.appendChild(quietDot);
+        pillEl.title = "GrammarCraft (Google Docs): aguardando pausa na digitação…";
+      } else if (isAnalyzing && count === 0) {
         const spin = document.createElement("span");
         spin.className = "gc-spinner";
         pillEl.appendChild(spin);
@@ -2621,7 +3469,7 @@
         pillEl.title =
           sourceMode === "idle"
             ? "GrammarCraft (Google Docs): pronto — clique para revisar"
-            : "GrammarCraft (Google Docs): tudo certo";
+            : "GrammarCraft (Google Docs): tudo certo — clique para melhorar frases";
       }
       positionGoogleDocsUi();
     }
@@ -2905,6 +3753,19 @@
             }
           }
 
+          const snippetWord = getIssueSnippet(analyzedText, issue);
+          if (isSingleWordSnippet(snippetWord)) {
+            const dictBtn = document.createElement("button");
+            dictBtn.type = "button";
+            dictBtn.className = "gc-btn-dict";
+            dictBtn.textContent = "+ Dicionário";
+            dictBtn.title = `Adicionar "${snippetWord}" ao dicionário pessoal`;
+            dictBtn.addEventListener("click", () => {
+              addWordToPersonalDictionary(snippetWord, analyzedText);
+            });
+            actions.appendChild(dictBtn);
+          }
+
           const dismissBtn = document.createElement("button");
           dismissBtn.type = "button";
           dismissBtn.className = "gc-btn-secondary";
@@ -2926,8 +3787,39 @@
         }
       }
 
+      renderRewriteSection(body, async (proposal) => {
+        if (tryDirectIframeApply(proposal.original, proposal.rewritten)) {
+          const msg = "Frase melhorada aplicada no Google Docs";
+          setInlineNotice(msg);
+          showFloatingToast(msg);
+          return;
+        }
+        const copied = await copyTextToClipboard(proposal.rewritten);
+        const msg = copied
+          ? "Frase melhorada copiada — pressione Ctrl+V"
+          : `Copie manualmente: ${proposal.rewritten}`;
+        setInlineNotice(msg);
+        showFloatingToast(msg);
+      });
+
       const footer = document.createElement("div");
       footer.className = "gc-gdocs-footer";
+
+      const rewriteBtn = document.createElement("button");
+      rewriteBtn.type = "button";
+      rewriteBtn.className = "gc-btn-rewrite";
+      rewriteBtn.disabled = rewriteState.status === "loading";
+      rewriteBtn.textContent =
+        rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
+      rewriteBtn.addEventListener("click", () => {
+        const candidateText =
+          analyzedText ||
+          readAnySelectionText() ||
+          extractGoogleDocsText() ||
+          buffer.getText();
+        requestSentenceRewrite(candidateText, 0);
+      });
+      footer.appendChild(rewriteBtn);
 
       const reviewBtn = document.createElement("button");
       reviewBtn.type = "button";
@@ -2943,6 +3835,40 @@
     }
 
     // Bind top-document listeners cleanly for Google Docs canvas mode.
+    document.addEventListener(
+      "keydown",
+      (ev) => {
+        if (!ev) {
+          return;
+        }
+        if (ev.key === "Escape") {
+          closePopover();
+          return;
+        }
+        if (!isNonTypingKeyEvent(ev)) {
+          markGdocsTypingActivity(false);
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      "beforeinput",
+      (ev) => {
+        const inputType = (ev && ev.inputType) || "";
+        markGdocsTypingActivity(inputType === "insertFromPaste");
+      },
+      true
+    );
+
+    document.addEventListener(
+      "compositionupdate",
+      () => {
+        markGdocsTypingActivity(false);
+      },
+      true
+    );
+
     document.addEventListener(
       "mouseup",
       (ev) => {
@@ -2990,12 +3916,13 @@
         if (lastInserted.via === "paste" && now - lastInserted.ts < 80) {
           return;
         }
+        markGdocsTypingActivity(true);
         const pasted = cleanGoogleDocsText(
           ev && ev.clipboardData && ev.clipboardData.getData("text/plain")
         );
         if (pasted && buffer.insert(pasted)) {
           lastInserted = { text: pasted, ts: now, via: "paste" };
-          onBufferMutated();
+          onBufferMutated(true);
         }
       },
       true
@@ -3028,6 +3955,22 @@
     window.addEventListener("scroll", () => scheduleReposition(false), true);
     window.addEventListener("resize", () => scheduleReposition(false));
 
+    function checkGoogleDocsDomTextChange() {
+      if (isHostDisabled) {
+        return;
+      }
+      const domText = extractGoogleDocsText();
+      if (domText === lastObservedDomText) {
+        return;
+      }
+      lastObservedDomText = domText;
+      lastGdocsTextChangeAt = Date.now();
+      analysisSeq += 1;
+      if (domText.length >= 2 && domText !== analyzedText) {
+        scheduleGoogleDocsAnalyze(domText, "dom", false);
+      }
+    }
+
     // Watch for asynchronous mount/recreation of Google Docs editor container & event iframe.
     if (typeof MutationObserver !== "undefined" && document.body) {
       domWatchObserver = new MutationObserver(() => {
@@ -3042,10 +3985,15 @@
           if (!boundIframe || !boundIframe.isConnected) {
             bindEventIframe();
           }
+          checkGoogleDocsDomTextChange();
         }, 350);
       });
       domWatchObserver.observe(document.body, { childList: true, subtree: true });
     }
+
+    gdocsIdlePollTimer = setInterval(() => {
+      checkGoogleDocsDomTextChange();
+    }, 500);
 
     ensureUi();
     refreshContainerBinding();
@@ -3066,9 +4014,10 @@
         return;
       }
       renderGoogleDocsPill();
-      const initialDomText = extractGoogleDocsDomText(document, containerEl);
+      const initialDomText = extractGoogleDocsText();
+      lastObservedDomText = initialDomText;
       if (initialDomText.length >= 2) {
-        scheduleGoogleDocsAnalyze(initialDomText, "dom", false);
+        scheduleGoogleDocsAnalyze(initialDomText, "dom", false, FOCUS_SETTLE_MS);
       }
     });
 
@@ -3100,15 +4049,72 @@
   );
 
   document.addEventListener(
-    "input",
+    "keydown",
+    (event) => {
+      if (!event) {
+        return;
+      }
+      if (event.key === "Escape") {
+        closePopover();
+        return;
+      }
+      const editable = findEditableFromEvent(event);
+      if (editable && !isNonTypingKeyEvent(event)) {
+        markUserTyping(editable, IDLE_DEBOUNCE_MS);
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    "paste",
     (event) => {
       const editable = findEditableFromEvent(event);
       if (editable) {
-        if (editable !== activeElement) {
-          activateElement(editable);
-        } else {
-          scheduleAnalyze();
-        }
+        lastPasteAt = Date.now();
+        markUserTyping(editable, PASTE_SETTLE_MS);
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    "input",
+    (event) => {
+      if (isApplyingProgrammaticEdit) {
+        return;
+      }
+      const editable = findEditableFromEvent(event);
+      if (editable) {
+        const isPasteInput =
+          (event && event.inputType === "insertFromPaste") ||
+          Date.now() - lastPasteAt < 80;
+        markUserTyping(editable, isPasteInput ? PASTE_SETTLE_MS : IDLE_DEBOUNCE_MS);
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    "focusout",
+    (event) => {
+      if (!activeElement) {
+        return;
+      }
+      const leaving = findEditableFromEvent(event);
+      if (leaving !== activeElement) {
+        return;
+      }
+      const nextTarget = event && event.relatedTarget;
+      if (nextTarget && hostEl && (nextTarget === hostEl || hostEl.contains(nextTarget))) {
+        return;
+      }
+      if (isTyping) {
+        isTyping = false;
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+        analysisSeq += 1;
+        renderPill();
       }
     },
     true
