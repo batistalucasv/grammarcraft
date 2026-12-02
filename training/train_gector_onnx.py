@@ -407,7 +407,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
 
     # Slightly downweight $KEEP to counter ~90% class imbalance while preserving precision.
     class_weights = torch.ones(len(vocab), dtype=torch.float32, device=device)
-    class_weights[0] = 0.35
+    class_weights[0] = max(0.1, min(1.0, float(args.keep_class_weight)))
     edit_loss_fn = nn.CrossEntropyLoss(
         weight=class_weights,
         ignore_index=-100,
@@ -455,7 +455,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         target_model.train()
         distill_t = max(0.5, float(args.distill_temp))
         distill_alpha = max(0.0, min(0.9, float(args.distill_alpha)))
-        distill_k = min(32, len(vocab))
+        distill_k = min(max(8, int(args.distill_top_k)), len(vocab))
 
         for epoch in range(epochs):
             total_loss = 0.0
@@ -635,6 +635,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                     limit=min(400, max(100, args.dev_eval_limit)),
                     keep_bias=cal_metrics["keep_bias"],
                     min_error_prob=cal_metrics["min_error_prob"],
+                    min_edit_confidence=cal_metrics.get("min_edit_confidence", 0.45),
                 )
                 if onnx_check is not None:
                     print(
@@ -666,6 +667,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                             limit=min(400, max(100, args.dev_eval_limit)),
                             keep_bias=cal_metrics["keep_bias"],
                             min_error_prob=cal_metrics["min_error_prob"],
+                            min_edit_confidence=cal_metrics.get("min_edit_confidence", 0.45),
                         )
                         print(
                             f"ONNX Mixed INT8 Dev check ({quant_mode}): {json.dumps(onnx_check)}",
@@ -711,7 +713,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             "calibration": {
                 "keep_bias": cal_metrics["keep_bias"],
                 "min_error_prob": cal_metrics["min_error_prob"],
-                "min_edit_confidence": 0.45,
+                "min_edit_confidence": cal_metrics.get("min_edit_confidence", 0.45),
                 "max_iterations": args.max_iterations,
                 "verify_edits": args.verify_edits,
             },
@@ -832,11 +834,6 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
     run_stage(model, stage2_rows, args.stage2_epochs, args.lr * 0.5, "stage2-hard", args.batch_size, grad_accum, teacher_model)
     run_stage(model, train_rows, args.stage3_epochs, args.lr * 0.25, "stage3-precision", args.batch_size, grad_accum, teacher_model)
 
-    if teacher_model is not None:
-        del teacher_model
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-
     best_cal = calibrate_on_dev(
         model,
         tokenizer,
@@ -860,6 +857,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         args.dev_eval_limit,
         best_cal["keep_bias"],
         best_cal["min_error_prob"],
+        min_edit_confidence=best_cal.get("min_edit_confidence", 0.45),
         eval_batch_size=eval_bs,
         use_amp=use_amp,
         amp_dtype=amp_dtype,
@@ -875,6 +873,76 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
         Path(args.out_dir),
         extra_meta=teacher_meta or None,
     )
+    del model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    if args.fast_student_out_dir:
+        fast_layers = max(1, int(args.fast_student_layers))
+        fast_id = args.fast_student_model_id or f"{args.model_id}-fast-{fast_layers}l"
+        print(
+            f"=== Phase C: Distilling `{args.teacher_encoder or args.encoder}` -> Fast {fast_layers}L Student `{fast_id}` ===",
+            flush=True,
+        )
+        fast_model = TwoHeadGector(
+            args.encoder,
+            len(vocab),
+            fast_layers,
+            grad_checkpointing=args.grad_checkpointing,
+        ).to(device)
+        fast_lr = args.lr * 1.15
+        run_stage(fast_model, stage1_rows, args.stage1_epochs, fast_lr, "fast-s1", args.batch_size, grad_accum, teacher_model)
+        run_stage(fast_model, stage2_rows, args.stage2_epochs, fast_lr * 0.5, "fast-s2", args.batch_size, grad_accum, teacher_model)
+        run_stage(fast_model, train_rows, args.stage3_epochs, fast_lr * 0.25, "fast-s3", args.batch_size, grad_accum, teacher_model)
+        if teacher_model is not None:
+            del teacher_model
+            teacher_model = None
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+        fast_cal = calibrate_on_dev(
+            fast_model,
+            tokenizer,
+            dev_rows,
+            tag_to_id,
+            device,
+            args.max_length,
+            args.dev_eval_limit,
+            eval_batch_size=eval_bs,
+            use_amp=use_amp,
+            amp_dtype=amp_dtype,
+        )
+        print(f"Fast-{fast_layers}L Dev calibration: {json.dumps(fast_cal)}", flush=True)
+        fast_frozen = evaluate_split_with_calibration(
+            fast_model,
+            tokenizer,
+            frozen_rows,
+            tag_to_id,
+            device,
+            args.max_length,
+            args.dev_eval_limit,
+            fast_cal["keep_bias"],
+            fast_cal["min_error_prob"],
+            min_edit_confidence=fast_cal.get("min_edit_confidence", 0.45),
+            eval_batch_size=eval_bs,
+            use_amp=use_amp,
+            amp_dtype=amp_dtype,
+        )
+        print(f"Fast-{fast_layers}L FrozenTest evaluation: {json.dumps(fast_frozen)}", flush=True)
+        export_bundle(
+            fast_model,
+            fast_id,
+            args.encoder,
+            fast_cal,
+            fast_frozen,
+            Path(args.fast_student_out_dir),
+            extra_meta=teacher_meta or None,
+        )
+        del fast_model
+
+    if teacher_model is not None:
+        del teacher_model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
 
 def _collect_top1_predictions(
@@ -948,12 +1016,13 @@ def _score_cached(
     cached: list[tuple[list[tuple[int, float, int, float]], float]],
     kb: float,
     mep: float,
+    min_edit_confidence: float = 0.45,
 ) -> dict[str, Any]:
     tp = fp = fn = 0
     for word_entries, sent_err in cached:
         gated = sent_err < mep
         for gold, p_keep, alt_id, p_alt in word_entries:
-            if gated or p_keep + kb >= p_alt or p_alt < 0.45:
+            if gated or p_keep + kb >= p_alt or p_alt < min_edit_confidence:
                 pred = 0
             else:
                 pred = alt_id
@@ -971,6 +1040,7 @@ def _score_cached(
     return {
         "keep_bias": kb,
         "min_error_prob": mep,
+        "min_edit_confidence": min_edit_confidence,
         "precision": round(prec, 4),
         "recall": round(rec, 4),
         "f05": round(f05, 4),
@@ -990,7 +1060,7 @@ def calibrate_on_dev(
     use_amp: bool = False,
     amp_dtype: Any = None,
 ) -> dict[str, Any]:
-    """Grid-searches `(keep_bias, min_error_prob)` strictly on `Dev` to maximize token-level F0.5."""
+    """Grid-searches `(keep_bias, min_error_prob, min_edit_confidence)` strictly on `Dev` to maximize token-level F0.5."""
     cached = _collect_top1_predictions(
         model,
         tokenizer,
@@ -1004,14 +1074,15 @@ def calibrate_on_dev(
         amp_dtype=amp_dtype,
     )
     if not cached:
-        return {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
+        return {"keep_bias": 0.25, "min_error_prob": 0.45, "min_edit_confidence": 0.45, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
 
-    best = {"keep_bias": 0.25, "min_error_prob": 0.45, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(cached)}
-    for kb in (0.10, 0.25, 0.40, 0.50, 0.60, 0.68, 0.75, 0.82):
-        for mep in (0.30, 0.45, 0.60, 0.70, 0.75, 0.80, 0.85):
-            cand = _score_cached(cached, kb, mep)
-            if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
-                best = cand
+    best = {"keep_bias": 0.25, "min_error_prob": 0.45, "min_edit_confidence": 0.45, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(cached)}
+    for kb in (0.25, 0.40, 0.50, 0.60, 0.68, 0.75, 0.80, 0.84, 0.88, 0.92):
+        for mep in (0.45, 0.60, 0.70, 0.75, 0.80, 0.85, 0.88, 0.91):
+            for mec in (0.40, 0.45, 0.52, 0.60):
+                cand = _score_cached(cached, kb, mep, mec)
+                if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
+                    best = cand
     return best
 
 
@@ -1025,6 +1096,7 @@ def evaluate_split_with_calibration(
     limit: int,
     keep_bias: float,
     min_error_prob: float,
+    min_edit_confidence: float = 0.45,
     eval_batch_size: int = 64,
     use_amp: bool = False,
     amp_dtype: Any = None,
@@ -1043,7 +1115,7 @@ def evaluate_split_with_calibration(
     )
     if not cached:
         return {"precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
-    return _score_cached(cached, keep_bias, min_error_prob)
+    return _score_cached(cached, keep_bias, min_error_prob, min_edit_confidence)
 
 
 def evaluate_onnx_split(
@@ -1055,6 +1127,7 @@ def evaluate_onnx_split(
     limit: int,
     keep_bias: float,
     min_error_prob: float,
+    min_edit_confidence: float = 0.45,
 ) -> dict[str, Any] | None:
     """Runs actual exported ONNX inference via `onnxruntime` on Dev rows to verify quantization fidelity."""
     try:
@@ -1098,7 +1171,7 @@ def evaluate_onnx_split(
             word_entries.append((gold, p_keep, alt_id, p_alt))
             sent_err = max(sent_err, float(dets[pos]))
         cached.append((word_entries, sent_err))
-    return _score_cached(cached, keep_bias, min_error_prob)
+    return _score_cached(cached, keep_bias, min_error_prob, min_edit_confidence)
 
 
 def benchmark_onnx_cpu_latency(onnx_path: Path, iterations: int = 30, budget_ms: float = 300.0) -> None:
@@ -1163,9 +1236,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--teacher-stage1-epochs", type=int, default=2)
     parser.add_argument("--teacher-stage2-epochs", type=int, default=1)
     parser.add_argument("--teacher-stage3-epochs", type=int, default=1)
-    parser.add_argument("--distill-alpha", type=float, default=0.45, help="Weight of teacher top-32 KL + detect KD loss")
+    parser.add_argument("--distill-alpha", type=float, default=0.45, help="Weight of teacher top-K KL + detect KD loss")
     parser.add_argument("--distill-temp", type=float, default=2.0, help="Distillation softmax temperature")
+    parser.add_argument("--distill-top-k", type=int, default=32, help="Top-K teacher logits for KL distillation")
+    parser.add_argument("--keep-class-weight", type=float, default=0.35, help="Cross-entropy weight for $KEEP class (index 0)")
     parser.add_argument("--teacher-out-dir", default=None, help="Optional output dir to also export the 24-layer teacher INT8 ONNX bundle")
+    parser.add_argument("--fast-student-out-dir", default=None, help="Optional output dir to also distill a fast truncated student (e.g. 6L) from the same teacher")
+    parser.add_argument("--fast-student-layers", type=int, default=6, help="Layer count for optional --fast-student-out-dir (default: 6)")
+    parser.add_argument("--fast-student-model-id", default=None, help="Optional model_id for fast student bundle")
     parser.add_argument("--stage1-epochs", type=int, default=2)
     parser.add_argument("--stage2-epochs", type=int, default=1)
     parser.add_argument("--stage3-epochs", type=int, default=1)

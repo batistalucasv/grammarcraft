@@ -306,6 +306,7 @@ const PT_BR_UNAMBIGUOUS_ACCENTS: &[(&str, &str)] = &[
 
 /// Sorted single-word spelling/spacing traps in everyday PT-BR.
 const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
+    ("apartir", "a partir", "Escreva separadamente: `a partir`."),
     (
         "atravez",
         "através",
@@ -321,6 +322,7 @@ const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
         "com certeza",
         "Escreva separadamente: `com certeza`.",
     ),
+    ("denovo", "de novo", "Escreva separadamente: `de novo`."),
     (
         "derepente",
         "de repente",
@@ -356,6 +358,7 @@ const PT_BR_SINGLE_WORD_TRAPS: &[(&str, &str, &str)] = &[
         "por favor",
         "Escreva separadamente: `por favor`.",
     ),
+    ("porisso", "por isso", "Escreva separadamente: `por isso`."),
     (
         "previlegio",
         "privilégio",
@@ -391,9 +394,17 @@ const A_GENTE_VERB_FIXES: &[(&str, &str)] = &[
     ("fomos", "foi"),
     ("fizemos", "fez"),
     ("estamos", "está"),
+    ("estávamos", "estava"),
+    ("estavamos", "estava"),
     ("temos", "tem"),
+    ("tínhamos", "tinha"),
+    ("tinhamos", "tinha"),
     ("podemos", "pode"),
     ("precisamos", "precisa"),
+    ("queremos", "quer"),
+    ("sabemos", "sabe"),
+    ("devemos", "deve"),
+    ("conseguimos", "consegue"),
     ("somos", "é"),
 ];
 
@@ -726,6 +737,50 @@ fn check_a_gente_agreement(sent_text: &str, tokens: &[WordToken<'_>], out: &mut 
     }
 }
 
+const PARA_MIM_ADJECTIVAL_PREDICATES: &[&str] = &[
+    "difícil",
+    "dificil",
+    "fácil",
+    "facil",
+    "impossível",
+    "impossivel",
+    "possível",
+    "possivel",
+    "importante",
+    "melhor",
+    "pior",
+    "bom",
+    "ruim",
+    "questão",
+    "questao",
+    "pena",
+    "duro",
+    "complicado",
+    "simples",
+    "raro",
+    "tarde",
+    "cedo",
+    "normal",
+    "natural",
+    "estranho",
+    "ótimo",
+    "otimo",
+    "péssimo",
+    "pessimo",
+    "necessário",
+    "necessario",
+    "suficiente",
+    "claro",
+    "óbvio",
+    "obvio",
+    "perigoso",
+    "seguro",
+    "útil",
+    "util",
+    "inútil",
+    "inutil",
+];
+
 fn check_para_mim_infinitive(sent_text: &str, tokens: &[WordToken<'_>], out: &mut Vec<RawFinding>) {
     for idx in 0..tokens.len().saturating_sub(2) {
         let prep = &tokens[idx];
@@ -738,6 +793,13 @@ fn check_para_mim_infinitive(sent_text: &str, tokens: &[WordToken<'_>], out: &mu
             || !plain_space_between(sent_text, pron.end, verb.start)
             || is_in_code_or_url(sent_text, prep.start, verb.end)
         {
+            continue;
+        }
+        let preceded_by_predicate = idx
+            .checked_sub(1)
+            .filter(|&p| plain_space_between(sent_text, tokens[p].end, prep.start))
+            .is_some_and(|p| PARA_MIM_ADJECTIVAL_PREDICATES.contains(&tokens[p].lower.as_str()));
+        if preceded_by_predicate {
             continue;
         }
         if !PARA_MIM_INFINITIVES.contains(&verb.lower.as_str()) {
@@ -869,6 +931,27 @@ fn check_multiword_traps(sent_text: &str, tokens: &[WordToken<'_>], out: &mut Ve
                     replacements: vec![Replacement::new(suggested)],
                 });
             }
+        } else if first.lower == "entre"
+            && second.lower == "eu"
+            && let Some(conj) = tokens.get(idx + 2)
+            && conj.lower == "e"
+            && plain_space_between(sent_text, second.end, conj.start)
+            && !is_in_code_or_url(sent_text, first.start, conj.end)
+        {
+            let suggested = preserve_case(second.raw, "mim");
+            out.push(RawFinding {
+                rule_id: "grammar.pt_everyday_pronoun",
+                category: IssueCategory::SpellingAndGrammar,
+                severity: Severity::Warning,
+                confidence: Confidence::High,
+                rel_start: second.start,
+                rel_end: second.end,
+                title: "Uso do pronome".to_owned(),
+                explanation:
+                    "Após a preposição `entre`, use o pronome oblíquo `mim` (`entre mim e ...`)."
+                        .to_owned(),
+                replacements: vec![Replacement::new(suggested)],
+            });
         } else if first.lower == "mim" && MIM_OBJECT_VERBS.contains(&second.lower.as_str()) {
             let preceded_by_prep = idx
                 .checked_sub(1)
@@ -1307,5 +1390,52 @@ mod tests {
             report.issues
         );
         Ok(())
+    }
+
+    #[test]
+    fn catches_entre_eu_e_expanded_a_gente_and_spacing_traps_without_predicate_fp() {
+        let entre = check_sentence("Isso fica entre eu e você.", "pt-BR");
+        assert!(
+            entre
+                .iter()
+                .any(|f| f.replacements.first().map(|r| r.text.as_str()) == Some("mim")),
+            "expected `entre eu e` -> `mim`, got {entre:?}"
+        );
+        let entre_inf = check_sentence("A escolha entre eu fazer e desistir foi difícil.", "pt-BR");
+        assert!(
+            entre_inf.is_empty(),
+            "must not flag `entre eu fazer`, got {entre_inf:?}"
+        );
+
+        for (sent, expected) in [
+            ("A gente queremos terminar hoje.", "quer"),
+            ("A gente sabemos o caminho.", "sabe"),
+            ("A gente estávamos esperando.", "estava"),
+            ("A gente tínhamos certeza.", "tinha"),
+            ("A gente devemos revisar isso.", "deve"),
+            ("A gente conseguimos resolver.", "consegue"),
+            ("Vamos começar apartir de segunda.", "a partir"),
+            ("Ele tentou denovo ontem.", "de novo"),
+            ("Não sei porisso perguntei.", "por isso"),
+        ] {
+            let hits = check_sentence(sent, "pt-BR");
+            assert!(
+                hits.iter()
+                    .any(|f| f.replacements.first().map(|r| r.text.as_str()) == Some(expected)),
+                "expected `{expected}` for `{sent}`, got {hits:?}"
+            );
+        }
+
+        for valid in [
+            "Foi difícil para mim dizer não.",
+            "É difícil para mim falar sobre isso.",
+            "Está fora de questão para mim fazer isso hoje.",
+        ] {
+            let hits = check_sentence(valid, "pt-BR");
+            assert!(
+                hits.is_empty(),
+                "expected 0 FP on adjectival predicate `{valid}`, got {hits:?}"
+            );
+        }
     }
 }

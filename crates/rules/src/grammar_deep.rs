@@ -801,6 +801,28 @@ const PT_MEIA_ADVERBIO_ADJS: &[&str] = &[
     "atrasada",
     "doida",
     "maluca",
+    "louca",
+    "doente",
+    "aberta",
+    "fechada",
+    "parada",
+    "calada",
+    "pálida",
+    "palida",
+    "acordada",
+    "desanimada",
+    "empolgada",
+    "confiante",
+    "sonolenta",
+    "exausta",
+    "preguiçosa",
+    "agitada",
+    "quieta",
+    "distraída",
+    "entusiasmada",
+    "insegura",
+    "aliviada",
+    "curiosa",
     "desconfiada",
     "assustada",
     "indecisa",
@@ -809,6 +831,50 @@ const PT_MEIA_ADVERBIO_ADJS: &[&str] = &[
     "tímida",
     "bêbada",
     "enjoada",
+];
+
+const PT_PARA_MIM_PREDICATE_GUARDS: &[&str] = &[
+    "difícil",
+    "dificil",
+    "fácil",
+    "facil",
+    "impossível",
+    "impossivel",
+    "possível",
+    "possivel",
+    "importante",
+    "melhor",
+    "pior",
+    "bom",
+    "ruim",
+    "questão",
+    "questao",
+    "pena",
+    "duro",
+    "complicado",
+    "simples",
+    "raro",
+    "tarde",
+    "cedo",
+    "normal",
+    "natural",
+    "estranho",
+    "ótimo",
+    "otimo",
+    "péssimo",
+    "pessimo",
+    "necessário",
+    "necessario",
+    "suficiente",
+    "claro",
+    "óbvio",
+    "obvio",
+    "perigoso",
+    "seguro",
+    "útil",
+    "util",
+    "inútil",
+    "inutil",
 ];
 
 const PT_IMPERSONAL_HAVER_AUX: &[(&str, &str, &str)] = &[
@@ -1773,7 +1839,7 @@ fn check_pt_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
     }
 
     let spans = word_spans(para_text);
-    for win in spans.windows(3) {
+    for (win_idx, win) in spans.windows(3).enumerate() {
         let [
             (p_start, p_end, prep),
             (m_start, m_end, pron),
@@ -1791,6 +1857,16 @@ fn check_pt_mechanics(para_text: &str, lower: &str, out: &mut Vec<RawFinding>) {
             || !is_plain_spaces(para_text, m_end, v_start)
             || is_in_backticks_or_url(para_text, p_start, v_end)
         {
+            continue;
+        }
+        let preceded_by_predicate = win_idx
+            .checked_sub(1)
+            .and_then(|prev_i| spans.get(prev_i))
+            .filter(|&(_, prev_end, _)| is_plain_spaces(para_text, *prev_end, p_start))
+            .is_some_and(|(_, _, prev_word)| {
+                PT_PARA_MIM_PREDICATE_GUARDS.contains(&prev_word.to_lowercase().as_str())
+            });
+        if preceded_by_predicate {
             continue;
         }
         let verb_lower = verb.to_lowercase();

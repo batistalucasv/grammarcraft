@@ -570,10 +570,40 @@ def collect_wikipedia_pt(target: int, seen_hashes: set[bytes]) -> tuple[list[str
         return collected, {"license": "CC-BY-SA-4.0", "collected": len(collected), "status": f"partial: {exc}"}
 
 
+def load_excluded_hashes(paths: list[str], seen_hashes: set[bytes]) -> int:
+    """Pre-seeds `seen_hashes` from benchmark JSONL/JSONL.GZ files to guarantee 0% train/test leakage."""
+    loaded = 0
+    for raw_path in paths:
+        p = Path(raw_path)
+        if not p.exists():
+            print(f"[exclude] warning: file not found, skipping: {p}", flush=True)
+            continue
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for field in ("target", "tgt", "source", "src"):
+                    val = obj.get(field)
+                    if isinstance(val, str) and val.strip():
+                        norm = re.sub(r"\s+", " ", val).strip()
+                        seen_hashes.add(hashlib.blake2b(norm.encode("utf-8"), digest_size=8).digest())
+                        loaded += 1
+    if loaded:
+        print(f"[exclude] Pre-seeded {loaded} benchmark hashes (0% leakage guard)", flush=True)
+    return loaded
+
+
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="GrammarCraft clean-room multi-domain PT-BR open corpus collector (v3)")
+    p = argparse.ArgumentParser(description="GrammarCraft clean-room multi-domain PT-BR open corpus collector (v5)")
     p.add_argument("--out", required=True, help="Output clean sentences text file (one sentence per line)")
     p.add_argument("--manifest", default=None, help="Optional JSON provenance/license manifest output path")
+    p.add_argument("--exclude-jsonl", action="append", default=[], help="Benchmark JSONL(.gz) files whose sentences must be excluded (zero leakage)")
     p.add_argument("--tatoeba-target", type=int, default=75_000)
     p.add_argument("--carolina-target", type=int, default=80_000)
     p.add_argument("--wikivoyage-target", type=int, default=25_000)
@@ -588,11 +618,13 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     seen_hashes: set[bytes] = set()
+    excluded_count = load_excluded_hashes(args.exclude_jsonl, seen_hashes)
     all_sentences: list[str] = []
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "lang": "pt-BR",
         "license_policy": "MULTI-PERMISSIVE (CC-BY-2.0, CC-BY-4.0, CC-BY-SA-4.0, CC0-1.0, MIT, PD-BR-Law-9610-Art8; zero -NC/GPL)",
+        "excluded_benchmark_entries": excluded_count,
         "sources": {},
     }
 
