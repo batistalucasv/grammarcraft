@@ -4,7 +4,6 @@
   const isFirefox = typeof browser !== "undefined";
   const api = isFirefox ? browser : chrome;
   const fields = ["engineMode", "modelProfile", "lang", "audience", "formality", "translateTarget"];
-  const autoFixEl = document.getElementById("autoFix");
   const clarityToneEl = document.getElementById("clarityToneOptIn");
   const toggleSiteBtn = document.getElementById("toggleSiteBtn");
   const metricsEl = document.getElementById("metrics");
@@ -47,9 +46,6 @@
       if (el && settings[id]) {
         el.value = settings[id];
       }
-    }
-    if (autoFixEl) {
-      autoFixEl.checked = Boolean(settings.autoFix);
     }
     if (clarityToneEl) {
       clarityToneEl.checked = Boolean(settings.clarityToneOptIn);
@@ -109,16 +105,6 @@
         }
       }
       await sendMsg({ type: "updateSettings", settings: patch });
-      await refresh();
-    });
-  }
-
-  if (autoFixEl) {
-    autoFixEl.addEventListener("change", async () => {
-      await sendMsg({
-        type: "updateSettings",
-        settings: { autoFix: autoFixEl.checked },
-      });
       await refresh();
     });
   }
