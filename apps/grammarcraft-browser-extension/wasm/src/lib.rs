@@ -422,12 +422,102 @@ pub fn analyze_clarity_tone_json(input: &str) -> String {
         .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
 }
 
+#[derive(Debug, Deserialize)]
+struct RewriteRequest {
+    text: String,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct RewriteProposalDto {
+    original: String,
+    rewritten: String,
+    reason: String,
+    savings_chars: usize,
+    start: usize,
+    end: usize,
+    char_start: usize,
+    char_end: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct RewriteResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposals: Option<Vec<RewriteProposalDto>>,
+}
+
+fn rewrite_error(msg: impl Into<String>) -> String {
+    let resp = RewriteResponse {
+        ok: false,
+        error: Some(msg.into()),
+        language: None,
+        proposals: None,
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
+/// Pure-Rust whole-sentence clarity/conciseness rewrite JSON endpoint shared by WASM and native tests.
+pub fn rewrite_request_json(input: &str) -> String {
+    if input.len() > MAX_DOCUMENT_BYTES + 16_384 {
+        return rewrite_error("request exceeds maximum document bounds");
+    }
+    let req: RewriteRequest = match serde_json::from_str(input) {
+        Ok(r) => r,
+        Err(e) => return rewrite_error(format!("invalid JSON request: {e}")),
+    };
+    if req.text.len() > MAX_DOCUMENT_BYTES {
+        return rewrite_error(format!(
+            "document text exceeds limit of {MAX_DOCUMENT_BYTES} bytes"
+        ));
+    }
+    let resolved_lang = req
+        .lang
+        .as_deref()
+        .or(req.language.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto");
+
+    let report = grammarcraft_rules::rewrite::suggest_rewrites(&req.text, resolved_lang);
+    let proposals = report
+        .proposals
+        .into_iter()
+        .map(|p| RewriteProposalDto {
+            original: p.original,
+            rewritten: p.rewritten,
+            reason: p.reason,
+            savings_chars: p.savings_chars,
+            start: p.start,
+            end: p.end,
+            char_start: p.char_start,
+            char_end: p.char_end,
+        })
+        .collect();
+    let resp = RewriteResponse {
+        ok: true,
+        error: None,
+        language: Some(report.language),
+        proposals: Some(proposals),
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization failed"}"#.to_owned())
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm_abi {
     use core::slice;
     use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 
-    use super::{analyze_clarity_tone_json, analyze_request_json};
+    use super::{analyze_clarity_tone_json, analyze_request_json, rewrite_request_json};
 
     const MAX_WASM_ALLOC: usize = 2 * 1024 * 1024;
 
@@ -504,11 +594,37 @@ mod wasm_abi {
         }
         ((out_ptr as u64) << 32) | (bytes.len() as u64)
     }
+
+    /// Runs the whole-sentence clarity/conciseness rewriter and returns `(out_ptr << 32) | out_len`.
+    /// Caller must release the returned buffer with `gc_dealloc(out_ptr, out_len)`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn gc_rewrite_json(ptr: *const u8, len: usize) -> u64 {
+        let out = if ptr.is_null() || len == 0 || len > MAX_WASM_ALLOC {
+            super::rewrite_error("invalid WASM input pointer or length")
+        } else {
+            // SAFETY: caller provides a valid readable buffer of `len` bytes allocated via `gc_alloc`.
+            let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+            match core::str::from_utf8(bytes) {
+                Ok(text) => rewrite_request_json(text),
+                Err(_) => super::rewrite_error("input is not valid UTF-8"),
+            }
+        };
+        let bytes = out.as_bytes();
+        let out_ptr = gc_alloc(bytes.len());
+        if out_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: `out_ptr` was just allocated with `bytes.len()` bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+        }
+        ((out_ptr as u64) << 32) | (bytes.len() as u64)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_clarity_tone_json, analyze_request_json};
+    use super::{analyze_clarity_tone_json, analyze_request_json, rewrite_request_json};
     use serde_json::Value;
 
     #[test]
@@ -588,5 +704,46 @@ mod tests {
         assert_eq!(off_parsed["ok"], true);
         assert_eq!(off_parsed["model_profile"], "deterministic");
         assert_eq!(off_parsed["gector_quantized"], false);
+    }
+
+    #[test]
+    fn rewrite_endpoint_rewrites_pt_en_and_skips_clean_sentences() {
+        let pt = rewrite_request_json(
+            r#"{"text":"Tendo em vista que o prazo acabou, precisamos reagendar.","lang":"auto"}"#,
+        );
+        let pt_parsed: Value = serde_json::from_str(&pt).expect("valid pt rewrite json");
+        assert_eq!(pt_parsed["ok"], true);
+        assert_eq!(pt_parsed["language"], "pt-BR");
+        let pt_proposals = pt_parsed["proposals"].as_array().expect("proposals array");
+        assert_eq!(pt_proposals.len(), 1);
+        assert_eq!(
+            pt_proposals[0]["rewritten"],
+            "Porque o prazo acabou, precisamos reagendar."
+        );
+
+        let en = rewrite_request_json(
+            r#"{"text":"In order to ship faster, we simplified the build.","lang":"en-US"}"#,
+        );
+        let en_parsed: Value = serde_json::from_str(&en).expect("valid en rewrite json");
+        assert_eq!(en_parsed["ok"], true);
+        assert_eq!(en_parsed["language"], "en-US");
+        let en_proposals = en_parsed["proposals"].as_array().expect("proposals array");
+        assert_eq!(en_proposals.len(), 1);
+        assert_eq!(
+            en_proposals[0]["rewritten"],
+            "To ship faster, we simplified the build."
+        );
+
+        let clean =
+            rewrite_request_json(r#"{"text":"O relatório está claro e pronto.","lang":"pt-BR"}"#);
+        let clean_parsed: Value = serde_json::from_str(&clean).expect("valid clean json");
+        assert_eq!(clean_parsed["ok"], true);
+        assert_eq!(clean_parsed["language"], "pt-BR");
+        assert!(
+            clean_parsed["proposals"]
+                .as_array()
+                .expect("proposals array")
+                .is_empty()
+        );
     }
 }

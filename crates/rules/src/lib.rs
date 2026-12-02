@@ -18,6 +18,7 @@ mod grammar_deep;
 mod inclusive_formality;
 mod proof_adapter;
 mod pt_br_everyday;
+pub mod rewrite;
 mod scoring;
 pub mod segmentation;
 pub mod similarity;
@@ -38,6 +39,7 @@ use grammarcraft_core::{
     TextStats, ToneProfile, WritingGoals, WritingScore,
 };
 
+pub use rewrite::{RewriteProposal, RewriteReport, suggest_rewrites};
 pub use similarity::{LocalCorpusDoc, check_local_similarity};
 pub use style_guide_eval::validate_style_rule;
 

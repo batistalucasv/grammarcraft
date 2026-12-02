@@ -13,9 +13,23 @@
   const daemonTokenEl = document.getElementById("daemonToken");
   const testDaemonBtn = document.getElementById("testDaemonBtn");
   const daemonStatusEl = document.getElementById("daemonStatus");
+  const dictCountEl = document.getElementById("dictCount");
+  const clearDictBtn = document.getElementById("clearDictBtn");
   let currentHost = "";
   let cachedDisabledHosts = [];
   let daemonHealthChecked = false;
+
+  function renderPersonalDictionary(words) {
+    const count = Array.isArray(words) ? words.length : 0;
+    if (dictCountEl) {
+      dictCountEl.textContent = `Dicionário pessoal: ${count} ${
+        count === 1 ? "palavra" : "palavras"
+      }`;
+    }
+    if (clearDictBtn) {
+      clearDictBtn.disabled = count === 0;
+    }
+  }
 
   function setDaemonStatus(text, kind = "") {
     if (!daemonStatusEl) {
@@ -115,6 +129,7 @@
     if (clarityToneEl) {
       clarityToneEl.checked = Boolean(settings.clarityToneOptIn);
     }
+    renderPersonalDictionary(settings.personalDictionary);
     const isDaemonMode = settings.engineMode === "daemon";
     if (daemonConfigEl) {
       daemonConfigEl.hidden = !isDaemonMode;
@@ -231,6 +246,22 @@
         type: "updateSettings",
         settings: { clarityToneOptIn: clarityToneEl.checked },
       });
+      await refresh();
+    });
+  }
+
+  if (clearDictBtn) {
+    clearDictBtn.addEventListener("click", async () => {
+      if (clearDictBtn.disabled) {
+        return;
+      }
+      const res = await sendMsg({
+        type: "clearDictionary",
+        action: "clearDictionary",
+      });
+      if (res && res.ok) {
+        renderPersonalDictionary([]);
+      }
       await refresh();
     });
   }

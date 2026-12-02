@@ -76,10 +76,11 @@ fn the_registry_reports_every_command() {
         "model.benchmark_latency",
         "model.infer",
         "review.clarity_tone",
+        "review.rewrite",
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 56);
+    assert_eq!(ids.len(), 57);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -2704,4 +2705,43 @@ fn wordpiece_tokenizer_encodes_subwords_and_tracks_first_subword_positions() {
     assert_eq!(enc.input_ids, vec![2, 4, 5, 6, 7, 1, 3]);
     assert_eq!(enc.attention_mask, vec![1; 7]);
     assert_eq!(enc.word_positions, vec![Some(1), Some(2), Some(4), Some(5)]);
+}
+
+#[test]
+fn review_rewrite_command_handles_pt_en_session_doc_and_bounds() {
+    let mut session = Session::new();
+
+    let pt = run(
+        &mut session,
+        "review.rewrite",
+        json!({ "text": "Tendo em vista que o prazo acabou, precisamos reagendar." }),
+    )
+    .expect("pt rewrite");
+    assert_eq!(pt["language"], "pt-BR");
+    let pt_proposals = pt["proposals"].as_array().expect("proposals array");
+    assert_eq!(pt_proposals.len(), 1);
+    assert_eq!(
+        pt_proposals[0]["rewritten"],
+        "Porque o prazo acabou, precisamos reagendar."
+    );
+
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({ "text": "In order to ship faster, we simplified the build." }),
+    )
+    .expect("set text");
+    let from_doc = run(&mut session, "review.rewrite", json!({})).expect("doc rewrite");
+    assert_eq!(from_doc["language"], "en-US");
+    let en_proposals = from_doc["proposals"].as_array().expect("proposals array");
+    assert_eq!(en_proposals.len(), 1);
+    assert_eq!(
+        en_proposals[0]["rewritten"],
+        "To ship faster, we simplified the build."
+    );
+
+    let oversized = "a".repeat(MAX_DOCUMENT_BYTES + 1);
+    let err = run(&mut session, "review.rewrite", json!({ "text": oversized }))
+        .expect_err("oversized text rejected");
+    assert!(err.to_string().contains("longer than"));
 }

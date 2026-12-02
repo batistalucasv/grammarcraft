@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 pub const MAX_API_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_TOKEN_FILE_BYTES: u64 = 4_096;
+const MAX_DICT_ADD_WORD_CHARS: usize = 128;
 const API_VERSION: &str = "1";
 
 const ALLOWED_METHODS: &[&str] = &[
@@ -28,6 +29,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "review.check",
     "review.clarity_tone",
     "review.dismiss",
+    "review.rewrite",
     "dict.add",
     "dict.remove",
     "style.add_rule",
@@ -390,7 +392,10 @@ fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
 }
 
 fn is_known_http_path(path: &str) -> bool {
-    matches!(path, "/v1/health" | "/v1/check" | "/v1/clarity-tone")
+    matches!(
+        path,
+        "/v1/health" | "/v1/check" | "/v1/clarity-tone" | "/v1/rewrite" | "/v1/dict/add"
+    )
 }
 
 fn handle_http_request(
@@ -505,10 +510,11 @@ fn handle_http_request(
             allowed_origin,
         );
     };
-    let reply = if head.path == "/v1/clarity-tone" {
-        run_v1_clarity_tone(&mut guard, Value::Null, &params)
-    } else {
-        run_v1_check(&mut guard, Value::Null, &params)
+    let reply = match head.path.as_str() {
+        "/v1/clarity-tone" => run_v1_clarity_tone(&mut guard, Value::Null, &params),
+        "/v1/rewrite" => run_http_v1_rewrite(&mut guard, &params),
+        "/v1/dict/add" => run_http_v1_dict_add(&mut guard, &params),
+        _ => run_v1_check(&mut guard, Value::Null, &params),
     };
     let status = if reply.get("ok") == Some(&Value::Bool(true)) {
         "200 OK"
@@ -716,6 +722,10 @@ fn dispatch_request(session: &mut Session, msg: &Value, expected_token: Option<&
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
         return run_v1_clarity_tone(session, id, &params);
     }
+    if method == "rewrite" {
+        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        return run_v1_rewrite(session, id, &params);
+    }
     if !ALLOWED_METHODS.contains(&method) {
         return err_reply(id, format!("method `{raw_method}` is not allowed in api"));
     }
@@ -808,6 +818,70 @@ fn run_v1_clarity_tone(session: &mut Session, id: Value, params: &Value) -> Valu
             ok_reply(id, result)
         }
         Err(err) => err_reply(id, err.to_string()),
+    }
+}
+
+fn run_v1_rewrite(session: &mut Session, id: Value, params: &Value) -> Value {
+    let started = Instant::now();
+    match session.run("review.rewrite", params) {
+        Ok(mut result) => {
+            let language = result.get("language").cloned().unwrap_or(Value::Null);
+            let proposals = result
+                .get("proposals")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert(
+                    "latency_ms".to_owned(),
+                    json!(started.elapsed().as_secs_f64() * 1000.0),
+                );
+            }
+            json!({
+                "api_version": API_VERSION,
+                "id": id,
+                "ok": true,
+                "language": language,
+                "proposals": proposals,
+                "result": result,
+            })
+        }
+        Err(err) => err_reply(id, err.to_string()),
+    }
+}
+
+fn run_http_v1_rewrite(session: &mut Session, params: &Value) -> Value {
+    if !params.is_object() {
+        return err_reply(Value::Null, "request body must be a JSON object".to_owned());
+    }
+    if params.get("text").and_then(Value::as_str).is_none() {
+        return err_reply(Value::Null, "missing string `text` field".to_owned());
+    }
+    run_v1_rewrite(session, Value::Null, params)
+}
+
+fn run_http_v1_dict_add(session: &mut Session, params: &Value) -> Value {
+    let Some(raw_word) = params.get("word").and_then(Value::as_str) else {
+        return err_reply(Value::Null, "missing string `word` field".to_owned());
+    };
+    let word = raw_word.trim();
+    if word.is_empty() {
+        return err_reply(Value::Null, "`word` must not be empty".to_owned());
+    }
+    if word.chars().count() > MAX_DICT_ADD_WORD_CHARS {
+        return err_reply(
+            Value::Null,
+            format!("`word` exceeds maximum length of {MAX_DICT_ADD_WORD_CHARS} characters"),
+        );
+    }
+    match session.run("dict.add", &json!({ "word": word })) {
+        Ok(result) => json!({
+            "api_version": API_VERSION,
+            "id": Value::Null,
+            "ok": true,
+            "word": word,
+            "result": result,
+        }),
+        Err(err) => err_reply(Value::Null, err.to_string()),
     }
 }
 
@@ -1008,5 +1082,111 @@ mod tests {
         );
         assert!(health_evil_origin.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(!health_evil_origin.contains("Access-Control-Allow-Origin"));
+    }
+
+    fn post_json_http(path: &str, body: &str, token: Option<&str>, origin: &str) -> String {
+        let auth = token
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let raw = format!(
+            "POST {path} HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             Origin: {origin}\r\n\
+             Content-Type: application/json\r\n\
+             {auth}\
+             Content-Length: {}\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        send_raw_http(&raw, "secret-loopback-token")
+    }
+
+    #[test]
+    fn http_rewrite_endpoint_returns_proposals_and_enforces_auth() {
+        let token = "secret-loopback-token";
+        let ext_origin = "moz-extension://1234abcd-5678-90ef-1234-567890abcdef";
+
+        let unauth = post_json_http(
+            "/v1/rewrite",
+            r#"{"text":"Tendo em vista que o prazo acabou, precisamos reagendar."}"#,
+            None,
+            ext_origin,
+        );
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+
+        let pt_resp = post_json_http(
+            "/v1/rewrite",
+            r#"{"text":"Tendo em vista que o prazo acabou, precisamos reagendar.","lang":"auto"}"#,
+            Some(token),
+            ext_origin,
+        );
+        assert!(pt_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(pt_resp.contains(&format!("Access-Control-Allow-Origin: {ext_origin}\r\n")));
+        let (_, pt_body) = pt_resp.split_once("\r\n\r\n").expect("http separator");
+        let parsed: Value = serde_json::from_str(pt_body).expect("valid rewrite json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["language"], "pt-BR");
+        assert_eq!(parsed["result"]["language"], "pt-BR");
+        let proposals = parsed["proposals"].as_array().expect("proposals array");
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(
+            proposals[0]["rewritten"],
+            "Porque o prazo acabou, precisamos reagendar."
+        );
+        assert_eq!(parsed["result"]["proposals"], parsed["proposals"]);
+
+        let en_resp = post_json_http(
+            "/v1/rewrite",
+            r#"{"text":"In order to ship faster, we simplified the flow.","language":"en-US"}"#,
+            Some(token),
+            ext_origin,
+        );
+        assert!(en_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        let (_, en_body) = en_resp.split_once("\r\n\r\n").expect("http separator");
+        let en_parsed: Value = serde_json::from_str(en_body).expect("valid en rewrite json");
+        assert_eq!(en_parsed["ok"], true);
+        assert_eq!(en_parsed["language"], "en-US");
+        assert_eq!(
+            en_parsed["proposals"][0]["rewritten"],
+            "To ship faster, we simplified the flow."
+        );
+    }
+
+    #[test]
+    fn http_dict_add_endpoint_validates_adds_word_and_enforces_auth() {
+        let token = "secret-loopback-token";
+        let ext_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+
+        let unauth = post_json_http(
+            "/v1/dict/add",
+            r#"{"word":"GrammarCraft"}"#,
+            None,
+            ext_origin,
+        );
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+
+        let ok_resp = post_json_http(
+            "/v1/dict/add",
+            r#"{"word":"  GrammarCraft  "}"#,
+            Some(token),
+            ext_origin,
+        );
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(ok_resp.contains(&format!("Access-Control-Allow-Origin: {ext_origin}\r\n")));
+        let (_, body) = ok_resp.split_once("\r\n\r\n").expect("http separator");
+        let parsed: Value = serde_json::from_str(body).expect("valid dict add json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["word"], "GrammarCraft");
+        assert_eq!(parsed["result"]["added"], true);
+        assert_eq!(parsed["result"]["count"], 1);
+
+        let empty_resp =
+            post_json_http("/v1/dict/add", r#"{"word":"   "}"#, Some(token), ext_origin);
+        assert!(empty_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+
+        let long_word = "a".repeat(129);
+        let long_body = format!(r#"{{"word":"{long_word}"}}"#);
+        let too_long_resp = post_json_http("/v1/dict/add", &long_body, Some(token), ext_origin);
+        assert!(too_long_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
     }
 }
