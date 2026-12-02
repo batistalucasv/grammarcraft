@@ -13,4 +13,5 @@ workspace = true
 grammarcraft-core = { workspace = true }
 craft-proof = { workspace = true }
 craft-text = { workspace = true }
+aho-corasick = { workspace = true }
 regex = { workspace = true }

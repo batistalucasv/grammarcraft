@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use grammarcraft_engine::{IssueCategory, Session, registry};
+use grammarcraft_engine::{IssueCategory, Session, auto_discover_onnx_bundle, registry};
 use serde_json::{Value, json};
 
 /// Maximum UTF-8 NDJSON request line or HTTP body size (2 MiB).
@@ -194,22 +194,7 @@ fn persist_dictionary(session: &mut Session, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn auto_discover_onnx_bundle(slot: &str) -> Option<PathBuf> {
-    if cfg!(test) || std::env::var("GRAMMARCRAFT_DISABLE_AUTO_MODELS").as_deref() == Ok("1") {
-        return None;
-    }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    let candidate = base.join("grammarcraft").join("models").join(slot);
-    candidate
-        .join("gector_meta.json")
-        .is_file()
-        .then_some(candidate)
-}
-
-pub(crate) fn load_configured_onnx_specialists(
+fn load_configured_onnx_specialists(
     session: &mut Session,
     explicit_pt: Option<&str>,
     explicit_en: Option<&str>,
@@ -225,7 +210,9 @@ pub(crate) fn load_configured_onnx_specialists(
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading PT-BR ONNX specialist bundle `{dir}`: {e}"))?;
-    } else if let Some(dir) = auto_discover_onnx_bundle("active-pt-br") {
+    } else if !cfg!(test)
+        && let Some(dir) = auto_discover_onnx_bundle("active-pt-br")
+    {
         let _ = session.load_onnx_specialist_bundle(&dir);
     }
 
@@ -233,7 +220,9 @@ pub(crate) fn load_configured_onnx_specialists(
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading EN ONNX specialist bundle `{dir}`: {e}"))?;
-    } else if let Some(dir) = auto_discover_onnx_bundle("active-en-us") {
+    } else if !cfg!(test)
+        && let Some(dir) = auto_discover_onnx_bundle("active-en-us")
+    {
         let _ = session.load_onnx_specialist_bundle(&dir);
     }
     Ok(())

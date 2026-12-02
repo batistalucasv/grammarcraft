@@ -12,35 +12,327 @@ Open scientific references:
 - Sanh et al. (2019), "DistilBERT, a distilled version of BERT: smaller, faster, cheaper and lighter".
 - Jacob et al. (2018), "Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference".
 
-Permissive base encoders (all MIT / Apache-2.0):
+Permissive WordPiece base encoders natively supported by Rust `WordPieceTokenizer` (all MIT / Apache-2.0):
 - `neuralmind/bert-base-portuguese-cased` (MIT — PT-BR specialist; use `--truncate-layers 6` for ~65 MB INT8)
+- `neuralmind/bert-large-portuguese-cased` (MIT — PT-BR teacher / full encoder)
 - `distilbert-base-cased` (Apache-2.0 — EN specialist, 6 layers native, ~65 MB INT8)
 - `distilbert-base-multilingual-cased` (Apache-2.0 — multilingual compact baseline)
-- `microsoft/mdeberta-v3-base` (MIT — multilingual balanced)
-- `xlm-roberta-base` (MIT — multilingual balanced)
+- `google/electra-base-discriminator` (Apache-2.0 — EN/multilingual WordPiece discriminator)
+
+Non-WordPiece permissive encoders (SentencePiece / BPE — e.g. `microsoft/mdeberta-v3-base`,
+`xlm-roberta-base`) are tracked in `PERMISSIVE_ENCODERS` for license reference only and are
+rejected fail-fast by `validate_wordpiece_encoder` because the pure-Rust runtime currently
+consumes WordPiece `vocab.txt` (`##` continuations + `[CLS]`/`[SEP]`/`[UNK]`) only.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import inspect
 import json
 import math
 import os
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-PERMISSIVE_ENCODERS: dict[str, str] = {
+# WordPiece encoders natively compatible with GrammarCraft's pure-Rust
+# `crates/engine/src/gector_onnx.rs::WordPieceTokenizer` (`vocab.txt` with `##`
+# continuation prefixes and `[CLS]`/`[SEP]`/`[UNK]` special tokens).
+WORDPIECE_ENCODERS: dict[str, str] = {
     "neuralmind/bert-base-portuguese-cased": "MIT",
     "neuralmind/bert-large-portuguese-cased": "MIT",
     "distilbert-base-cased": "Apache-2.0",
     "distilbert-base-multilingual-cased": "Apache-2.0",
+    "google/electra-base-discriminator": "Apache-2.0",
+}
+
+# Full permissive (MIT / Apache-2.0) allowlist for provenance auditing.
+# Non-WordPiece encoders (SentencePiece / BPE) are rejected upfront by
+# `validate_wordpiece_encoder` before downloading weights or training.
+PERMISSIVE_ENCODERS: dict[str, str] = {
+    **WORDPIECE_ENCODERS,
     "microsoft/mdeberta-v3-base": "MIT",
     "xlm-roberta-base": "MIT",
 }
+
+_NON_WORDPIECE_PATTERNS: tuple[str, ...] = (
+    "mdeberta",
+    "deberta-v3",
+    "deberta-v2",
+    "deberta",
+    "xlm-roberta",
+    "xlm_roberta",
+    "xlmroberta",
+    "roberta",
+    "camembert",
+    "albert",
+    "sentencepiece",
+    "spiece",
+    "bpe",
+    "unigram",
+    "gpt2",
+    "gpt-",
+    "bart",
+    "mbart",
+    "t5",
+    "mt5",
+    "llama",
+    "mistral",
+    "qwen",
+)
+
+_WORDPIECE_FAMILY_HINTS: tuple[str, ...] = ("bert", "distilbert", "electra")
+
+_TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:'[A-Za-zÀ-ÖØ-öø-ÿ]+)?|[^\sA-Za-zÀ-ÖØ-öø-ÿ0-9]")
+_TOKEN_HYPHEN_RE = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:[-'\u2019][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*|[^\sA-Za-zÀ-ÖØ-öø-ÿ0-9]"
+)
+
+_PT_CRASIS_PAIRS: tuple[tuple[str, str], ...] = (
+    ("a", "à"),
+    ("as", "às"),
+    ("aquele", "àquele"),
+    ("aquela", "àquela"),
+    ("aqueles", "àqueles"),
+    ("aquelas", "àquelas"),
+    ("aquilo", "àquilo"),
+)
+
+
+def validate_wordpiece_encoder(encoder_name: str, tokenizer: Any | None = None) -> None:
+    """Fail-fast guard ensuring the encoder/tokenizer uses BERT/DistilBERT/Electra WordPiece `vocab.txt`.
+
+    GrammarCraft's pure-Rust `WordPieceTokenizer` (`crates/engine/src/gector_onnx.rs`) consumes
+    WordPiece `vocab.txt` (`##` continuation prefixes, `[CLS]`/`[SEP]`/`[UNK]`) and cannot
+    tokenize SentencePiece (`▁`) or byte-level BPE (`Ġ`) models such as mDeBERTa-v3 or XLM-RoBERTa.
+    """
+    supported_list = ", ".join(sorted(WORDPIECE_ENCODERS))
+    cleaned_name = (encoder_name or "").strip()
+    lower_name = cleaned_name.lower()
+
+    if not cleaned_name and tokenizer is None:
+        raise ValueError(
+            "Encoder name is empty; Rust runtime currently supports BERT/DistilBERT/Electra "
+            f"WordPiece vocab.txt encoders only ({supported_list})."
+        )
+
+    if lower_name:
+        for bad in _NON_WORDPIECE_PATTERNS:
+            if bad in lower_name:
+                raise ValueError(
+                    f"Unsupported non-WordPiece encoder `{cleaned_name}` (matched SentencePiece/BPE "
+                    f"family `{bad}`). GrammarCraft's pure-Rust WordPieceTokenizer "
+                    "(`crates/engine/src/gector_onnx.rs`) currently supports BERT/DistilBERT/Electra "
+                    f"WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                )
+        if (
+            cleaned_name not in WORDPIECE_ENCODERS
+            and not any(hint in lower_name for hint in _WORDPIECE_FAMILY_HINTS)
+            and tokenizer is None
+        ):
+            raise ValueError(
+                f"Encoder `{cleaned_name}` is not a recognized BERT/DistilBERT/Electra WordPiece encoder. "
+                "GrammarCraft's pure-Rust WordPieceTokenizer currently supports WordPiece `vocab.txt` "
+                f"encoders only. Use one of: {supported_list}"
+            )
+
+    if tokenizer is not None:
+        tok_cls = type(tokenizer).__name__.lower()
+        tok_path = str(getattr(tokenizer, "name_or_path", "") or "").lower()
+        for source_label, probe in (("tokenizer class", tok_cls), ("tokenizer name_or_path", tok_path)):
+            if not probe:
+                continue
+            for bad in _NON_WORDPIECE_PATTERNS:
+                if bad in probe:
+                    raise ValueError(
+                        f"Unsupported non-WordPiece {source_label} `{probe}` for encoder `{cleaned_name or tok_path}`. "
+                        "GrammarCraft's pure-Rust WordPieceTokenizer currently supports BERT/DistilBERT/Electra "
+                        f"WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                    )
+
+        backend = getattr(tokenizer, "backend_tokenizer", None)
+        backend_model = getattr(backend, "model", None) if backend is not None else None
+        if backend_model is not None:
+            model_cls = type(backend_model).__name__
+            if model_cls and model_cls != "WordPiece":
+                raise ValueError(
+                    f"Tokenizer backend model `{model_cls}` for `{cleaned_name}` is not WordPiece. "
+                    "GrammarCraft's pure-Rust WordPieceTokenizer currently supports BERT/DistilBERT/Electra "
+                    f"WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                )
+
+        get_vocab = getattr(tokenizer, "get_vocab", None)
+        if callable(get_vocab):
+            vocab_dict = get_vocab()
+            if not vocab_dict:
+                raise ValueError(
+                    f"Tokenizer for `{cleaned_name}` returned an empty vocabulary; expected a WordPiece `vocab.txt`."
+                )
+            has_sp_or_bpe = any(tok.startswith("\u2581") or tok.startswith("\u0120") for tok in vocab_dict)
+            if has_sp_or_bpe:
+                raise ValueError(
+                    f"Tokenizer vocabulary for `{cleaned_name}` contains SentencePiece (`▁`) or BPE (`Ġ`) "
+                    "markers. GrammarCraft's pure-Rust WordPieceTokenizer currently supports "
+                    f"BERT/DistilBERT/Electra WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                )
+            missing_specials = [sp for sp in ("[CLS]", "[SEP]", "[UNK]") if sp not in vocab_dict]
+            if missing_specials:
+                raise ValueError(
+                    f"Tokenizer vocabulary for `{cleaned_name}` is missing WordPiece special tokens "
+                    f"{missing_specials}. GrammarCraft's pure-Rust WordPieceTokenizer currently supports "
+                    f"BERT/DistilBERT/Electra WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                )
+            if len(vocab_dict) >= 64 and not any(tok.startswith("##") for tok in vocab_dict):
+                raise ValueError(
+                    f"Tokenizer vocabulary for `{cleaned_name}` has no `##` WordPiece continuation tokens. "
+                    "GrammarCraft's pure-Rust WordPieceTokenizer currently supports BERT/DistilBERT/Electra "
+                    f"WordPiece `vocab.txt` encoders only. Use one of: {supported_list}"
+                )
+
+
+def _match_token_case(source: str, lower_target: str) -> str:
+    if (
+        len(source) > 1
+        and any(ch.isalpha() for ch in source)
+        and all((not ch.isalpha()) or ch.isupper() for ch in source)
+    ):
+        return lower_target.upper()
+    if source[:1].isupper():
+        return lower_target[:1].upper() + lower_target[1:]
+    return lower_target
+
+
+def apply_edit_tags_to_tokens(tokens: list[str], tags: list[str]) -> list[str]:
+    """Applies one GECToR tag pass (`$START` + per-token tags) matching `crates/rules/src/edit_tags.rs`."""
+    out: list[str] = []
+    if tags and tags[0].startswith("$APPEND_") and len(tags[0]) > len("$APPEND_"):
+        out.append(tags[0][len("$APPEND_") :])
+
+    for idx, src_tok in enumerate(tokens):
+        tag = tags[idx + 1] if idx + 1 < len(tags) else "$KEEP"
+        if tag == "$KEEP":
+            out.append(src_tok)
+        elif tag == "$DELETE":
+            continue
+        elif tag.startswith("$REPLACE_") and len(tag) > len("$REPLACE_"):
+            out.append(tag[len("$REPLACE_") :])
+        elif tag.startswith("$APPEND_") and len(tag) > len("$APPEND_"):
+            out.append(src_tok)
+            out.append(tag[len("$APPEND_") :])
+        elif tag == "$TRANSFORM_CASE_LOWER":
+            out.append(src_tok.lower())
+        elif tag == "$TRANSFORM_CASE_UPPER":
+            out.append(src_tok.upper())
+        elif tag == "$TRANSFORM_CASE_CAPITAL":
+            if src_tok and src_tok[0].isalpha():
+                out.append(src_tok[0].upper() + src_tok[1:].lower())
+            else:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_ADD_S":
+            out.append(src_tok + "s" if src_tok.isalpha() else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_DROP_S":
+            out.append(src_tok[:-1] if len(src_tok) > 1 and src_tok.isalpha() and src_tok.endswith("s") else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_ADD_ES":
+            out.append(src_tok + "es" if src_tok.isalpha() else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_DROP_ES":
+            out.append(src_tok[:-2] if len(src_tok) > 2 and src_tok.isalpha() and src_tok.endswith("es") else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_ADD_ED":
+            out.append(src_tok + "ed" if src_tok.isalpha() else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_DROP_ED":
+            out.append(src_tok[:-2] if len(src_tok) > 2 and src_tok.isalpha() and src_tok.endswith("ed") else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_ADD_ING":
+            out.append(src_tok + "ing" if src_tok.isalpha() else src_tok)
+        elif tag == "$TRANSFORM_SUFFIX_DROP_ING":
+            out.append(src_tok[:-3] if len(src_tok) > 3 and src_tok.isalpha() and src_tok.endswith("ing") else src_tok)
+        elif tag == "$TRANSFORM_PT_ADD_M":
+            out.append(src_tok + "m" if src_tok.isalpha() else src_tok)
+        elif tag == "$TRANSFORM_PT_DROP_M":
+            out.append(src_tok[:-1] if len(src_tok) > 1 and src_tok.isalpha() and src_tok.endswith("m") else src_tok)
+        elif tag == "$TRANSFORM_PT_ADD_CRASIS":
+            low = src_tok.lower()
+            mapped = next((_match_token_case(src_tok, cr) for pl, cr in _PT_CRASIS_PAIRS if low == pl), None)
+            out.append(mapped if mapped is not None else src_tok)
+        elif tag == "$TRANSFORM_PT_DROP_CRASIS":
+            low = src_tok.lower()
+            mapped = next((_match_token_case(src_tok, pl) for pl, cr in _PT_CRASIS_PAIRS if low == cr), None)
+            out.append(mapped if mapped is not None else src_tok)
+        elif tag == "$TRANSFORM_PT_PLURAL_AO":
+            low = src_tok.lower()
+            if src_tok.isalpha() and low.endswith("ão") and len(low) > 2:
+                out.append(_match_token_case(src_tok, low[:-2] + "ões"))
+            else:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_PT_SINGULAR_AO":
+            low = src_tok.lower()
+            if src_tok.isalpha() and low.endswith("ões") and len(low) > 3:
+                out.append(_match_token_case(src_tok, low[:-3] + "ão"))
+            else:
+                out.append(src_tok)
+        elif tag == "$TRANSFORM_PT_PLURAL_L":
+            low = src_tok.lower()
+            mapped = None
+            if src_tok.isalpha():
+                for frm, to in (("al", "ais"), ("el", "eis"), ("ol", "ois"), ("ul", "uis")):
+                    if low.endswith(frm) and len(low) > 2:
+                        mapped = _match_token_case(src_tok, low[:-2] + to)
+                        break
+            out.append(mapped if mapped is not None else src_tok)
+        elif tag == "$TRANSFORM_PT_VERB_3PL":
+            low = src_tok.lower()
+            mapped = None
+            if src_tok.isalpha():
+                for frm, to in (("ou", "aram"), ("eu", "eram"), ("iu", "iram")):
+                    if low.endswith(frm) and len(low) >= 4:
+                        mapped = _match_token_case(src_tok, low[:-2] + to)
+                        break
+            out.append(mapped if mapped is not None else src_tok)
+        else:
+            out.append(src_tok)
+    return out
+
+
+def extract_token_edits(src_tokens: list[str], hyp_tokens: list[str]) -> set[tuple[int, int, str]]:
+    """Extracts minimal ERRANT-style token edit spans `(start_tok, end_tok, replacement)` via SequenceMatcher."""
+    edits: set[tuple[int, int, str]] = set()
+    if src_tokens == hyp_tokens:
+        return edits
+    matcher = difflib.SequenceMatcher(a=src_tokens, b=hyp_tokens, autojunk=False)
+    for opcode, i1, i2, j1, j2 in matcher.get_opcodes():
+        if opcode == "equal":
+            continue
+        if opcode == "delete":
+            edits.add((i1, i2, ""))
+        else:
+            edits.add((i1, i2, " ".join(hyp_tokens[j1:j2])))
+    return edits
+
+
+def score_edit_spans(
+    src_tokens: list[str],
+    hyp_tokens: list[str],
+    tgt_tokens: list[str],
+) -> tuple[int, int, int]:
+    """Computes ERRANT-style edit-span `(tp, fp, fn)` matching `crates/rules/src/edit_tags.rs::score_edit_pair`."""
+    hyp_edits = extract_token_edits(src_tokens, hyp_tokens)
+    ref_edits = extract_token_edits(src_tokens, tgt_tokens)
+    tp = len(hyp_edits & ref_edits)
+    fp = len(hyp_edits - ref_edits)
+    fn = len(ref_edits - hyp_edits)
+    return tp, fp, fn
+
+
+def compute_f05(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
+    """Computes `(precision, recall, f05)` matching `crates/rules/src/edit_tags.rs::EditF05Metrics::from_counts`."""
+    prec = tp / (tp + fp) if (tp + fp) else 1.0
+    rec = tp / (tp + fn) if (tp + fn) else 1.0
+    denom = 0.25 * prec + rec
+    f05 = (1.25 * prec * rec) / denom if denom else 0.0
+    return prec, rec, f05
 
 
 @dataclass(frozen=True)
@@ -125,8 +417,14 @@ def build_manifest_entry(
     }
 
 
-def export_wordpiece_vocab(tokenizer: Any, dest: Path) -> dict[str, Any]:
+def export_wordpiece_vocab(
+    tokenizer: Any,
+    dest: Path,
+    encoder_name: str | None = None,
+) -> dict[str, Any]:
     """Exports standard `vocab.txt` (one token per line, index == token ID) for pure-Rust WordPiece."""
+    resolved_name = encoder_name if encoder_name is not None else str(getattr(tokenizer, "name_or_path", "") or "")
+    validate_wordpiece_encoder(resolved_name, tokenizer=tokenizer)
     vocab_dict: dict[str, int] = tokenizer.get_vocab()
     max_id = max(vocab_dict.values()) if vocab_dict else 0
     ordered = ["[UNK]"] * (max_id + 1)
@@ -169,6 +467,20 @@ def truncate_encoder_layers(encoder: Any, target_layers: int) -> int:
 
 
 def train_and_export_onnx(args: argparse.Namespace) -> None:
+    # Fail fast BEFORE importing heavy ML deps or downloading weights if encoder is non-WordPiece.
+    validate_wordpiece_encoder(args.encoder)
+    if args.teacher_encoder:
+        validate_wordpiece_encoder(args.teacher_encoder)
+
+    if args.encoder not in PERMISSIVE_ENCODERS:
+        allowed = ", ".join(sorted(WORDPIECE_ENCODERS))
+        raise SystemExit(f"Encoder `{args.encoder}` is not on the permissive WordPiece allowlist ({allowed})")
+    if args.teacher_encoder and args.teacher_encoder not in PERMISSIVE_ENCODERS:
+        allowed = ", ".join(sorted(WORDPIECE_ENCODERS))
+        raise SystemExit(
+            f"Teacher encoder `{args.teacher_encoder}` is not on the permissive WordPiece allowlist ({allowed})"
+        )
+
     try:
         import time
         import torch
@@ -182,13 +494,6 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             "Install into a venv/Colab: pip install torch transformers onnx onnxruntime datasets\n"
             f"Missing dependency: {exc}"
         ) from exc
-
-    if args.encoder not in PERMISSIVE_ENCODERS:
-        allowed = ", ".join(sorted(PERMISSIVE_ENCODERS))
-        raise SystemExit(f"Encoder `{args.encoder}` is not on the permissive allowlist ({allowed})")
-    if args.teacher_encoder and args.teacher_encoder not in PERMISSIVE_ENCODERS:
-        allowed = ", ".join(sorted(PERMISSIVE_ENCODERS))
-        raise SystemExit(f"Teacher encoder `{args.teacher_encoder}` is not on the permissive allowlist ({allowed})")
 
     rows = load_jsonl_dataset(Path(args.dataset))
     train_rows = [r for r in rows if r.split == "train"]
@@ -255,6 +560,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             return edit_logits, torch.sigmoid(detect_logits)
 
     tokenizer = AutoTokenizer.from_pretrained(args.encoder)
+    validate_wordpiece_encoder(args.encoder, tokenizer=tokenizer)
     pad_id = int(getattr(tokenizer, "pad_token_id", 0) or 0)
 
     pretok_cache: dict[int, dict[str, Any]] | None = None
@@ -624,7 +930,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                     nodes_to_exclude=head_nodes,
                 )
 
-                # Verify actual exported ONNX F0.5 on Dev subset to catch 12L/24L outlier collapse!
+                # Verify actual exported ONNX edit-span F0.5 on Dev subset to catch 12L/24L outlier collapse!
                 fp32_dev_f05 = float(cal_metrics.get("f05", 0.0))
                 onnx_check = evaluate_onnx_split(
                     int8_onnx,
@@ -636,6 +942,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                     keep_bias=cal_metrics["keep_bias"],
                     min_error_prob=cal_metrics["min_error_prob"],
                     min_edit_confidence=cal_metrics.get("min_edit_confidence", 0.45),
+                    max_iterations=args.max_iterations,
                 )
                 if onnx_check is not None:
                     print(
@@ -668,6 +975,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
                             keep_bias=cal_metrics["keep_bias"],
                             min_error_prob=cal_metrics["min_error_prob"],
                             min_edit_confidence=cal_metrics.get("min_edit_confidence", 0.45),
+                            max_iterations=args.max_iterations,
                         )
                         print(
                             f"ONNX Mixed INT8 Dev check ({quant_mode}): {json.dumps(onnx_check)}",
@@ -695,7 +1003,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             except ImportError:
                 print("warning: onnxruntime quantization unavailable; keeping FP32 ONNX artifact.")
 
-        tok_meta = export_wordpiece_vocab(tokenizer, bundle_dir / "vocab.txt")
+        tok_meta = export_wordpiece_vocab(tokenizer, bundle_dir / "vocab.txt", encoder_name=bundle_encoder)
         onnx_sha = sha256_file(final_onnx)
         gector_meta: dict[str, Any] = {
             "schema_version": 1,
@@ -788,6 +1096,7 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             args.dev_eval_limit,
             t_cal["keep_bias"],
             t_cal["min_error_prob"],
+            min_edit_confidence=t_cal.get("min_edit_confidence", 0.45),
             eval_batch_size=min(eval_bs, 64),
             use_amp=use_amp,
             amp_dtype=amp_dtype,
@@ -945,6 +1254,38 @@ def train_and_export_onnx(args: argparse.Namespace) -> None:
             torch.cuda.empty_cache()
 
 
+@dataclass(frozen=True)
+class _CachedRowPred:
+    src_tokens: list[str]
+    tgt_tokens: list[str]
+    ref_edits: frozenset[tuple[int, int, str]]
+    # Each entry: (w_id, gold_id, p_keep, alt_id, p_alt)
+    word_entries: list[tuple[int, int, float, int, float]]
+    sent_err: float
+
+
+def _tokenize_target_matching_source(row: SampleRow) -> list[str]:
+    if row.src and row.src == row.tgt:
+        return list(row.tokens)
+    if not row.tgt:
+        return apply_edit_tags_to_tokens(row.tokens, row.tags)
+    if (
+        row.src
+        and _TOKEN_HYPHEN_RE.findall(row.src) == row.tokens
+        and _TOKEN_RE.findall(row.src) != row.tokens
+    ):
+        return _TOKEN_HYPHEN_RE.findall(row.tgt)
+    return _TOKEN_RE.findall(row.tgt)
+
+
+def _row_target_tokens(row: SampleRow, multi_pass: bool = False) -> list[str]:
+    if multi_pass and row.tgt:
+        return _tokenize_target_matching_source(row)
+    if len(row.tags) == len(row.tokens) + 1:
+        return apply_edit_tags_to_tokens(row.tokens, row.tags)
+    return _tokenize_target_matching_source(row)
+
+
 def _collect_top1_predictions(
     model: Any,
     tokenizer: Any,
@@ -956,12 +1297,12 @@ def _collect_top1_predictions(
     eval_batch_size: int = 64,
     use_amp: bool = False,
     amp_dtype: Any = None,
-) -> list[tuple[list[tuple[int, float, int, float]], float]]:
-    """Collects compact `(gold_id, keep_prob, best_alt_id, best_alt_prob)` per word in fast batches."""
+) -> list[_CachedRowPred]:
+    """Collects compact `(w_id, gold_id, keep_prob, best_alt_id, best_alt_prob)` per word in fast batches."""
     import torch
 
     subset = rows[:limit] if limit > 0 else rows
-    cached: list[tuple[list[tuple[int, float, int, float]], float]] = []
+    cached: list[_CachedRowPred] = []
     model.eval()
     if amp_dtype is None:
         amp_dtype = torch.float16
@@ -998,54 +1339,148 @@ def _collect_top1_predictions(
                 alt_probs = alt_probs_batch[b_idx]
                 alt_ids = alt_ids_batch[b_idx]
                 dets = dets_batch[b_idx]
-                word_entries: list[tuple[int, float, int, float]] = []
+                word_entries: list[tuple[int, int, float, int, float]] = []
                 sent_err = 0.0
                 seen: set[int] = set()
+                max_slots = len(row.tokens) + 1
                 for pos, w_id in enumerate(word_ids):
-                    if w_id is None or w_id in seen or w_id >= len(row.tags):
+                    if w_id is None or w_id in seen or w_id >= max_slots:
                         continue
                     seen.add(w_id)
-                    gold = tag_to_id.get(row.tags[w_id], 0)
-                    word_entries.append((gold, float(keep_probs[pos]), int(alt_ids[pos]), float(alt_probs[pos])))
+                    gold = tag_to_id.get(row.tags[w_id], 0) if w_id < len(row.tags) else 0
+                    word_entries.append((w_id, gold, float(keep_probs[pos]), int(alt_ids[pos]), float(alt_probs[pos])))
                     sent_err = max(sent_err, float(dets[pos]))
-                cached.append((word_entries, sent_err))
+                src_tokens = list(row.tokens)
+                tgt_tokens = _row_target_tokens(row, multi_pass=False)
+                ref_edits = frozenset(extract_token_edits(src_tokens, tgt_tokens))
+                cached.append(
+                    _CachedRowPred(
+                        src_tokens=src_tokens,
+                        tgt_tokens=tgt_tokens,
+                        ref_edits=ref_edits,
+                        word_entries=word_entries,
+                        sent_err=sent_err,
+                    )
+                )
     return cached
 
 
 def _score_cached(
-    cached: list[tuple[list[tuple[int, float, int, float]], float]],
+    cached: list[_CachedRowPred],
+    id_to_tag: dict[int, str],
     kb: float,
     mep: float,
     min_edit_confidence: float = 0.45,
+    span_cache: list[dict[tuple[tuple[int, int], ...], tuple[int, int, int]]] | None = None,
 ) -> dict[str, Any]:
-    tp = fp = fn = 0
-    for word_entries, sent_err in cached:
-        gated = sent_err < mep
-        for gold, p_keep, alt_id, p_alt in word_entries:
+    """Scores cached predictions on ERRANT edit-span F0.5 (`precision`/`recall`/`f05`) and token-level reference metrics."""
+    span_tp = span_fp = span_fn = 0
+    tok_tp = tok_fp = tok_fn = 0
+
+    for row_idx, item in enumerate(cached):
+        gated = item.sent_err < mep
+        active_edits: list[tuple[int, int]] = []
+        for w_id, gold, p_keep, alt_id, p_alt in item.word_entries:
             if gated or p_keep + kb >= p_alt or p_alt < min_edit_confidence:
                 pred = 0
             else:
                 pred = alt_id
+                if pred != 0:
+                    active_edits.append((w_id, pred))
             if pred != 0 and pred == gold:
-                tp += 1
+                tok_tp += 1
             elif pred != 0 and pred != gold:
-                fp += 1
+                tok_fp += 1
                 if gold != 0:
-                    fn += 1
+                    tok_fn += 1
             elif pred == 0 and gold != 0:
-                fn += 1
-    prec = tp / (tp + fp) if (tp + fp) else 1.0
-    rec = tp / (tp + fn) if (tp + fn) else 0.0
-    f05 = (1.25 * prec * rec) / (0.25 * prec + rec) if (0.25 * prec + rec) else 0.0
+                tok_fn += 1
+
+        if not active_edits:
+            span_fn += len(item.ref_edits)
+            continue
+
+        edit_key = tuple(active_edits)
+        row_memo = span_cache[row_idx] if span_cache is not None else None
+        cached_counts = row_memo.get(edit_key) if row_memo is not None else None
+        if cached_counts is None:
+            pred_tags = ["$KEEP"] * (len(item.src_tokens) + 1)
+            for w_id, pred_id in active_edits:
+                if 0 <= w_id < len(pred_tags):
+                    pred_tags[w_id] = id_to_tag.get(pred_id, "$KEEP")
+            hyp_tokens = apply_edit_tags_to_tokens(item.src_tokens, pred_tags)
+            if hyp_tokens == item.src_tokens:
+                cached_counts = (0, 0, len(item.ref_edits))
+            else:
+                hyp_edits = extract_token_edits(item.src_tokens, hyp_tokens)
+                r_tp = len(hyp_edits & item.ref_edits)
+                r_fp = len(hyp_edits - item.ref_edits)
+                r_fn = len(item.ref_edits - hyp_edits)
+                cached_counts = (r_tp, r_fp, r_fn)
+            if row_memo is not None:
+                row_memo[edit_key] = cached_counts
+        span_tp += cached_counts[0]
+        span_fp += cached_counts[1]
+        span_fn += cached_counts[2]
+
+    span_prec, span_rec, span_f05 = compute_f05(span_tp, span_fp, span_fn)
+    tok_prec, tok_rec, tok_f05 = compute_f05(tok_tp, tok_fp, tok_fn)
     return {
         "keep_bias": kb,
         "min_error_prob": mep,
         "min_edit_confidence": min_edit_confidence,
-        "precision": round(prec, 4),
-        "recall": round(rec, 4),
-        "f05": round(f05, 4),
+        "precision": round(span_prec, 4),
+        "recall": round(span_rec, 4),
+        "f05": round(span_f05, 4),
+        "edit_tp": span_tp,
+        "edit_fp": span_fp,
+        "edit_fn": span_fn,
+        "token_precision": round(tok_prec, 4),
+        "token_recall": round(tok_rec, 4),
+        "token_f05": round(tok_f05, 4),
         "evaluated": len(cached),
     }
+
+
+def _select_best_calibration(
+    cached: list[_CachedRowPred],
+    id_to_tag: dict[int, str],
+) -> dict[str, Any]:
+    """Grid-searches `(keep_bias, min_error_prob, min_edit_confidence)` maximizing ERRANT edit-span F0.5."""
+    if not cached:
+        return {
+            "keep_bias": 0.25,
+            "min_error_prob": 0.45,
+            "min_edit_confidence": 0.45,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f05": 0.0,
+            "edit_tp": 0,
+            "edit_fp": 0,
+            "edit_fn": 0,
+            "token_precision": 0.0,
+            "token_recall": 0.0,
+            "token_f05": 0.0,
+            "evaluated": 0,
+        }
+
+    span_cache: list[dict[tuple[tuple[int, int], ...], tuple[int, int, int]]] = [{} for _ in cached]
+    best: dict[str, Any] = {
+        "keep_bias": 0.25,
+        "min_error_prob": 0.45,
+        "min_edit_confidence": 0.45,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f05": -1.0,
+        "evaluated": len(cached),
+    }
+    for kb in (0.25, 0.40, 0.50, 0.60, 0.68, 0.75, 0.80, 0.84, 0.88, 0.92):
+        for mep in (0.45, 0.60, 0.70, 0.75, 0.80, 0.85, 0.88, 0.91):
+            for mec in (0.40, 0.45, 0.52, 0.60):
+                cand = _score_cached(cached, id_to_tag, kb, mep, mec, span_cache=span_cache)
+                if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
+                    best = cand
+    return best
 
 
 def calibrate_on_dev(
@@ -1060,7 +1495,7 @@ def calibrate_on_dev(
     use_amp: bool = False,
     amp_dtype: Any = None,
 ) -> dict[str, Any]:
-    """Grid-searches `(keep_bias, min_error_prob, min_edit_confidence)` strictly on `Dev` to maximize token-level F0.5."""
+    """Grid-searches `(keep_bias, min_error_prob, min_edit_confidence)` strictly on `Dev` to maximize ERRANT edit-span F0.5."""
     cached = _collect_top1_predictions(
         model,
         tokenizer,
@@ -1073,17 +1508,8 @@ def calibrate_on_dev(
         use_amp=use_amp,
         amp_dtype=amp_dtype,
     )
-    if not cached:
-        return {"keep_bias": 0.25, "min_error_prob": 0.45, "min_edit_confidence": 0.45, "precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
-
-    best = {"keep_bias": 0.25, "min_error_prob": 0.45, "min_edit_confidence": 0.45, "precision": 0.0, "recall": 0.0, "f05": -1.0, "evaluated": len(cached)}
-    for kb in (0.25, 0.40, 0.50, 0.60, 0.68, 0.75, 0.80, 0.84, 0.88, 0.92):
-        for mep in (0.45, 0.60, 0.70, 0.75, 0.80, 0.85, 0.88, 0.91):
-            for mec in (0.40, 0.45, 0.52, 0.60):
-                cand = _score_cached(cached, kb, mep, mec)
-                if cand["f05"] > best["f05"] or (cand["f05"] == best["f05"] and cand["precision"] > best["precision"]):
-                    best = cand
-    return best
+    id_to_tag = {idx: tag for tag, idx in tag_to_id.items()}
+    return _select_best_calibration(cached, id_to_tag)
 
 
 def evaluate_split_with_calibration(
@@ -1114,8 +1540,121 @@ def evaluate_split_with_calibration(
         amp_dtype=amp_dtype,
     )
     if not cached:
-        return {"precision": 0.0, "recall": 0.0, "f05": 0.0, "evaluated": 0}
-    return _score_cached(cached, keep_bias, min_error_prob, min_edit_confidence)
+        return {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f05": 0.0,
+            "edit_tp": 0,
+            "edit_fp": 0,
+            "edit_fn": 0,
+            "token_precision": 0.0,
+            "token_recall": 0.0,
+            "token_f05": 0.0,
+            "evaluated": 0,
+        }
+    id_to_tag = {idx: tag for tag, idx in tag_to_id.items()}
+    return _score_cached(cached, id_to_tag, keep_bias, min_error_prob, min_edit_confidence)
+
+
+def _decode_pass_tags(
+    tokens: list[str],
+    word_preds: list[tuple[int, float, int, float]],
+    sent_err: float,
+    id_to_tag: dict[int, str],
+    keep_bias: float,
+    min_error_prob: float,
+    min_edit_confidence: float,
+) -> tuple[list[str], dict[int, int]]:
+    """Decodes one pass of GECToR tags matching Rust `decode_two_head_logits` gating."""
+    pred_tags = ["$KEEP"] * (len(tokens) + 1)
+    pred_ids: dict[int, int] = {}
+    gated = sent_err < min_error_prob
+    for w_id, p_keep, alt_id, p_alt in word_preds:
+        if gated or p_keep + keep_bias >= p_alt or p_alt < min_edit_confidence:
+            pred_id = 0
+        else:
+            pred_id = alt_id
+        pred_ids[w_id] = pred_id
+        if pred_id != 0 and 0 <= w_id < len(pred_tags):
+            pred_tags[w_id] = id_to_tag.get(pred_id, "$KEEP")
+    return pred_tags, pred_ids
+
+
+def _evaluate_iterative_predictor(
+    predict_pass: Any,
+    rows: list[SampleRow],
+    tag_to_id: dict[str, int],
+    keep_bias: float,
+    min_error_prob: float,
+    min_edit_confidence: float = 0.45,
+    max_iterations: int = 2,
+) -> dict[str, Any]:
+    """Evaluates an iterative multi-pass predictor (`1..4` passes) on ERRANT edit-span F0.5 + pass-1 token metrics."""
+    iters = max(1, min(4, int(max_iterations)))
+    id_to_tag = {idx: tag for tag, idx in tag_to_id.items()}
+    span_tp = span_fp = span_fn = 0
+    tok_tp = tok_fp = tok_fn = 0
+
+    for row in rows:
+        src_tokens = list(row.tokens)
+        tgt_tokens = _row_target_tokens(row, multi_pass=True)
+        cur_tokens = list(src_tokens)
+
+        for pass_idx in range(iters):
+            word_preds, sent_err = predict_pass(cur_tokens)
+            pred_tags, pred_ids = _decode_pass_tags(
+                cur_tokens,
+                word_preds,
+                sent_err,
+                id_to_tag,
+                keep_bias,
+                min_error_prob,
+                min_edit_confidence,
+            )
+            if pass_idx == 0:
+                for w_id, pred in pred_ids.items():
+                    if w_id >= len(row.tags):
+                        continue
+                    gold = tag_to_id.get(row.tags[w_id], 0)
+                    if pred != 0 and pred == gold:
+                        tok_tp += 1
+                    elif pred != 0 and pred != gold:
+                        tok_fp += 1
+                        if gold != 0:
+                            tok_fn += 1
+                    elif pred == 0 and gold != 0:
+                        tok_fn += 1
+
+            if all(tag == "$KEEP" for tag in pred_tags):
+                break
+            next_tokens = apply_edit_tags_to_tokens(cur_tokens, pred_tags)
+            if next_tokens == cur_tokens:
+                break
+            cur_tokens = next_tokens
+
+        r_tp, r_fp, r_fn = score_edit_spans(src_tokens, cur_tokens, tgt_tokens)
+        span_tp += r_tp
+        span_fp += r_fp
+        span_fn += r_fn
+
+    span_prec, span_rec, span_f05 = compute_f05(span_tp, span_fp, span_fn)
+    tok_prec, tok_rec, tok_f05 = compute_f05(tok_tp, tok_fp, tok_fn)
+    return {
+        "keep_bias": keep_bias,
+        "min_error_prob": min_error_prob,
+        "min_edit_confidence": min_edit_confidence,
+        "max_iterations": iters,
+        "precision": round(span_prec, 4),
+        "recall": round(span_rec, 4),
+        "f05": round(span_f05, 4),
+        "edit_tp": span_tp,
+        "edit_fp": span_fp,
+        "edit_fn": span_fn,
+        "token_precision": round(tok_prec, 4),
+        "token_recall": round(tok_rec, 4),
+        "token_f05": round(tok_f05, 4),
+        "evaluated": len(rows),
+    }
 
 
 def evaluate_onnx_split(
@@ -1128,8 +1667,9 @@ def evaluate_onnx_split(
     keep_bias: float,
     min_error_prob: float,
     min_edit_confidence: float = 0.45,
+    max_iterations: int = 2,
 ) -> dict[str, Any] | None:
-    """Runs actual exported ONNX inference via `onnxruntime` on Dev rows to verify quantization fidelity."""
+    """Runs iterative multi-pass exported ONNX inference via `onnxruntime` and scores ERRANT edit-span F0.5."""
     try:
         import numpy as np
         import onnxruntime as ort
@@ -1140,9 +1680,9 @@ def evaluate_onnx_split(
     if not subset:
         return None
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    cached: list[tuple[list[tuple[int, float, int, float]], float]] = []
-    for row in subset:
-        words = ["$START", *row.tokens]
+
+    def _predict_onnx_pass(cur_tokens: list[str]) -> tuple[list[tuple[int, float, int, float]], float]:
+        words = ["$START", *cur_tokens]
         enc = tokenizer(words, is_split_into_words=True, truncation=True, max_length=max_length)
         word_ids = enc.word_ids()
         ids_arr = np.array([enc["input_ids"]], dtype=np.int32)
@@ -1153,14 +1693,14 @@ def evaluate_onnx_split(
         exps = np.exp(logits)
         probs = exps / exps.sum(axis=-1, keepdims=True)
         dets = det_probs[0].reshape(-1)
-        word_entries: list[tuple[int, float, int, float]] = []
+        word_preds: list[tuple[int, float, int, float]] = []
         sent_err = 0.0
         seen: set[int] = set()
+        max_slots = len(cur_tokens) + 1
         for pos, w_id in enumerate(word_ids):
-            if w_id is None or w_id in seen or w_id >= len(row.tags):
+            if w_id is None or w_id in seen or w_id >= max_slots:
                 continue
             seen.add(w_id)
-            gold = tag_to_id.get(row.tags[w_id], 0)
             p_keep = float(probs[pos, 0])
             if probs.shape[-1] > 1:
                 alt_rel = int(np.argmax(probs[pos, 1:]))
@@ -1168,10 +1708,19 @@ def evaluate_onnx_split(
                 p_alt = float(probs[pos, alt_id])
             else:
                 alt_id, p_alt = 0, 0.0
-            word_entries.append((gold, p_keep, alt_id, p_alt))
+            word_preds.append((w_id, p_keep, alt_id, p_alt))
             sent_err = max(sent_err, float(dets[pos]))
-        cached.append((word_entries, sent_err))
-    return _score_cached(cached, keep_bias, min_error_prob, min_edit_confidence)
+        return word_preds, sent_err
+
+    return _evaluate_iterative_predictor(
+        _predict_onnx_pass,
+        subset,
+        tag_to_id,
+        keep_bias,
+        min_error_prob,
+        min_edit_confidence=min_edit_confidence,
+        max_iterations=max_iterations,
+    )
 
 
 def benchmark_onnx_cpu_latency(onnx_path: Path, iterations: int = 30, budget_ms: float = 300.0) -> None:
@@ -1201,14 +1750,14 @@ def benchmark_onnx_cpu_latency(onnx_path: Path, iterations: int = 30, budget_ms:
     print(f"ONNX CPU latency ({onnx_path.name}, n={len(samples_ms)}): p50={p50:.2f}ms p95={p95:.2f}ms budget={budget_ms:.1f}ms [{status}]")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="GrammarCraft specialized PT-BR / EN GECToR Transformer -> ONNX INT8 trainer")
     parser.add_argument("--dataset", required=True, help="Path to Phase 2 / synthetic JSONL dataset")
     parser.add_argument(
         "--encoder",
         default="neuralmind/bert-base-portuguese-cased",
         choices=sorted(PERMISSIVE_ENCODERS),
-        help="Permissive HuggingFace encoder (MIT / Apache-2.0)",
+        help="Permissive WordPiece HuggingFace encoder (MIT / Apache-2.0; BERT/DistilBERT/Electra only)",
     )
     parser.add_argument("--lang", default=None, help="Override language tag (e.g. pt-BR or en-US)")
     parser.add_argument("--model-id", default="grammarcraft-gector-pt-br", help="Manifest model id")
@@ -1258,8 +1807,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--benchmark-iterations", type=int, default=30)
     parser.add_argument("--budget-ms", type=float, default=300.0)
     parser.add_argument("--cpu", action="store_true")
-    return parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    # Fail fast upfront BEFORE downloading weights or running training.
+    validate_wordpiece_encoder(args.encoder)
+    if args.teacher_encoder:
+        validate_wordpiece_encoder(args.teacher_encoder)
+    train_and_export_onnx(args)
 
 
 if __name__ == "__main__":
-    train_and_export_onnx(parse_args())
+    main()

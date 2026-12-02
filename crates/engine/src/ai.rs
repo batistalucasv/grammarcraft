@@ -26,8 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::CmdError;
 pub use crate::onnx_manifest::{
-    HttpModelTransport, InstalledOnnxModel, LocalModelProfile, MockModelTransport, ModelTransport,
-    OnnxModelManifest, OnnxModelSpec, OnnxModelStatus,
+    HttpModelTransport, InstalledOnnxModel, LocalModelProfile, MAX_ONNX_MODEL_BYTES,
+    MockModelTransport, ModelTransport, OnnxBundleFile, OnnxModelManifest, OnnxModelSpec,
+    OnnxModelStatus,
 };
 
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.openai.com/v1";
@@ -608,10 +609,21 @@ impl AiSessionState {
             .models
             .iter()
             .map(|spec| {
-                let cache_path = self.model_cache_dir.join(&spec.filename);
-                let installed = cache_path.is_file();
-                let verified =
-                    installed && crate::onnx_manifest::is_cached_and_verified(&cache_path, spec);
+                let (cache_path, installed, verified) = if spec.is_bundle() {
+                    let bundle_dir = self.model_cache_dir.join(&spec.id);
+                    let inst = spec
+                        .bundle_files
+                        .iter()
+                        .all(|file| bundle_dir.join(&file.filename).is_file());
+                    let ver = inst
+                        && crate::onnx_manifest::is_bundle_cached_and_verified(&bundle_dir, spec);
+                    (bundle_dir, inst, ver)
+                } else {
+                    let path = self.model_cache_dir.join(&spec.filename);
+                    let inst = path.is_file();
+                    let ver = inst && crate::onnx_manifest::is_cached_and_verified(&path, spec);
+                    (path, inst, ver)
+                };
                 let active = active_id.as_deref() == Some(spec.id.as_str());
                 OnnxModelStatus {
                     spec: spec.clone(),
@@ -632,6 +644,10 @@ impl AiSessionState {
             .cloned()
             .ok_or_else(|| CmdError::Params(format!("unknown ONNX model `{trimmed}`")))?;
         spec.validate()?;
+
+        if spec.is_bundle() {
+            return self.install_onnx_bundle(&spec);
+        }
 
         let cache_path = self.model_cache_dir.join(&spec.filename);
         let (sha256, cached) = if crate::onnx_manifest::is_cached_and_verified(&cache_path, &spec) {
@@ -664,6 +680,61 @@ impl AiSessionState {
             size_bytes: spec.size_bytes,
             cached,
             engine: "rten".to_owned(),
+            verified: true,
+            installed_files: vec![spec.filename],
+            slot: spec.slot,
+        })
+    }
+
+    fn install_onnx_bundle(
+        &mut self,
+        spec: &OnnxModelSpec,
+    ) -> Result<InstalledOnnxModel, CmdError> {
+        let bundle_dir = self.model_cache_dir.join(&spec.id);
+        let total_bytes = spec.total_size_bytes();
+        let cached = if crate::onnx_manifest::is_bundle_cached_and_verified(&bundle_dir, spec) {
+            true
+        } else {
+            // Fail closed: zero-network default unless explicit AI consent has been granted.
+            let disclosure =
+                self.disclosure_for(usize::try_from(total_bytes).unwrap_or(usize::MAX))?;
+            if self.consent_ledger.needs_consent(&disclosure, now_secs()) {
+                return Err(CmdError::Disabled(format!(
+                    "explicit AI consent required before downloading ONNX bundle `{}` ({})",
+                    spec.id, spec.source_url
+                )));
+            }
+            crate::onnx_manifest::download_and_verify_bundle_to_cache(
+                spec,
+                &bundle_dir,
+                &self.model_transport,
+            )?;
+            false
+        };
+
+        if let Some(slot) = spec.slot.as_deref() {
+            crate::onnx_manifest::update_bundle_slot(&self.model_cache_dir, slot, &bundle_dir)?;
+        }
+
+        let (onnx_path, primary_sha256) = resolve_bundle_onnx_target(&bundle_dir, spec)?;
+        let runner = Arc::new(RtenTextModelRunner::new(&spec.id, &spec.label)?);
+        self.register_local_runner(runner, onnx_path, Some(primary_sha256.clone()))?;
+
+        let installed_files = spec
+            .bundle_files
+            .iter()
+            .map(|file| file.filename.clone())
+            .collect();
+        Ok(InstalledOnnxModel {
+            model_id: spec.id.clone(),
+            path: bundle_dir.to_string_lossy().into_owned(),
+            sha256: primary_sha256,
+            size_bytes: total_bytes,
+            cached,
+            engine: "rten".to_owned(),
+            verified: true,
+            installed_files,
+            slot: spec.slot.clone(),
         })
     }
 
@@ -1021,6 +1092,31 @@ fn draft_offline(prompt: &str) -> String {
             "{topic}\n\nKey points:\n- Context and objective for {topic}.\n- Evidence and clear recommendations.\n- Concrete next steps."
         )
     }
+}
+
+fn resolve_bundle_onnx_target(
+    bundle_dir: &Path,
+    spec: &OnnxModelSpec,
+) -> Result<(PathBuf, String), CmdError> {
+    if let Some(file) = spec
+        .bundle_files
+        .iter()
+        .find(|file| file.filename == spec.filename)
+        .or_else(|| {
+            spec.bundle_files
+                .iter()
+                .find(|file| file.filename.ends_with(".onnx"))
+        })
+    {
+        return Ok((
+            bundle_dir.join(&file.filename),
+            normalize_sha256_hex(&file.sha256)?,
+        ));
+    }
+    Ok((
+        bundle_dir.join(&spec.filename),
+        normalize_sha256_hex(&spec.sha256)?,
+    ))
 }
 
 fn collapse_spaces(input: &str) -> String {
