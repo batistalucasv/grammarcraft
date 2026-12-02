@@ -32,7 +32,7 @@ python3 benchmarks/run_ptbr_10k.py --workers 8
 # Rules + SymSpell baseline (no ONNX model)
 python3 benchmarks/run_ptbr_10k.py --onnx-pt-dir none --workers 8
 
-# Compare a specific ONNX bundle (e.g., v1 vs v4 vs future v5)
+# Compare a specific ONNX bundle (e.g., v1, v4, v5-fast-6l, or v5-distill)
 python3 benchmarks/run_ptbr_10k.py \
   --onnx-pt-dir ~/.local/share/grammarcraft/models/active-pt-br \
   --workers 8 \
@@ -42,6 +42,8 @@ python3 benchmarks/run_ptbr_10k.py \
 python3 benchmarks/run_ptbr_10k.py --lang auto --workers 8
 ```
 
+> **Note:** When `--workers > 1`, `run_ptbr_10k.py` defaults `RTEN_NUM_THREADS=1` and `RAYON_NUM_THREADS=1` per worker process (unless already set in the environment) to prevent CPU oversubscription and multi-process threadpool contention across parallel workers.
+
 ## Official Baseline Leaderboard (`pt-br-10k-v1`, 10,000 sentences, `lang=pt-BR`, `spelling_and_grammar`)
 
 | System | TP (/7,500) | FP Total | Precision | Recall | **F0.5** | Exact Match (/7,000) | Clean Control FP (/3,000) | Latency `p50` / `p95` | Wall Time (8w) |
@@ -50,21 +52,23 @@ python3 benchmarks/run_ptbr_10k.py --lang auto --workers 8
 | **PT-BR v1 (6L) + Rules** *(baseline)* | `5,730` | `1,500` | `79.25%` | `76.40%` | `0.7867` | `64.50%` | `494` (`16.47%`) | `51.0 ms` / `96.9 ms` | `71.9 s` |
 | **PT-BR v4-distill (12L) + Rules** *(baseline)* | `6,537` | `925` | `87.60%` | `87.16%` | `0.8751` | `79.56%` | `303` (`10.10%`) | `104.1 ms` / `158.5 ms` | `139.1 s` |
 | **Rules + SymSpell (Wave 1, `1713a94`)** *(no ONNX)* | `4,554` | **`190`** | **`95.99%`** | `60.72%` | `0.8600` | `57.04%` (`3,993/7,000`) | **`56` (`1.87%`)** | `0.2 ms` / `28.8 ms` | `7.8 s` |
-| **PT-BR v4-distill (12L) + Rules (Wave 1, `1713a94`)** | **`6,671`** | `295` | `95.77%` | **`88.95%`** | **`0.9432`** | **`85.60%` (`5,992/7,000`)** | `101` (`3.37%`) | `166.6 ms` / `271.9 ms` | `204.9 s` |
+| **PT-BR v4-distill (12L) + Rules (Wave 1, `1713a94`)** | `6,671` | `295` | `95.77%` | `88.95%` | `0.9432` | `85.60%` (`5,992/7,000`) | `101` (`3.37%`) | `166.6 ms` / `271.9 ms` | `204.9 s` |
+| **PT-BR v5-fast-6l (6L) + Rules (`208fa02`, 1t/w)** | `6,663` | `311` | `95.54%` | `88.84%` | `0.9412` | `85.11%` (`5,958/7,000`) | `102` (`3.40%`) | `94.2 ms` / `173.5 ms` | `122.4 s` |
+| **PT-BR v5-distill (12L) + Rules (`208fa02`, 1t/w)** | **`6,696`** | `284` | `95.93%` | **`89.28%`** | **`0.9452`** | **`85.81%` (`6,007/7,000`)** | `90` (`3.00%`) | `152.5 ms` / `262.7 ms` | `643.5 s` |
 
-### Category F0.5 Progression (`Rules` → `v1` → `v4-distill` → `v4-distill + Wave 1`)
+### Category F0.5 Progression (`Rules` → `v1` → `v4-distill` → `v5-fast-6l` → `v5-distill`)
 
-| Category | Rules + SymSpell | PT-BR v1 (6L) + Rules | PT-BR v4-distill (12L) + Rules | **PT-BR v4-distill + Wave 1 (`1713a94`)** |
-| :--- | :---: | :---: | :---: | :---: |
-| `whatsapp_accent` | `0.9243` | `0.8917` | `0.9310` (`96.3%` R) | **`0.9738`** (`96.3%` R) |
-| `crase` | `0.0147` | `0.8557` | `0.9109` (`90.8%` R) | **`0.9466`** (`90.8%` R) |
-| `paronyms` | `0.8346` | `0.8944` | `0.9301` (`94.5%` R) | **`0.9682`** (`94.5%` R) |
-| `agreement` | `0.3559` | `0.4973` | `0.9399` (`96.4%` R) | **`0.9663`** (`96.4%` R) |
-| `pronouns_regency` | `0.7377` | `0.6885` | `0.7341` (`47.3%` R) | **`0.8285`** (`53.9%` R) |
-| `qwerty_typos` | `0.8703` | `0.8406` | `0.8689` (`84.8%` R) | **`0.9607`** (`91.0%` R) |
-| `spelling_hard` | `0.9134` | `0.8846` | `0.9072` (`85.2%` R) | **`0.9459`** (`84.0%` R) |
-| `multi_error` | `0.9375` | `0.9314` | `0.9420` (`88.7%` R) | **`0.9753`** (`91.6%` R) |
-| `clean_control` (OK rate) | `91.3%` | `83.5%` | `89.9%` *(274/334 FPs from proper nouns in `proof.spelling`; only 43 FPs from `v4` ONNX = `1.43%`!)* | **`96.6%` OK** *(`101/3,000` FP = `3.37%`)* |
+| Category | Rules + SymSpell | PT-BR v1 (6L) + Rules | PT-BR v4-distill + Wave 1 (`1713a94`) | PT-BR v5-fast-6l (6L) (`208fa02`) | **PT-BR v5-distill (12L) (`208fa02`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `whatsapp_accent` | `0.9243` | `0.8917` | `0.9738` (`96.3%` R) | `0.9743` (`96.6%` R) | **`0.9754`** (`96.5%` R) |
+| `crase` | `0.0147` | `0.8557` | **`0.9466`** (`90.8%` R) | `0.9338` (`88.3%` R) | `0.9463` (**`91.0%`** R) |
+| `paronyms` | `0.8346` | `0.8944` | **`0.9682`** (`94.5%` R) | `0.9655` (`94.0%` R) | `0.9667` (`94.2%` R) |
+| `agreement` | `0.3559` | `0.4973` | `0.9663` (`96.4%` R) | `0.9713` (`96.2%` R) | **`0.9732`** (`96.7%` R) |
+| `pronouns_regency` | `0.7377` | `0.6885` | `0.8285` (`53.9%` R) | `0.8231` (`53.9%` R) | **`0.8292`** (`54.0%` R) |
+| `qwerty_typos` | `0.8703` | `0.8406` | **`0.9607`** (`91.0%` R) | `0.9561` (`91.1%` R) | `0.9585` (`91.1%` R) |
+| `spelling_hard` | `0.9134` | `0.8846` | `0.9459` (`84.0%` R) | **`0.9506`** (`87.0%` R) | `0.9490` (`87.0%` R) |
+| `multi_error` | `0.9375` | `0.9314` | `0.9753` (`91.6%` R) | **`0.9756`** (`92.1%` R) | `0.9754` (`92.0%` R) |
+| `clean_control` (OK rate) | `91.3%` | `83.5%` | `96.6%` OK (`101/3,000` FP) | `96.6%` OK (`102/3,000` FP) | **`97.0%` OK** *(`90/3,000` FP = `3.00%`; only `36` from ONNX = `1.20%`!)* |
 
 ## Rebuilding the Dataset
 

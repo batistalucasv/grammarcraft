@@ -63,9 +63,14 @@ def run_worker_shard(
     lang: str,
     fast_only: bool,
     ignore_style: bool,
+    single_thread_rten: bool = False,
 ) -> list[dict[str, Any]]:
     cmd = [cli_path, "api"]
     env = os.environ.copy()
+    if single_thread_rten:
+        # Avoid thread oversubscription and multi-process Rayon/rten contention across workers.
+        env.setdefault("RTEN_NUM_THREADS", "1")
+        env.setdefault("RAYON_NUM_THREADS", "1")
     tmp_xdg = None
     if onnx_pt_dir is None:
         # Isola XDG_DATA_HOME para impedir auto-descoberta de modelos ONNX
@@ -116,8 +121,16 @@ def run_worker_shard(
             line = proc.stdout.readline()
             dt_ms = (time.perf_counter() - t0) * 1000.0
             if not line:
+                rc = proc.poll()
+                if rc is None:
+                    try:
+                        rc = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        rc = None
                 err_txt = proc.stderr.read() if proc.stderr else ""
-                raise RuntimeError(f"grammarcraft-cli api exited unexpectedly: {err_txt}")
+                raise RuntimeError(
+                    f"grammarcraft-cli api exited unexpectedly (rc={rc}, id={row['id']}): {err_txt}"
+                )
             reply = json.loads(line)
             if not reply.get("ok"):
                 raise RuntimeError(f"api error on id={row['id']}: {reply.get('error')}")
@@ -282,6 +295,7 @@ def main() -> int:
                 args.lang,
                 args.fast_only,
                 ignore_style,
+                workers > 1,
             )
             for shard in shards
             if shard
