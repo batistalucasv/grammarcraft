@@ -128,7 +128,7 @@ Remote CI (`.github/workflows/ci.yml`) installs the Linux native UI system packa
 ## Assets
 
 Every non-code asset (image, font, sample file) is original or suitably licensed, recorded in
-`ATTRIBUTION.md` in the same change, and checked by `cargo xtask assets`. Never copy an icon,
+`ATTRIBUTION.md` in the same change, and checked by `cargo xtask assets` (plus `packaging/check-icons.sh` for the `#317ae9` macaw app-icon set in `assets/app-icon/`). Never copy an icon,
 template or screenshot from another product.
 
 ## CI
