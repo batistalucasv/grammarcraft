@@ -322,13 +322,25 @@ impl GrammarCraftApp {
                     self.last_live_translated = Some(updated);
                     self.selected_issue_id = None;
                     self.highlight_span = None;
-                    self.status_notice = Some((
-                        format!(
-                            "Translated ({})",
-                            self.session.doc().live_translation.target_lang
-                        ),
-                        false,
-                    ));
+                    let target = self.session.doc().live_translation.target_lang.clone();
+                    let partial = result.get("partial").and_then(Value::as_bool) == Some(true);
+                    self.status_notice = Some(if partial {
+                        let pct = result
+                            .get("coverage")
+                            .and_then(Value::as_f64)
+                            .map_or(0, |c| (c * 100.0).floor() as u32);
+                        (
+                            format!("Partial phrasebook translation to {target} ({pct}% of words)"),
+                            true,
+                        )
+                    } else if result.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                        (
+                            format!("Text is already in {target}; left unchanged"),
+                            false,
+                        )
+                    } else {
+                        (format!("Translated ({target})"), false)
+                    });
                 }
             }
             Err(_) => {

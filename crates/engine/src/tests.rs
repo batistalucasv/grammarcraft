@@ -980,7 +980,10 @@ fn live_translation_offline_translates_and_applies_with_atomic_undo() {
     let res =
         run(&mut session, "translate.live", json!({ "apply": true })).expect("live translate");
     assert_eq!(res["translated_text"], "Hello, good morning.");
-    assert_eq!(res["backend"], "local-offline");
+    assert_eq!(res["backend"], "phrasebook");
+    assert_eq!(res["partial"], false);
+    assert_eq!(res["unchanged"], false);
+    assert_eq!(res["coverage"], 1.0);
     assert_eq!(res["applied"], true);
     assert_eq!(session.doc().text(), "Hello, good morning.");
 
@@ -3005,4 +3008,65 @@ fn check_delta_json_resolves_auto_language_to_pt_br_for_full_and_fast_paths() {
             "expected SymSpell `proejto` -> `projeto` with auto lang (fast_only={fast_only})"
         );
     }
+}
+
+#[test]
+fn phrasebook_reports_partial_coverage_for_unknown_words() {
+    use crate::translate::LocalOfflineTranslator;
+    let known = LocalOfflineTranslator::translate_detailed("Bom dia.", None, "en").expect("known");
+    assert!(!known.partial);
+    assert!((known.coverage - 1.0).abs() < f64::EPSILON);
+
+    let mixed = LocalOfflineTranslator::translate_detailed(
+        "Por favor revisar o zorblax quantico hoje.",
+        Some("pt"),
+        "en",
+    )
+    .expect("partial hit");
+    assert!(mixed.partial);
+    assert!(mixed.coverage > 0.0 && mixed.coverage < 1.0);
+}
+
+#[test]
+fn translate_live_marks_partial_and_identity_results() {
+    let mut session = Session::new();
+    run(
+        &mut session,
+        "translate.configure",
+        json!({ "enabled": true, "target_lang": "en", "source_lang": "pt" }),
+    )
+    .expect("configure");
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Por favor revisar o zorblax quantico hoje." }),
+    )
+    .expect("partial translate");
+    assert_eq!(res["backend"], "phrasebook");
+    assert_eq!(res["partial"], true);
+    assert!(res["coverage"].as_f64().is_some_and(|c| c < 1.0));
+
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Bom dia." }),
+    )
+    .expect("full translate");
+    assert_eq!(res["partial"], false);
+
+    run(
+        &mut session,
+        "translate.configure",
+        json!({ "target_lang": "pt-BR" }),
+    )
+    .expect("same-language target");
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Bom dia." }),
+    )
+    .expect("identity");
+    assert_eq!(res["backend"], "identity");
+    assert_eq!(res["unchanged"], true);
+    assert_eq!(res["translated_text"], "Bom dia.");
 }

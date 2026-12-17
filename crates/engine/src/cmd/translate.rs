@@ -43,6 +43,9 @@ pub(super) fn translate_live(session: &mut Session, params: &Value) -> CmdResult
         "target_lang": result.target_lang,
         "backend": result.backend,
         "applied": result.applied,
+        "coverage": result.coverage,
+        "partial": result.partial,
+        "unchanged": result.unchanged,
         "text": session.doc.text(),
     }))
 }

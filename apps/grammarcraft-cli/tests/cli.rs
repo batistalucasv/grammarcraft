@@ -515,7 +515,10 @@ fn translate_subcommand_translates_text_stdin_and_rejects_invalid_target() {
     assert_eq!(parsed["translated_text"], "Good morning.");
     assert_eq!(parsed["source_lang"], "pt");
     assert_eq!(parsed["target_lang"], "en");
-    assert_eq!(parsed["provider"], "local-offline");
+    assert_eq!(parsed["provider"], "phrasebook");
+    assert_eq!(parsed["partial"], false);
+    assert_eq!(parsed["unchanged"], false);
+    assert_eq!(parsed["coverage"], 1.0);
 
     let text_out = cli(&[
         "translate",
@@ -1040,4 +1043,35 @@ fn clarity_tone_cli_subcommand_runs_off_hot_path_with_toggles() {
     );
     let stdout = String::from_utf8_lossy(&text_out.stdout);
     assert!(stdout.contains("clarity_issues=0"), "{stdout}");
+}
+
+#[test]
+fn translate_reports_partial_phrasebook_results() {
+    let json_out = cli(&[
+        "translate",
+        "--target",
+        "en",
+        "--text",
+        "Por favor revisar o zorblax quantico hoje.",
+        "--format",
+        "json",
+    ]);
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("translate stdout is JSON");
+    assert_eq!(parsed["provider"], "phrasebook");
+    assert_eq!(parsed["partial"], true);
+    assert!(parsed["coverage"].as_f64().is_some_and(|c| c < 1.0));
+
+    let text_out = cli(&[
+        "translate",
+        "--target",
+        "en",
+        "--text",
+        "Por favor revisar o zorblax quantico hoje.",
+        "--format",
+        "text",
+    ]);
+    assert!(text_out.status.success());
+    assert!(String::from_utf8_lossy(&text_out.stderr).contains("partial phrasebook"));
 }
