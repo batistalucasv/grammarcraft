@@ -143,6 +143,9 @@ fn dispatch_message(session: &mut Session, msg: &Value) -> Value {
         .get("params")
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    if let Err(error) = crate::host_guard::reject_filesystem_params(command, &params) {
+        return json!({ "id": id, "ok": false, "error": error });
+    }
     match session.run(command, &params) {
         Ok(result) => json!({ "id": id, "ok": true, "result": result }),
         Err(err) => json!({ "id": id, "ok": false, "error": err.to_string() }),

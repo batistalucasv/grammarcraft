@@ -52,7 +52,6 @@ const ALLOWED_METHODS: &[&str] = &[
     "translate.live",
     "translate.status",
     "ai.selectModel",
-    "model.quantize",
 ];
 
 struct ApiConfig {
@@ -955,6 +954,9 @@ fn dispatch_request(
         return err_reply(id, format!("method `{raw_method}` is not allowed in api"));
     }
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    if let Err(error) = crate::host_guard::reject_filesystem_params(method, &params) {
+        return err_reply(id, error);
+    }
     match session.run(method, &params) {
         Ok(result) => {
             if matches!(method, "dict.add" | "dict.remove")
