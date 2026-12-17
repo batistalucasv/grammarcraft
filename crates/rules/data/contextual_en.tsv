@@ -1,0 +1,386 @@
+# needle	target_sub	replacement	title	explanation
+their is	their	there	Contextual word choice	Use `there` as the existential pronoun before `is`.
+their are	their	there	Contextual word choice	Use `there` as the existential pronoun before `are`.
+their was	their	there	Contextual word choice	Use `there` as the existential pronoun before `was`.
+their were	their	there	Contextual word choice	Use `there` as the existential pronoun before `were`.
+over their	their	there	Contextual word choice	Use `there` to indicate place (`over there`).
+there own	there	their	Contextual word choice	Use possessive `their` before `own`.
+there house	there	their	Contextual word choice	Use possessive `their` before `house`.
+there team	there	their	Contextual word choice	Use possessive `their` before `team`.
+there going to	there	they're	Contextual word choice	Use contraction `they're` (`they are`) before `going to`.
+your welcome	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're welcome`.
+you're name	you're	your	Contextual word choice	Use possessive `your` before `name`.
+you're team	you're	your	Contextual word choice	Use possessive `your` before `team`.
+it's own	it's	its	Contextual word choice	Use possessive `its` (without apostrophe) before `own`.
+its been	its	it's	Contextual word choice	Use contraction `it's` (`it has`) before `been`.
+its a	its	it's	Contextual word choice	Use contraction `it's` (`it is`) before article `a`.
+its an	its	it's	Contextual word choice	Use contraction `it's` (`it is`) before article `an`.
+better then	then	than	Comparison conjunction	Use `than` for comparisons after `better`.
+more then	then	than	Comparison conjunction	Use `than` for comparisons after `more`.
+less then	then	than	Comparison conjunction	Use `than` for comparisons after `less`.
+rather then	then	than	Comparison conjunction	Use `than` after `rather`.
+other then	then	than	Comparison conjunction	Use `than` after `other`.
+greater then	then	than	Comparison conjunction	Use `than` for comparisons after `greater`.
+the affect	affect	effect	Contextual word choice	Use noun `effect` after `the` in standard prose.
+an affect	affect	effect	Contextual word choice	Use noun `effect` after `an`.
+side affect	affect	effect	Contextual word choice	Use noun `effect` in `side effect`.
+cause and affect	affect	effect	Contextual word choice	Use noun `effect` in `cause and effect`.
+take affect	affect	effect	Contextual word choice	Use noun `effect` in `take effect`.
+in affect	affect	effect	Contextual word choice	Use noun `effect` in `in effect`.
+come into affect	affect	effect	Contextual word choice	Use noun `effect` in `come into effect`.
+came into affect	affect	effect	Contextual word choice	Use noun `effect` in `came into effect`.
+domino affect	affect	effect	Contextual word choice	Use noun `effect` in `domino effect`.
+ripple affect	affect	effect	Contextual word choice	Use noun `effect` in `ripple effect`.
+net affect	affect	effect	Contextual word choice	Use noun `effect` in `net effect`.
+no affect on	affect	effect	Contextual word choice	Use noun `effect` in `no effect on`.
+little affect on	affect	effect	Contextual word choice	Use noun `effect` in `little effect on`.
+significant affect on	affect	effect	Contextual word choice	Use noun `effect` in `significant effect on`.
+direct affect on	affect	effect	Contextual word choice	Use noun `effect` in `direct effect on`.
+effect how	effect	affect	Contextual word choice	Use verb `affect` (to influence) before `how`.
+effect whether	effect	affect	Contextual word choice	Use verb `affect` (to influence) before `whether`.
+effect everyone	effect	affect	Contextual word choice	Use verb `affect` (to influence) before `everyone`.
+effect anyone	effect	affect	Contextual word choice	Use verb `affect` (to influence) before `anyone`.
+effect people	effect	affect	Contextual word choice	Use verb `affect` (to influence) before `people`.
+adversely effect	effect	affect	Contextual word choice	Use verb `affect` (to influence) after `adversely`.
+negatively effect	effect	affect	Contextual word choice	Use verb `affect` (to influence) after `negatively`.
+emotionally effect	effect	affect	Contextual word choice	Use verb `affect` (to influence) after `emotionally`.
+effect your health	effect	affect	Contextual word choice	Use verb `affect` (to influence) in `affect your health`.
+effect your sleep	effect	affect	Contextual word choice	Use verb `affect` (to influence) in `affect your sleep`.
+effect your ability	effect	affect	Contextual word choice	Use verb `affect` (to influence) in `affect your ability`.
+effect your mood	effect	affect	Contextual word choice	Use verb `affect` (to influence) in `affect your mood`.
+going to loose	loose	lose	Contextual word choice	Use verb `lose` (misplace or fail to win), not adjective `loose`.
+about to loose	loose	lose	Contextual word choice	Use verb `lose` after `about to`.
+likely to loose	loose	lose	Contextual word choice	Use verb `lose` after `likely to`.
+bound to loose	loose	lose	Contextual word choice	Use verb `lose` after `bound to`.
+afraid to loose	loose	lose	Contextual word choice	Use verb `lose` after `afraid to`.
+want to loose	loose	lose	Contextual word choice	Use verb `lose` after `want to`.
+don't loose	loose	lose	Contextual word choice	Use verb `lose` after `don't`.
+do not loose	loose	lose	Contextual word choice	Use verb `lose` after `do not`.
+didn't loose	loose	lose	Contextual word choice	Use verb `lose` after `didn't`.
+did not loose	loose	lose	Contextual word choice	Use verb `lose` after `did not`.
+never loose	loose	lose	Contextual word choice	Use verb `lose` after `never`.
+loose weight	loose	lose	Contextual word choice	Use verb `lose` in `lose weight`.
+loose money	loose	lose	Contextual word choice	Use verb `lose` in `lose money`.
+loose track	loose	lose	Contextual word choice	Use verb `lose` in `lose track`.
+loose focus	loose	lose	Contextual word choice	Use verb `lose` in `lose focus`.
+loose control	loose	lose	Contextual word choice	Use verb `lose` in `lose control`.
+loose sleep	loose	lose	Contextual word choice	Use verb `lose` in `lose sleep`.
+loose sight	loose	lose	Contextual word choice	Use verb `lose` in `lose sight`.
+loose touch	loose	lose	Contextual word choice	Use verb `lose` in `lose touch`.
+loose hope	loose	lose	Contextual word choice	Use verb `lose` in `lose hope`.
+loose patience	loose	lose	Contextual word choice	Use verb `lose` in `lose patience`.
+loose interest	loose	lose	Contextual word choice	Use verb `lose` in `lose interest`.
+loose the game	loose	lose	Contextual word choice	Use verb `lose` in `lose the game`.
+loose the match	loose	lose	Contextual word choice	Use verb `lose` in `lose the match`.
+loose the race	loose	lose	Contextual word choice	Use verb `lose` in `lose the race`.
+break lose	lose	loose	Contextual word choice	Use adjective `loose` in `break loose`.
+cut lose	lose	loose	Contextual word choice	Use adjective `loose` in `cut loose`.
+let lose	lose	loose	Contextual word choice	Use adjective `loose` in `let loose`.
+run lose	lose	loose	Contextual word choice	Use adjective `loose` in `run loose`.
+set lose	lose	loose	Contextual word choice	Use adjective `loose` in `set loose`.
+on the lose	lose	loose	Contextual word choice	Use adjective `loose` in `on the loose`.
+lose ends	lose	loose	Contextual word choice	Use adjective `loose` in `loose ends`.
+lose change	lose	loose	Contextual word choice	Use adjective `loose` in `loose change`.
+lose fitting	lose	loose	Contextual word choice	Use adjective `loose` in `loose fitting`.
+lose clothing	lose	loose	Contextual word choice	Use adjective `loose` in `loose clothing`.
+lose teeth	lose	loose	Contextual word choice	Use adjective `loose` in `loose teeth`.
+lose screw	lose	loose	Contextual word choice	Use adjective `loose` in `loose screw`.
+lose screws	lose	loose	Contextual word choice	Use adjective `loose` in `loose screws`.
+too lose	lose	loose	Contextual word choice	Use adjective `loose` after `too`.
+worse then	then	than	Comparison conjunction	Use `than` for comparisons after `worse`.
+fewer then	then	than	Comparison conjunction	Use `than` for comparisons after `fewer`.
+smaller then	then	than	Comparison conjunction	Use `than` for comparisons after `smaller`.
+larger then	then	than	Comparison conjunction	Use `than` for comparisons after `larger`.
+bigger then	then	than	Comparison conjunction	Use `than` for comparisons after `bigger`.
+higher then	then	than	Comparison conjunction	Use `than` for comparisons after `higher`.
+lower then	then	than	Comparison conjunction	Use `than` for comparisons after `lower`.
+faster then	then	than	Comparison conjunction	Use `than` for comparisons after `faster`.
+slower then	then	than	Comparison conjunction	Use `than` for comparisons after `slower`.
+older then	then	than	Comparison conjunction	Use `than` for comparisons after `older`.
+younger then	then	than	Comparison conjunction	Use `than` for comparisons after `younger`.
+easier then	then	than	Comparison conjunction	Use `than` for comparisons after `easier`.
+harder then	then	than	Comparison conjunction	Use `than` for comparisons after `harder`.
+cheaper then	then	than	Comparison conjunction	Use `than` for comparisons after `cheaper`.
+stronger then	then	than	Comparison conjunction	Use `than` for comparisons after `stronger`.
+weaker then	then	than	Comparison conjunction	Use `than` for comparisons after `weaker`.
+different then	then	than	Comparison conjunction	Use `than` (or `from`) after `different`, not `then`.
+no sooner then	then	than	Comparison conjunction	Use `than` in `no sooner ... than`.
+and than	than	then	Temporal sequence	Use `then` for sequence in `and then`.
+back than	than	then	Temporal sequence	Use `then` for time in `back then`.
+since than	than	then	Temporal sequence	Use `then` for time in `since then`.
+until than	than	then	Temporal sequence	Use `then` for time in `until then`.
+till than	than	then	Temporal sequence	Use `then` for time in `till then`.
+by than	than	then	Temporal sequence	Use `then` for time in `by then`.
+from than on	than	then	Temporal sequence	Use `then` for time in `from then on`.
+now and than	than	then	Temporal sequence	Use `then` in `now and then`.
+just than	than	then	Temporal sequence	Use `then` for time in `just then`.
+on principal	principal	principle	Contextual word choice	Use `principle` (rule or belief) in `on principle`.
+in principal	principal	principle	Contextual word choice	Use `principle` (fundamental rule) in `in principle`.
+as a matter of principal	principal	principle	Contextual word choice	Use `principle` in `as a matter of principle`.
+moral principal	principal	principle	Contextual word choice	Use `principle` for a moral standard.
+moral principals	principals	principles	Contextual word choice	Use `principles` for moral standards.
+ethical principal	principal	principle	Contextual word choice	Use `principle` for an ethical standard.
+ethical principals	principals	principles	Contextual word choice	Use `principles` for ethical standards.
+guiding principal	principal	principle	Contextual word choice	Use `principle` in `guiding principle`.
+guiding principals	principals	principles	Contextual word choice	Use `principles` in `guiding principles`.
+core principal	principal	principle	Contextual word choice	Use `principle` in `core principle`.
+core principals	principals	principles	Contextual word choice	Use `principles` in `core principles`.
+basic principal	principal	principle	Contextual word choice	Use `principle` in `basic principle`.
+basic principals	principals	principles	Contextual word choice	Use `principles` in `basic principles`.
+fundamental principal	principal	principle	Contextual word choice	Use `principle` in `fundamental principle`.
+fundamental principals	principals	principles	Contextual word choice	Use `principles` in `fundamental principles`.
+first principals	principals	principles	Contextual word choice	Use `principles` in `first principles`.
+school principle	principle	principal	Contextual word choice	Use `principal` for the head of a school.
+vice principle	principle	principal	Contextual word choice	Use `principal` in `vice principal`.
+assistant principle	principle	principal	Contextual word choice	Use `principal` in `assistant principal`.
+principle reason	principle	principal	Contextual word choice	Use adjective `principal` (main) before `reason`.
+principle cause	principle	principal	Contextual word choice	Use adjective `principal` (main) before `cause`.
+principle goal	principle	principal	Contextual word choice	Use adjective `principal` (main) before `goal`.
+principle objective	principle	principal	Contextual word choice	Use adjective `principal` (main) before `objective`.
+principle component	principle	principal	Contextual word choice	Use adjective `principal` (main) before `component`.
+principle engineer	principle	principal	Contextual word choice	Use `principal` in the title `principal engineer`.
+principle investigator	principle	principal	Contextual word choice	Use `principal` in `principal investigator`.
+principle amount	principle	principal	Contextual word choice	Use `principal` for the base financial amount.
+principle balance	principle	principal	Contextual word choice	Use `principal` for the base loan balance.
+principle and interest	principle	principal	Contextual word choice	Use `principal` in `principal and interest`.
+full compliment of	compliment	complement	Contextual word choice	Use `complement` (full set) in `full complement of`.
+two's compliment	compliment	complement	Contextual word choice	Use `complement` in `two's complement`.
+one's compliment	compliment	complement	Contextual word choice	Use `complement` in `one's complement`.
+subject compliment	compliment	complement	Contextual word choice	Use `complement` for the grammatical term `subject complement`.
+object compliment	compliment	complement	Contextual word choice	Use `complement` for the grammatical term `object complement`.
+compliments the flavor	compliments	complements	Contextual word choice	Use `complements` (goes well with) for pairing.
+compliments the dish	compliments	complements	Contextual word choice	Use `complements` (goes well with) for pairing.
+compliments the meal	compliments	complements	Contextual word choice	Use `complements` (goes well with) for pairing.
+compliments the outfit	compliments	complements	Contextual word choice	Use `complements` (goes well with) for pairing.
+complimentary angles	complimentary	complementary	Contextual word choice	Use `complementary` for geometric angles summing to 90 degrees.
+complimentary colors	complimentary	complementary	Contextual word choice	Use `complementary` for matching or opposing colors.
+complimentary colours	complimentary	complementary	Contextual word choice	Use `complementary` for matching or opposing colours.
+pay a complement	complement	compliment	Contextual word choice	Use `compliment` (praise) in `pay a compliment`.
+paid a complement	complement	compliment	Contextual word choice	Use `compliment` (praise) in `paid a compliment`.
+backhanded complement	complement	compliment	Contextual word choice	Use `compliment` (praise) in `backhanded compliment`.
+sincere complement	complement	compliment	Contextual word choice	Use `compliment` (praise) in `sincere compliment`.
+take it as a complement	complement	compliment	Contextual word choice	Use `compliment` (praise) in `take it as a compliment`.
+fish for complements	complements	compliments	Contextual word choice	Use `compliments` (praise) in `fish for compliments`.
+fishing for complements	complements	compliments	Contextual word choice	Use `compliments` (praise) in `fishing for compliments`.
+with the complements of	complements	compliments	Contextual word choice	Use `compliments` in `with the compliments of`.
+complementary breakfast	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `breakfast`.
+complementary tickets	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `tickets`.
+complementary ticket	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `ticket`.
+complementary drinks	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `drinks`.
+complementary coffee	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `coffee`.
+complementary parking	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `parking`.
+complementary copy	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `copy`.
+complementary wifi	complementary	complimentary	Contextual word choice	Use `complimentary` (free of charge) before `wifi`.
+insure that	insure	ensure	Contextual word choice	Use `ensure` (make certain) rather than `insure` before `that`.
+insure quality	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure quality`.
+insure accuracy	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure accuracy`.
+insure safety	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure safety`.
+insure compliance	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure compliance`.
+insure consistency	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure consistency`.
+insure success	insure	ensure	Contextual word choice	Use `ensure` (guarantee) in `ensure success`.
+ensure my car	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure your car	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure the car	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure a car	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure my home	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure your home	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure the house	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure the vehicle	ensure	insure	Contextual word choice	Use `insure` for insurance coverage.
+ensure the package	ensure	insure	Contextual word choice	Use `insure` for shipping insurance coverage.
+ensure the shipment	ensure	insure	Contextual word choice	Use `insure` for shipping insurance coverage.
+ensure against loss	ensure	insure	Contextual word choice	Use `insure` in `insure against loss`.
+ensure against damage	ensure	insure	Contextual word choice	Use `insure` in `insure against damage`.
+ensure against theft	ensure	insure	Contextual word choice	Use `insure` in `insure against theft`.
+ensure against fire	ensure	insure	Contextual word choice	Use `insure` in `insure against fire`.
+to illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after infinitive `to`.
+will illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `will`.
+can illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `can`.
+could illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `could`.
+may illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `may`.
+might illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `might`.
+would illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `would`.
+did illicit	illicit	elicit	Contextual word choice	Use verb `elicit` (draw out) after `did`.
+illicit a response	illicit	elicit	Contextual word choice	Use verb `elicit` in `elicit a response`.
+illicit a reaction	illicit	elicit	Contextual word choice	Use verb `elicit` in `elicit a reaction`.
+illicit an answer	illicit	elicit	Contextual word choice	Use verb `elicit` in `elicit an answer`.
+illicit feedback	illicit	elicit	Contextual word choice	Use verb `elicit` in `elicit feedback`.
+elicit drugs	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `drugs`.
+elicit substances	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `substances`.
+elicit trade	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `trade`.
+elicit activity	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `activity`.
+elicit activities	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `activities`.
+elicit behavior	elicit	illicit	Contextual word choice	Use adjective `illicit` (forbidden) before `behavior`.
+elicit behaviour	elicit	illicit	Contextual word choice	Use adjective `illicit` (forbidden) before `behaviour`.
+elicit goods	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `goods`.
+elicit funds	elicit	illicit	Contextual word choice	Use adjective `illicit` (illegal) before `funds`.
+an elicit	elicit	illicit	Contextual word choice	Use adjective `illicit` after article `an`.
+be discrete about	discrete	discreet	Contextual word choice	Use `discreet` (tactful/cautious) in `be discreet about`.
+keep it discrete	discrete	discreet	Contextual word choice	Use `discreet` (unobtrusive/private) in `keep it discreet`.
+remain discrete	discrete	discreet	Contextual word choice	Use `discreet` (tactful/private) in `remain discreet`.
+stay discrete	discrete	discreet	Contextual word choice	Use `discreet` (tactful/private) in `stay discreet`.
+very discrete about	discrete	discreet	Contextual word choice	Use `discreet` (tactful/private) in `very discreet about`.
+discrete manner	discrete	discreet	Contextual word choice	Use `discreet` (tactful) in `discreet manner`.
+discrete inquiry	discrete	discreet	Contextual word choice	Use `discreet` (careful/private) in `discreet inquiry`.
+discrete inquiries	discrete	discreet	Contextual word choice	Use `discreet` (careful/private) in `discreet inquiries`.
+discrete conversation	discrete	discreet	Contextual word choice	Use `discreet` (private) in `discreet conversation`.
+discreet steps	discreet	discrete	Contextual word choice	Use `discrete` (separate/distinct) in `discrete steps`.
+discreet units	discreet	discrete	Contextual word choice	Use `discrete` (separate/distinct) in `discrete units`.
+discreet parts	discreet	discrete	Contextual word choice	Use `discrete` (separate/distinct) in `discrete parts`.
+discreet values	discreet	discrete	Contextual word choice	Use `discrete` (distinct) in `discrete values`.
+discreet variables	discreet	discrete	Contextual word choice	Use `discrete` (distinct) in `discrete variables`.
+discreet categories	discreet	discrete	Contextual word choice	Use `discrete` (distinct) in `discrete categories`.
+discreet events	discreet	discrete	Contextual word choice	Use `discrete` (separate) in `discrete events`.
+discreet math	discreet	discrete	Contextual word choice	Use `discrete` in `discrete math`.
+discreet mathematics	discreet	discrete	Contextual word choice	Use `discrete` in `discrete mathematics`.
+discreet data	discreet	discrete	Contextual word choice	Use `discrete` in `discrete data`.
+discreet intervals	discreet	discrete	Contextual word choice	Use `discrete` in `discrete intervals`.
+discreet chunks	discreet	discrete	Contextual word choice	Use `discrete` in `discrete chunks`.
+discreet components	discreet	discrete	Contextual word choice	Use `discrete` in `discrete components`.
+stationery bike	stationery	stationary	Contextual word choice	Use `stationary` (not moving) for an exercise bike.
+stationery bicycle	stationery	stationary	Contextual word choice	Use `stationary` (not moving) for an exercise bicycle.
+stationery target	stationery	stationary	Contextual word choice	Use `stationary` (fixed in place) before `target`.
+stationery position	stationery	stationary	Contextual word choice	Use `stationary` (fixed in place) before `position`.
+stationery object	stationery	stationary	Contextual word choice	Use `stationary` (not moving) before `object`.
+stationery objects	stationery	stationary	Contextual word choice	Use `stationary` (not moving) before `objects`.
+remain stationery	stationery	stationary	Contextual word choice	Use `stationary` (not moving) after `remain`.
+stay stationery	stationery	stationary	Contextual word choice	Use `stationary` (not moving) after `stay`.
+remained stationery	stationery	stationary	Contextual word choice	Use `stationary` (not moving) after `remained`.
+stayed stationery	stationery	stationary	Contextual word choice	Use `stationary` (not moving) after `stayed`.
+standing stationery	stationery	stationary	Contextual word choice	Use `stationary` (not moving) after `standing`.
+stationary store	stationary	stationery	Contextual word choice	Use `stationery` (writing paper and supplies) before `store`.
+stationary shop	stationary	stationery	Contextual word choice	Use `stationery` (writing paper and supplies) before `shop`.
+stationary supplies	stationary	stationery	Contextual word choice	Use `stationery` (writing paper and supplies) before `supplies`.
+stationary set	stationary	stationery	Contextual word choice	Use `stationery` (writing paper and supplies) before `set`.
+office stationary	stationary	stationery	Contextual word choice	Use `stationery` for office paper and supplies.
+wedding stationary	stationary	stationery	Contextual word choice	Use `stationery` for wedding invitations and paper.
+letterhead stationary	stationary	stationery	Contextual word choice	Use `stationery` for printed paper.
+company stationary	stationary	stationery	Contextual word choice	Use `stationery` for company paper and envelopes.
+personal stationary	stationary	stationery	Contextual word choice	Use `stationery` for personal writing paper.
+except the terms	except	accept	Contextual word choice	Use verb `accept` (agree to) in `accept the terms`.
+except the offer	except	accept	Contextual word choice	Use verb `accept` (receive/agree to) in `accept the offer`.
+except the invitation	except	accept	Contextual word choice	Use verb `accept` in `accept the invitation`.
+except the challenge	except	accept	Contextual word choice	Use verb `accept` in `accept the challenge`.
+except the gift	except	accept	Contextual word choice	Use verb `accept` in `accept the gift`.
+except payments	except	accept	Contextual word choice	Use verb `accept` in `accept payments`.
+except credit cards	except	accept	Contextual word choice	Use verb `accept` in `accept credit cards`.
+except cookies	except	accept	Contextual word choice	Use verb `accept` in `accept cookies`.
+except responsibility	except	accept	Contextual word choice	Use verb `accept` in `accept responsibility`.
+except defeat	except	accept	Contextual word choice	Use verb `accept` in `accept defeat`.
+except an apology	except	accept	Contextual word choice	Use verb `accept` in `accept an apology`.
+except my apology	except	accept	Contextual word choice	Use verb `accept` in `accept my apology`.
+except the consequences	except	accept	Contextual word choice	Use verb `accept` in `accept the consequences`.
+refuse to except	except	accept	Contextual word choice	Use verb `accept` in `refuse to accept`.
+happy to except	except	accept	Contextual word choice	Use verb `accept` in `happy to accept`.
+gladly except	except	accept	Contextual word choice	Use verb `accept` in `gladly accept`.
+everyone accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+everything accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+all accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+nobody accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+no one accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+nothing accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+everybody accept for	accept	except	Contextual word choice	Use preposition `except` (excluding) in `except for`.
+nothing left accept	accept	except	Contextual word choice	Use `except` (excluding) in `nothing left except`.
+accept on weekends	accept	except	Contextual word choice	Use `except` (excluding) in `except on weekends`.
+accept on sundays	accept	except	Contextual word choice	Use `except` (excluding) in `except on Sundays`.
+accept on holidays	accept	except	Contextual word choice	Use `except` (excluding) in `except on holidays`.
+accept in the case of	accept	except	Contextual word choice	Use `except` (excluding) in `except in the case of`.
+weather or not	weather	whether	Contextual word choice	Use conjunction `whether` in `whether or not`.
+weather you like	weather	whether	Contextual word choice	Use conjunction `whether` to introduce alternatives.
+weather it is	weather	whether	Contextual word choice	Use conjunction `whether` in `whether it is`.
+weather it's	weather	whether	Contextual word choice	Use conjunction `whether` in `whether it's`.
+weather they	weather	whether	Contextual word choice	Use conjunction `whether` before `they`.
+weather we	weather	whether	Contextual word choice	Use conjunction `whether` before `we`.
+weather he	weather	whether	Contextual word choice	Use conjunction `whether` before `he`.
+weather she	weather	whether	Contextual word choice	Use conjunction `whether` before `she`.
+weather to	weather	whether	Contextual word choice	Use conjunction `whether` before infinitive `to`.
+whether forecast	whether	weather	Contextual word choice	Use noun `weather` in `weather forecast`.
+whether forecasts	whether	weather	Contextual word choice	Use noun `weather` in `weather forecasts`.
+whether report	whether	weather	Contextual word choice	Use noun `weather` in `weather report`.
+whether reports	whether	weather	Contextual word choice	Use noun `weather` in `weather reports`.
+whether conditions	whether	weather	Contextual word choice	Use noun `weather` in `weather conditions`.
+whether patterns	whether	weather	Contextual word choice	Use noun `weather` in `weather patterns`.
+whether channel	whether	weather	Contextual word choice	Use noun `weather` in `weather channel`.
+whether app	whether	weather	Contextual word choice	Use noun `weather` in `weather app`.
+bad whether	whether	weather	Contextual word choice	Use noun `weather` in `bad weather`.
+good whether	whether	weather	Contextual word choice	Use noun `weather` in `good weather`.
+cold whether	whether	weather	Contextual word choice	Use noun `weather` in `cold weather`.
+warm whether	whether	weather	Contextual word choice	Use noun `weather` in `warm weather`.
+hot whether	whether	weather	Contextual word choice	Use noun `weather` in `hot weather`.
+rainy whether	whether	weather	Contextual word choice	Use noun `weather` in `rainy weather`.
+stormy whether	whether	weather	Contextual word choice	Use noun `weather` in `stormy weather`.
+severe whether	whether	weather	Contextual word choice	Use noun `weather` in `severe weather`.
+extreme whether	whether	weather	Contextual word choice	Use noun `weather` in `extreme weather`.
+whether the storm	whether	weather	Contextual word choice	Use verb `weather` in `weather the storm`.
+who's car	who's	whose	Contextual word choice	Use possessive `whose` before `car`.
+who's house	who's	whose	Contextual word choice	Use possessive `whose` before `house`.
+who's book	who's	whose	Contextual word choice	Use possessive `whose` before `book`.
+who's phone	who's	whose	Contextual word choice	Use possessive `whose` before `phone`.
+who's fault	who's	whose	Contextual word choice	Use possessive `whose` before `fault`.
+who's turn	who's	whose	Contextual word choice	Use possessive `whose` before `turn`.
+who's idea	who's	whose	Contextual word choice	Use possessive `whose` before `idea`.
+who's name	who's	whose	Contextual word choice	Use possessive `whose` before `name`.
+who's bag	who's	whose	Contextual word choice	Use possessive `whose` before `bag`.
+who's side	who's	whose	Contextual word choice	Use possessive `whose` before `side`.
+who's responsibility	who's	whose	Contextual word choice	Use possessive `whose` before `responsibility`.
+who's job	who's	whose	Contextual word choice	Use possessive `whose` before `job`.
+who's team	who's	whose	Contextual word choice	Use possessive `whose` before `team`.
+whose going	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `going`.
+whose coming	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `coming`.
+whose there	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) in `who's there`.
+whose been	whose	who's	Contextual word choice	Use contraction `who's` (`who has`) before `been`.
+whose got	whose	who's	Contextual word choice	Use contraction `who's` (`who has`) before `got`.
+whose ready	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `ready`.
+whose responsible	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `responsible`.
+whose next	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) in `who's next`.
+whose talking	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `talking`.
+whose speaking	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `speaking`.
+whose calling	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `calling`.
+whose knocking	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) before `knocking`.
+whose to say	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) in `who's to say`.
+whose to blame	whose	who's	Contextual word choice	Use contraction `who's` (`who is`) in `who's to blame`.
+your going to	your	you're	Contextual word choice	Use contraction `you're` (`you are`) before `going to`.
+your not going	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're not going`.
+your not alone	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're not alone`.
+your not sure	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're not sure`.
+your not supposed	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're not supposed`.
+your doing great	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're doing great`.
+your doing well	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're doing well`.
+your the best	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're the best`.
+your the only	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're the only`.
+your a	your	you're	Contextual word choice	Use contraction `you're` (`you are`) before article `a`.
+your an	your	you're	Contextual word choice	Use contraction `you're` (`you are`) before article `an`.
+your very welcome	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're very welcome`.
+your wrong	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're wrong`.
+your late	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're late`.
+your early	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're early`.
+your supposed to	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're supposed to`.
+your allowed to	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're allowed to`.
+your about to	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're about to`.
+your kidding	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're kidding`.
+your joking	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `you're joking`.
+if your sure	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `if you're sure`.
+when your ready	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `when you're ready`.
+once your ready	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `once you're ready`.
+while your here	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `while you're here`.
+glad your here	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `glad you're here`.
+happy your here	your	you're	Contextual word choice	Use contraction `you're` (`you are`) in `happy you're here`.
+you're own	you're	your	Contextual word choice	Use possessive `your` before `own`.
+you're house	you're	your	Contextual word choice	Use possessive `your` before `house`.
+you're car	you're	your	Contextual word choice	Use possessive `your` before `car`.
+you're phone	you're	your	Contextual word choice	Use possessive `your` before `phone`.
+you're email	you're	your	Contextual word choice	Use possessive `your` before `email`.
+you're account	you're	your	Contextual word choice	Use possessive `your` before `account`.
+you're password	you're	your	Contextual word choice	Use possessive `your` before `password`.
+you're work	you're	your	Contextual word choice	Use possessive `your` before `work`.
+you're job	you're	your	Contextual word choice	Use possessive `your` before `job`.
+you're life	you're	your	Contextual word choice	Use possessive `your` before `life`.
+you're time	you're	your	Contextual word choice	Use possessive `your` before `time`.
+you're fault	you're	your	Contextual word choice	Use possessive `your` before `fault`.
+you're turn	you're	your	Contextual word choice	Use possessive `your` before `turn`.
+you're choice	you're	your	Contextual word choice	Use possessive `your` before `choice`.
+you're decision	you're	your	Contextual word choice	Use possessive `your` before `decision`.
+you're family	you're	your	Contextual word choice	Use possessive `your` before `family`.
+you're friends	you're	your	Contextual word choice	Use possessive `your` before `friends`.
+do you're best	you're	your	Contextual word choice	Use possessive `your` in `do your best`.
+try you're best	you're	your	Contextual word choice	Use possessive `your` in `try your best`.
+at you're best	you're	your	Contextual word choice	Use possessive `your` in `at your best`.
