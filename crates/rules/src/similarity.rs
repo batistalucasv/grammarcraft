@@ -128,7 +128,7 @@ fn shingle_set(words: &[String]) -> HashSet<String> {
 fn normalized_word_spans(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_ascii_lowercase)
+        .map(str::to_lowercase)
         .collect()
 }
 
@@ -172,4 +172,21 @@ fn trim_source_name(name: &str) -> &str {
         end -= 1;
     }
     trimmed.get(..end).unwrap_or("source")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_is_case_insensitive_for_non_ascii_letters() {
+        let doc = "ÉPOCA DE GRANDES MUDANÇAS NA CIDADE";
+        let corpus = [LocalCorpusDoc {
+            source_name: "ref".to_owned(),
+            text: "época de grandes mudanças na cidade".to_owned(),
+        }];
+        let report = check_local_similarity(doc, &corpus).expect("report");
+        assert!(report.overall_percent > 0);
+        assert!(!report.matches.is_empty());
+    }
 }

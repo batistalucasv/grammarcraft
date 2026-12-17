@@ -554,7 +554,7 @@ pub fn suggest_rewrites(text: &str, lang: &str) -> RewriteReport {
 fn resolve_language(text: &str, lang: &str) -> String {
     let trimmed = lang.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-        return detect_language(text).to_owned();
+        return crate::lang_detect::detect_language(text).to_owned();
     }
     let low = trimmed.to_ascii_lowercase();
     if low == "pt" || low == "pt-br" || low == "pt_br" {
@@ -568,170 +568,6 @@ fn resolve_language(text: &str, lang: &str) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-fn detect_language(text: &str) -> &'static str {
-    let lower = text.to_lowercase();
-    let pt_strong_chars = ['ç', 'ã', 'õ', 'ê', 'â', 'ô', 'à'];
-    let pt_other_accents = ['á', 'é', 'í', 'ó', 'ú'];
-
-    let mut pt_score: usize = lower
-        .chars()
-        .filter(|c| pt_strong_chars.contains(c))
-        .count()
-        * 3;
-    pt_score += lower
-        .chars()
-        .filter(|c| pt_other_accents.contains(c))
-        .count();
-    let mut en_score: usize = 0;
-
-    for word in lower.split(|c: char| !c.is_alphabetic()) {
-        if word.is_empty() {
-            continue;
-        }
-        if is_pt_indicator(word) {
-            pt_score += 2;
-        } else if is_en_indicator(word) {
-            en_score += 2;
-        }
-    }
-
-    if pt_score > en_score && pt_score >= 2 {
-        "pt-BR"
-    } else {
-        "en-US"
-    }
-}
-
-fn is_pt_indicator(word: &str) -> bool {
-    matches!(
-        word,
-        "não"
-            | "nao"
-            | "você"
-            | "voce"
-            | "para"
-            | "com"
-            | "que"
-            | "uma"
-            | "dos"
-            | "das"
-            | "nos"
-            | "nas"
-            | "pelo"
-            | "pela"
-            | "mais"
-            | "mas"
-            | "isso"
-            | "esse"
-            | "essa"
-            | "hoje"
-            | "como"
-            | "muito"
-            | "também"
-            | "tambem"
-            | "tendo"
-            | "vista"
-            | "devido"
-            | "fato"
-            | "fim"
-            | "sentido"
-            | "objetivo"
-            | "finalidade"
-            | "intuito"
-            | "respeito"
-            | "tange"
-            | "através"
-            | "atraves"
-            | "fazer"
-            | "análise"
-            | "analise"
-            | "realizar"
-            | "revisão"
-            | "revisao"
-            | "tomar"
-            | "decisão"
-            | "decisao"
-            | "ligação"
-            | "ligacao"
-            | "encarar"
-            | "frente"
-            | "subir"
-            | "cima"
-            | "descer"
-            | "baixo"
-            | "entrar"
-            | "dentro"
-            | "sair"
-            | "fora"
-            | "atrás"
-            | "atras"
-            | "conjuntura"
-            | "dias"
-            | "virtude"
-            | "intermédio"
-            | "intermedio"
-            | "forma"
-            | "maneira"
-            | "precisamos"
-            | "equipe"
-            | "projeto"
-            | "relatório"
-            | "relatorio"
-            | "contrato"
-            | "documento"
-            | "nós"
-            | "estamos"
-            | "será"
-            | "anos"
-            | "meses"
-            | "prazo"
-            | "vamos"
-    )
-}
-
-fn is_en_indicator(word: &str) -> bool {
-    matches!(
-        word,
-        "the"
-            | "that"
-            | "this"
-            | "with"
-            | "for"
-            | "from"
-            | "order"
-            | "fact"
-            | "point"
-            | "time"
-            | "purpose"
-            | "event"
-            | "decision"
-            | "analysis"
-            | "regard"
-            | "respect"
-            | "number"
-            | "ability"
-            | "spite"
-            | "prior"
-            | "need"
-            | "should"
-            | "would"
-            | "could"
-            | "have"
-            | "has"
-            | "will"
-            | "they"
-            | "their"
-            | "we"
-            | "our"
-            | "you"
-            | "your"
-            | "and"
-            | "are"
-            | "was"
-            | "were"
-    )
 }
 
 fn split_sentence_spans(para: &str) -> Vec<(usize, usize)> {
@@ -1247,6 +1083,16 @@ mod tests {
             assert!(proposal.savings_chars > 0);
             assert_eq!(&input[proposal.start..proposal.end], input);
         }
+    }
+
+    #[test]
+    fn spanish_text_gets_no_english_rule_rewrites() {
+        // Contains an English-rule trigger phrase embedded in Spanish prose.
+        let text = "¿Cómo estás? Necesito que me envíes el informe mañana, por favor. \
+                    In order to finish on time, start early.";
+        let report = suggest_rewrites(text, "auto");
+        assert_eq!(report.language, "es-ES");
+        assert!(report.proposals.is_empty());
     }
 
     #[test]
