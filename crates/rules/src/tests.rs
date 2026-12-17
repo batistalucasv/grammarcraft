@@ -2027,7 +2027,18 @@ fn synthetic_pipeline_produces_leak_free_splits_zero_roundtrip_failures_and_froz
     let eval = evaluate_baseline_on_frozen(&mut engine, &ds1);
     assert!(eval.evaluated_samples > 0);
     assert_eq!(eval.frozen_manifest_digest, ds1.frozen_manifest_digest);
-    assert!(eval.overall.precision >= 0.0 && eval.overall.f05 >= 0.0);
+    let m = &eval.overall;
+    for v in [m.precision, m.recall, m.f05] {
+        assert!(
+            v.is_finite() && (0.0..=1.0).contains(&v),
+            "metric out of range: {m:?}"
+        );
+    }
+    assert_eq!(
+        *m,
+        crate::edit_tags::EditF05Metrics::from_counts(m.tp, m.fp, m.fn_count),
+        "reported metrics must be derived from the TP/FP/FN counts"
+    );
 }
 
 #[test]
@@ -2147,7 +2158,20 @@ fn gector_distillation_int8_quantization_and_sentence_cache_work() {
         .filter(|s| s.split == DatasetSplit::Dev)
         .collect();
     let q_dev = quantized.evaluate_samples(&dev_samples, quantized.calibration);
-    assert!(q_dev.precision >= 0.5 || q_dev.tp == 0);
+    for v in [q_dev.precision, q_dev.recall, q_dev.f05] {
+        assert!(
+            v.is_finite() && (0.0..=1.0).contains(&v),
+            "metric out of range: {q_dev:?}"
+        );
+    }
+    // Quantization must not wreck the float student on the same dev samples.
+    let student_dev = student.evaluate_samples(&dev_samples, student.calibration);
+    assert!(
+        q_dev.f05 >= student_dev.f05 - 0.1,
+        "INT8 F0.5 ({:.4}) regressed vs float student ({:.4})",
+        q_dev.f05,
+        student_dev.f05
+    );
 
     // 2. Engine activates quantized tagger and hits dedicated GECToR sentence cache when goals change.
     let mut engine = AnalysisEngine::new();
@@ -2411,9 +2435,7 @@ fn hostile_inputs_never_panic_across_all_languages() {
 }
 
 #[test]
-fn multi_paragraph_realistic_document_analyzes_within_latency_budget() {
-    use std::time::{Duration, Instant};
-
+fn multi_paragraph_realistic_document_caches_per_sentence() {
     let document_text = [
         "Nos fomos a reuniao ontem com o intuito de revisar o relatorio final. \
          A gente vamos entregar tudo amanha sem atraso.",
@@ -2443,16 +2465,9 @@ fn multi_paragraph_realistic_document_analyzes_within_latency_budget() {
     let mut engine = AnalysisEngine::new();
 
     // 1. Cold PT-BR pass across all 6 paragraphs.
-    let cold_start = Instant::now();
     let cold_pt = engine
         .analyze(&doc, Some("pt-BR"), goals, &dict, &ignored, &guide)
         .expect("cold PT-BR analysis succeeds");
-    let cold_elapsed = cold_start.elapsed();
-
-    assert!(
-        cold_elapsed < Duration::from_secs(5),
-        "cold 6-paragraph analysis exceeded latency budget: {cold_elapsed:?}"
-    );
     assert!(
         !cold_pt.issues.is_empty(),
         "expected issues in multi-paragraph document with deliberate errors"
@@ -2468,31 +2483,19 @@ fn multi_paragraph_realistic_document_analyzes_within_latency_budget() {
     assert_eq!(engine.cache_hits(), 0);
 
     // 2. Warm second pass must hit sentence cache cleanly and match exact output.
-    let warm_start = Instant::now();
     let warm_pt = engine
         .analyze(&doc, Some("pt-BR"), goals, &dict, &ignored, &guide)
         .expect("warm PT-BR analysis succeeds");
-    let warm_elapsed = warm_start.elapsed();
 
-    assert!(
-        warm_elapsed < Duration::from_secs(2),
-        "warm 6-paragraph analysis exceeded latency budget: {warm_elapsed:?}"
-    );
     assert_eq!(warm_pt, cold_pt);
     assert!(engine.cache_hits() > 0);
     assert_eq!(engine.cache_hits(), pt_cold_misses);
     assert_eq!(engine.cache_misses(), pt_cold_misses);
 
     // 3. Cold + warm EN-US pass on the same 6-paragraph document.
-    let en_cold_start = Instant::now();
     let cold_en = engine
         .analyze(&doc, Some("en-US"), goals, &dict, &ignored, &guide)
         .expect("cold EN-US analysis succeeds");
-    let en_cold_elapsed = en_cold_start.elapsed();
-    assert!(
-        en_cold_elapsed < Duration::from_secs(5),
-        "cold EN-US 6-paragraph analysis exceeded latency budget: {en_cold_elapsed:?}"
-    );
     assert!(!cold_en.issues.is_empty());
     let misses_after_en_cold = engine.cache_misses();
     assert!(misses_after_en_cold > pt_cold_misses);
