@@ -82,7 +82,7 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("read source");
-            for (prefix, plural) in [("tr(\"", false), ("tr_fmt(\"", false), ("trn(", true)] {
+            for (prefix, plural) in [("tr(", false), ("tr_fmt(", false), ("trn(", true)] {
                 let mut rest = text.as_str();
                 while let Some(at) = rest.find(prefix) {
                     let before = rest[..at].chars().next_back();
@@ -92,7 +92,8 @@ mod tests {
                         continue;
                     }
                     if !plural {
-                        if let Some(key) = literal(rest) {
+                        // rustfmt may wrap the call, so the literal can start on the next line.
+                        if let Some(key) = rest.trim_start().strip_prefix('"').and_then(literal) {
                             keys.insert(("", key));
                         }
                     } else {

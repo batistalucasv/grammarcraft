@@ -205,3 +205,36 @@
 	Dark	Dark
 	Spelling & Grammar	Spelling & Grammar
 	Style Guide	Style Guide
+	Active ONNX: {models}	Active ONNX: {models}
+	Alerts ({count})	Alerts ({count})
+	Applied {preset} preset ({rules})	Applied {preset} preset ({rules})
+	Clipboard unavailable: {error}	Clipboard unavailable: {error}
+	Consent granted for {destination}	Consent granted for {destination}
+	Consent pending for {destination} ({bytes})	Consent pending for {destination} ({bytes})
+	Evidence #{n}: `{excerpt}`	Evidence #{n}: `{excerpt}`
+	Failed loading model file `{path}`: {error}	Failed loading model file `{path}`: {error}
+	Flesch Reading Ease: {value}	Flesch Reading Ease: {value}
+	Flesch-Kincaid Grade: {value}	Flesch-Kincaid Grade: {value}
+	Formatted bibliography in {style}	Formatted bibliography in {style}
+	Gulpease Index: {value}	Gulpease Index: {value}
+	Level: {level}	Level: {level}
+	Local model profile: {profile}	Local model profile: {profile}
+	Optional off-hot-path clarity, tone, formality, and regional checks.	Optional off-hot-path clarity, tone, formality, and regional checks.
+	Overall Similarity: {percent}% ({sources})	Overall Similarity: {percent}% ({sources})
+	Overall: {score} / 100	Overall: {score} / 100
+	Reading time: {reading} min | Speaking time: {speaking} min	Reading time: {reading} min | Speaking time: {speaking} min
+	Runtime: Local RTen ONNX weights active ({engines})	Runtime: Local RTen ONNX weights active ({engines})
+	Score: {score}/100	Score: {score}/100
+	Similarity: {percent}% across {sources}	Similarity: {percent}% across {sources}
+	Spelling & Grammar: {spelling} | Clarity: {clarity} | Style: {style} | Tone: {tone} | Style Guide: {guide}	Spelling & Grammar: {spelling} | Clarity: {clarity} | Style: {style} | Tone: {tone} | Style Guide: {guide}
+	Staged {mode} Proposal ({provider})	Staged {mode} Proposal ({provider})
+	Staged {mode} diff preview	Staged {mode} diff preview
+	Words: {words} | Sentences: {sentences} | Paragraphs: {paragraphs}	Words: {words} | Sentences: {sentences} | Paragraphs: {paragraphs}
+	[{key}] {field}: {message}	[{key}] {field}: {message}
+	{findings} ({language})	{findings} ({language})
+	{id}: /{pattern}/	{id}: /{pattern}/
+	{id}: `{discouraged}` -> `{preferred}`	{id}: `{discouraged}` -> `{preferred}`
+	{id}: exact `{exact}`	{id}: exact `{exact}`
+	• {source} ({percent}%, {shingles} shingles): "{excerpt}"	• {source} ({percent}%, {shingles} shingles): "{excerpt}"
+	• {words} • {sentences} • {issues}	• {words} • {sentences} • {issues}
+	Translated ({lang})	Translated ({lang})
