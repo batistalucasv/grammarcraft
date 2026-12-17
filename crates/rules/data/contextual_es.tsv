@@ -1,0 +1,172 @@
+# needle	target_sub	replacement	title	explanation
+haber si	haber	a ver	Confusión haber / a ver	Use la locución `a ver` (mirar o comprobar) antes de `si`.
+haber qué	haber	a ver	Confusión haber / a ver	Use `a ver qué` para expresar expectativa o comprobación.
+debe a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `debe`.
+puede a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `puede`.
+por hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en la expresión `por ahí`.
+de hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio `ahí` en `de ahí`.
+ahí que	ahí	hay	Confusión hay / ahí / ay	Use la forma verbal `hay` en la perífrasis `hay que`.
+ahí muchos	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (haber) antes de `muchos`.
+ahí muchas	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (haber) antes de `muchas`.
+¡hay!	hay	ay	Confusión hay / ahí / ay	Use la interjección `ay` para expresar sorpresa o dolor.
+ha echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con el auxiliar `ha`.
+he echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con el auxiliar `he`.
+han echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con el auxiliar `han`.
+hemos echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con `hemos`.
+fue echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` tras `fue`.
+está echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` tras `está`.
+hecho de menos	hecho	echo	Confusión echo / hecho	La expresión `echar de menos` usa `echo` (sin `h`).
+una ves	ves	vez	Confusión ves / vez	Use el sustantivo `vez` en `una vez`.
+otra ves	ves	vez	Confusión ves / vez	Use el sustantivo `vez` en `otra vez`.
+cada ves	ves	vez	Confusión ves / vez	Use el sustantivo `vez` en `cada vez`.
+tal ves	ves	vez	Confusión ves / vez	Use el sustantivo `vez` en `tal vez`.
+en ves de	ves	vez	Confusión ves / vez	Use el sustantivo `vez` en `en vez de`.
+si lo vez	vez	ves	Confusión ves / vez	Use el verbo `ves` (de `ver`) tras `si lo`.
+como vez	vez	ves	Confusión ves / vez	Use el verbo `ves` (de `ver`) en `como ves`.
+ojalá halla	halla	haya	Confusión haya / halla	Use `haya` (subjuntivo de `haber`) después de `ojalá`.
+espero que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) en `espero que haya`.
+aunque halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) después de `aunque`.
+se haya en	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`, encontrarse) en `se halla en`.
+se haya ubicado	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla ubicado`.
+si no que	si no	sino	Confusión sino / si no	Use la conjunción adversativa `sino` en `sino que`.
+sino vienes	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `vienes`.
+sino llueve	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `llueve`.
+sino puedes	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `puedes`.
+¿porque	porque	por qué	Confusión porque / por qué	En preguntas directas, use `por qué` separado y con tilde.
+no sé porque	porque	por qué	Confusión porque / por qué	En interrogativas indirectas (`no sé por qué`), use `por qué`.
+dime porque	porque	por qué	Confusión porque / por qué	En interrogativas indirectas (`dime por qué`), use `por qué`.
+haber quién	haber	a ver	Confusión haber / a ver	Use la locución `a ver` antes de `quién`.
+haber cuál	haber	a ver	Confusión haber / a ver	Use la locución `a ver` antes de `cuál`.
+haber cuándo	haber	a ver	Confusión haber / a ver	Use la locución `a ver` antes de `cuándo`.
+haber cómo	haber	a ver	Confusión haber / a ver	Use la locución `a ver` antes de `cómo`.
+haber dónde	haber	a ver	Confusión haber / a ver	Use la locución `a ver` antes de `dónde`.
+vamos haber	haber	a ver	Confusión haber / a ver	Use `a ver` en `vamos a ver`.
+voy haber	haber	a ver	Confusión haber / a ver	Use `a ver` en `voy a ver`.
+ven haber	haber	a ver	Confusión haber / a ver	Use `a ver` en `ven a ver`.
+mira haber	haber	a ver	Confusión haber / a ver	Use `a ver` en `mira a ver`.
+debería a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `debería`.
+podría a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `podría`.
+tiene que a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` en `tiene que haber`.
+debió a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `debió`.
+pudo a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `pudo`.
+suele a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `suele`.
+parece a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras `parece`.
+sin a ver	a ver	haber	Confusión haber / a ver	Use el verbo `haber` tras la preposición `sin`.
+hasta hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `hasta ahí`.
+desde hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `desde ahí`.
+para hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `para ahí`.
+hacia hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `hacia ahí`.
+está hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` tras `está`.
+estaba hay	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` tras `estaba`.
+hay mismo	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `ahí mismo`.
+hay dentro	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `ahí dentro`.
+hay fuera	hay	ahí	Confusión hay / ahí / ay	Use el adverbio de lugar `ahí` en `ahí fuera`.
+ahí mucha	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `mucha`.
+ahí mucho	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `mucho`.
+ahí pocos	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `pocos`.
+ahí pocas	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `pocas`.
+ahí varios	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `varios`.
+ahí varias	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `varias`.
+ahí bastante	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `bastante`.
+ahí alguien	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` (de `haber`) antes de `alguien`.
+no ahí nadie	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` en `no hay nadie`.
+no ahí nada	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` en `no hay nada`.
+ahí un problema	ahí	hay	Confusión hay / ahí / ay	Use el verbo `hay` en `hay un problema`.
+¡ahí!	ahí	ay	Confusión hay / ahí / ay	Use la interjección `ay` para expresar sorpresa o dolor.
+hay dios	hay	ay	Confusión hay / ahí / ay	Use la interjección `ay` en la exclamación `ay Dios`.
+ahí dios	ahí	ay	Confusión hay / ahí / ay	Use la interjección `ay` en la exclamación `ay Dios`.
+hay de mí	hay	ay	Confusión hay / ahí / ay	Use la interjección `ay` en `ay de mí`.
+ahí de mí	ahí	ay	Confusión hay / ahí / ay	Use la interjección `ay` en `ay de mí`.
+has echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con el auxiliar `has`.
+había echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con `había`.
+habían echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) con `habían`.
+haber echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` (del verbo `hacer`) tras `haber`.
+estaba echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` tras `estaba`.
+bien echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` en `bien hecho`.
+mal echo	echo	hecho	Confusión echo / hecho	Use el participio `hecho` en `mal hecho`.
+de echo	echo	hecho	Confusión echo / hecho	Use el sustantivo `hecho` en la locución `de hecho`.
+el echo	echo	hecho	Confusión echo / hecho	Use el sustantivo `hecho` (suceso o acción) tras `el`.
+un echo	echo	hecho	Confusión echo / hecho	Use el sustantivo `hecho` (suceso o acción) tras `un`.
+hecho la culpa	hecho	echo	Confusión echo / hecho	La expresión `echar la culpa` usa `echo` (sin `h`).
+hecho un vistazo	hecho	echo	Confusión echo / hecho	La expresión `echar un vistazo` usa `echo` (sin `h`).
+espero que valla	valla	vaya	Confusión vaya / valla	Use `vaya` (subjuntivo del verbo `ir`) en `espero que vaya`.
+para que valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) tras `para que`.
+antes de que valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) tras `antes de que`.
+no creo que valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `no creo que vaya`.
+ojalá valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) después de `ojalá`.
+cuando valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) tras `cuando`.
+aunque valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) tras `aunque`.
+que te valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `que te vaya`.
+que le valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `que le vaya`.
+que nos valla	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `que nos vaya`.
+valla bien	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `vaya bien`.
+valla mal	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `vaya mal`.
+valla a ser	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `vaya a ser`.
+valla a hacer	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `vaya a hacer`.
+valla a pasar	valla	vaya	Confusión vaya / valla	Use `vaya` (del verbo `ir`) en `vaya a pasar`.
+¡valla!	valla	vaya	Confusión vaya / valla	Use la interjección `vaya` para expresar sorpresa.
+la vaya	vaya	valla	Confusión vaya / valla	Para el cercado o cartel publicitario, use el sustantivo `valla`.
+una vaya	vaya	valla	Confusión vaya / valla	Para el cercado o cartel publicitario, use el sustantivo `valla`.
+esta vaya	vaya	valla	Confusión vaya / valla	Para el cercado o cartel, use el sustantivo `valla`.
+esa vaya	vaya	valla	Confusión vaya / valla	Para el cercado o cartel, use el sustantivo `valla`.
+vaya publicitaria	vaya	valla	Confusión vaya / valla	Use el sustantivo `valla` en `valla publicitaria`.
+vayas publicitarias	vayas	vallas	Confusión vaya / valla	Use el sustantivo `vallas` en `vallas publicitarias`.
+vaya metálica	vaya	valla	Confusión vaya / valla	Use el sustantivo `valla` en `valla metálica`.
+saltar la vaya	vaya	valla	Confusión vaya / valla	Use el sustantivo `valla` en `saltar la valla`.
+, si no también	si no	sino	Confusión sino / si no	Use la conjunción adversativa `sino` en `no solo ..., sino también`.
+, si no además	si no	sino	Confusión sino / si no	Use la conjunción adversativa `sino` en `sino además`.
+, si no al contrario	si no	sino	Confusión sino / si no	Use la conjunción adversativa `sino` antes de `al contrario`.
+sino fuera	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `fuera`.
+sino fuese	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `fuese`.
+sino hubiera	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `hubiera`.
+sino hubiese	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `hubiese`.
+sino tienes	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `tienes`.
+sino quieres	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `quieres`.
+sino sabes	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `sabes`.
+sino vas	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `vas`.
+sino llega	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `llega`.
+sino funciona	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `funciona`.
+sino me equivoco	sino	si no	Confusión sino / si no	Use `si no` en `si no me equivoco`.
+sino recuerdo mal	sino	si no	Confusión sino / si no	Use `si no` en `si no recuerdo mal`.
+sino pasa nada	sino	si no	Confusión sino / si no	Use `si no` en `si no pasa nada`.
+sino hay	sino	si no	Confusión sino / si no	Use `si no` (condicional + negación) antes de `hay`.
+tubo éxito	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo éxito`.
+tubo suerte	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo suerte`.
+tubo miedo	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo miedo`.
+tubo tiempo	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo tiempo`.
+tubo lugar	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo lugar`.
+tubo problemas	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo problemas`.
+tubo la culpa	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo la culpa`.
+tubo razón	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `tuvo razón`.
+no tubo	tubo	tuvo	Confusión tuvo / tubo	Use `tuvo` (pretérito de `tener`) en `no tuvo`.
+el tuvo	tuvo	tubo	Confusión tuvo / tubo	Para el cilindro hueco, use el sustantivo `tubo` (con `b`).
+un tuvo	tuvo	tubo	Confusión tuvo / tubo	Para el cilindro hueco, use el sustantivo `tubo` (con `b`).
+este tuvo	tuvo	tubo	Confusión tuvo / tubo	Para el objeto cilíndrico, use el sustantivo `tubo` (con `b`).
+ese tuvo	tuvo	tubo	Confusión tuvo / tubo	Para el objeto cilíndrico, use el sustantivo `tubo` (con `b`).
+del tuvo	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` (con `b`) tras `del`.
+tuvo de escape	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` en `tubo de escape`.
+tuvo de ensayo	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` en `tubo de ensayo`.
+tuvo de pvc	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` en `tubo de PVC`.
+tuvo de cobre	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` en `tubo de cobre`.
+tuvo metálico	tuvo	tubo	Confusión tuvo / tubo	Use el sustantivo `tubo` en `tubo metálico`.
+cuando halla	halla	haya	Confusión haya / halla	Use `haya` (subjuntivo de `haber`) tras `cuando`.
+antes de que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) tras `antes de que`.
+para que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) tras `para que`.
+sin que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) tras `sin que`.
+no creo que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) en `no creo que haya`.
+dudo que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) en `dudo que haya`.
+puede que halla	halla	haya	Confusión haya / halla	Use `haya` (de `haber`) en `puede que haya`.
+halla sido	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `sido`.
+halla estado	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `estado`.
+halla hecho	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `hecho`.
+halla visto	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `visto`.
+halla dicho	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `dicho`.
+halla tenido	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `tenido`.
+halla podido	halla	haya	Confusión haya / halla	Use el auxiliar `haya` (de `haber`) antes del participio `podido`.
+se haya cerca	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`, encontrarse) en `se halla cerca`.
+se haya situado	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla situado`.
+se haya situada	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla situada`.
+se haya ubicada	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla ubicada`.
+se haya presente	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla presente`.
+se haya disponible	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla disponible`.
+se haya lejos	haya	halla	Confusión haya / halla	Use `halla` (del verbo `hallar`) en `se halla lejos`.

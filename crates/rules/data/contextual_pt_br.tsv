@@ -1,0 +1,196 @@
+# needle	target_sub	replacement	title	explanation
+cada vez mas	mas	mais	Confusão contextual	Use o advérbio de intensidade `mais` em `cada vez mais`.
+muito mas	mas	mais	Confusão contextual	Use `mais` (quantidade/intensidade) após `muito`.
+bem mas	mas	mais	Confusão contextual	Use `mais` (intensidade) após `bem`.
+o mas importante	mas	mais	Confusão contextual	Use `mais` antes do adjetivo `importante`.
+mas rápido	mas	mais	Confusão contextual	Use `mais` para comparação ou intensidade antes de `rápido`.
+mas fácil	mas	mais	Confusão contextual	Use `mais` para comparação ou intensidade antes de `fácil`.
+mas tarde	mas	mais	Confusão contextual	Use `mais` na expressão `mais tarde`.
+mas cedo	mas	mais	Confusão contextual	Use `mais` na expressão `mais cedo`.
+mal humor	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `humor`.
+mal caráter	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `caráter`.
+mau feito	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) antes do particípio `feito`.
+passou mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) com o verbo `passar`.
+a anos	a	há	Confusão a/há	Use o verbo `há` para indicar tempo decorrido (`há anos`).
+a meses	a	há	Confusão a/há	Use o verbo `há` para indicar tempo decorrido (`há meses`).
+a dias	a	há	Confusão a/há	Use o verbo `há` para indicar tempo decorrido (`há dias`).
+a muito tempo	a	há	Confusão a/há	Use `há` para indicar tempo transcorrido (`há muito tempo`).
+daqui há	há	a	Confusão a/há	Para tempo futuro (`daqui a`), use a preposição `a`.
+há partir de	há	a	Confusão a/há	Na locução `a partir de`, use a preposição `a` sem `h`.
+aonde fica	aonde	onde	Confusão onde/aonde	Use `onde` com verbos estáticos como `ficar`.
+aonde está	aonde	onde	Confusão onde/aonde	Use `onde` com verbos estáticos como `estar`.
+seção de cinema	seção	sessão	Parônimos seção/sessão/cessão	Use `sessão` para evento ou período de exibição.
+seção plenária	seção	sessão	Parônimos seção/sessão/cessão	Use `sessão` para reunião ou encontro.
+sessão de livros	sessão	seção	Parônimos seção/sessão/cessão	Use `seção` para divisão ou departamento.
+sessão do artigo	sessão	seção	Parônimos seção/sessão/cessão	Use `seção` para parte ou subdivisão de um texto.
+sessão de direitos	sessão	cessão	Parônimos seção/sessão/cessão	Use `cessão` no sentido de ceder ou transferir direitos.
+seção de direitos	seção	cessão	Parônimos seção/sessão/cessão	Use `cessão` no sentido de ceder ou transferir direitos.
+o porque	porque	porquê	Uso de porquê	Substantivado após artigo (`o porquê`), escreve-se junto e com acento.
+um porque	porque	porquê	Uso de porquê	Substantivado após artigo (`um porquê`), escreve-se junto e com acento.
+nada mas que	mas	mais	Confusão contextual	Use `mais` (quantidade/intensidade) em `nada mais que`.
+nada mas do que	mas	mais	Confusão contextual	Use `mais` (quantidade/intensidade) em `nada mais do que`.
+nunca mas	mas	mais	Confusão contextual	Use `mais` (tempo/intensidade) em `nunca mais`.
+quanto mas	mas	mais	Confusão contextual	Use `mais` na expressão proporcional `quanto mais`.
+ainda mas	mas	mais	Confusão contextual	Use `mais` na expressão `ainda mais`.
+mas ou menos	mas	mais	Confusão contextual	Use `mais` na expressão `mais ou menos`.
+mas do que	mas	mais	Confusão contextual	Use `mais` em comparações (`mais do que`).
+mas forte	mas	mais	Confusão contextual	Use `mais` para intensidade antes de `forte`.
+mas alto	mas	mais	Confusão contextual	Use `mais` para intensidade antes de `alto`.
+mas baixo	mas	mais	Confusão contextual	Use `mais` para intensidade antes de `baixo`.
+mas caro	mas	mais	Confusão contextual	Use `mais` para comparação antes de `caro`.
+mas barato	mas	mais	Confusão contextual	Use `mais` para comparação antes de `barato`.
+mas velho	mas	mais	Confusão contextual	Use `mais` para comparação antes de `velho`.
+mas novo	mas	mais	Confusão contextual	Use `mais` para comparação antes de `novo`.
+mas longe	mas	mais	Confusão contextual	Use `mais` para distância em `mais longe`.
+mas perto	mas	mais	Confusão contextual	Use `mais` para distância em `mais perto`.
+mas bonito	mas	mais	Confusão contextual	Use `mais` para comparação antes de `bonito`.
+mas difícil	mas	mais	Confusão contextual	Use `mais` para comparação antes de `difícil`.
+mas simples	mas	mais	Confusão contextual	Use `mais` para comparação antes de `simples`.
+mas claro	mas	mais	Confusão contextual	Use `mais` para comparação antes de `claro`.
+mas seguro	mas	mais	Confusão contextual	Use `mais` para comparação antes de `seguro`.
+os mas variados	mas	mais	Confusão contextual	Use `mais` em `os mais variados`.
+os mas diversos	mas	mais	Confusão contextual	Use `mais` em `os mais diversos`.
+as mas diversas	mas	mais	Confusão contextual	Use `mais` em `as mais diversas`.
+, mais também	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` em `não só ..., mas também`.
+, mais sim	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` em `, mas sim`.
+, mais infelizmente	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para indicar contraste.
+, mais felizmente	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para indicar contraste.
+, mais ainda assim	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` antes de `ainda assim`.
+, mais mesmo assim	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` antes de `mesmo assim`.
+, mais acredito que	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para introduzir ressalva.
+, mais acho que	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para introduzir ressalva.
+, mais parece que	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para introduzir ressalva.
+, mais é preciso	mais	mas	Confusão mas/mais	Use a conjunção adversativa `mas` para introduzir contraste.
+mal cheiro	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes do substantivo `cheiro`.
+mal jeito	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `jeito`.
+mal hábito	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `hábito`.
+mal exemplo	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `exemplo`.
+mal gosto	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `gosto`.
+mal estado	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `estado`.
+mal resultado	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `resultado`.
+mal uso	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `uso`.
+mal funcionamento	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `funcionamento`.
+mal atendimento	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `atendimento`.
+mal negócio	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `negócio`.
+mal sinal	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `sinal`.
+mal momento	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `momento`.
+mal tempo	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) antes de `tempo`.
+lobo mal	mal	mau	Confusão mal/mau	Use o adjetivo `mau` (oposto de `bom`) em `lobo mau`.
+mau estar	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) em `mal-estar`.
+passar mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) com o verbo `passar`.
+sentiu mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) com `sentiu`.
+sentir mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) com `sentir`.
+dormiu mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `dormiu`.
+dormir mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `dormir`.
+escreveu mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `escreveu`.
+falou mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `falou`.
+entendeu mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `entendeu`.
+interpretou mau	mau	mal	Confusão mal/mau	Use o advérbio `mal` (oposto de `bem`) após `interpretou`.
+mau educado	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes do particípio `educado`.
+mau informado	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes do particípio `informado`.
+mau planejado	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes do particípio `planejado`.
+mau sucedido	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes do particípio `sucedido`.
+mau vestido	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes do particípio `vestido`.
+mau humorado	mau	mal	Confusão mal/mau	Use `mal` (oposto de `bem`) antes de `humorado`.
+a gente secreto	a gente	agente	Confusão a gente / agente	Para o cargo ou função, escreve-se junto: `agente secreto`.
+a gente duplo	a gente	agente	Confusão a gente / agente	Para a função, escreve-se junto: `agente duplo`.
+a gente federal	a gente	agente	Confusão a gente / agente	Para o cargo público, escreve-se junto: `agente federal`.
+a gente policial	a gente	agente	Confusão a gente / agente	Para o profissional de segurança, escreve-se junto: `agente policial`.
+a gente imobiliário	a gente	agente	Confusão a gente / agente	Para o profissional, escreve-se junto: `agente imobiliário`.
+a gente de saúde	a gente	agente	Confusão a gente / agente	Para o profissional, escreve-se junto: `agente de saúde`.
+a gente de trânsito	a gente	agente	Confusão a gente / agente	Para o profissional, escreve-se junto: `agente de trânsito`.
+a gente de viagens	a gente	agente	Confusão a gente / agente	Para o profissional, escreve-se junto: `agente de viagens`.
+a gente químico	a gente	agente	Confusão a gente / agente	Para substância ou elemento ativo, escreve-se junto: `agente químico`.
+a gente biológico	a gente	agente	Confusão a gente / agente	Para organismo ou elemento ativo, escreve-se junto: `agente biológico`.
+a gente comunitário	a gente	agente	Confusão a gente / agente	Para o cargo, escreve-se junto: `agente comunitário`.
+a gente penitenciário	a gente	agente	Confusão a gente / agente	Para o cargo, escreve-se junto: `agente penitenciário`.
+a bastante tempo	a	há	Confusão a/há	Use o verbo `há` para indicar tempo decorrido (`há bastante tempo`).
+passo há passo	há	a	Confusão a/há	Na locução `passo a passo`, use a preposição `a`.
+frente há frente	há	a	Confusão a/há	Na locução `frente a frente`, use a preposição `a`.
+lado há lado	há	a	Confusão a/há	Na locução `lado a lado`, use a preposição `a`.
+dia há dia	há	a	Confusão a/há	Na locução `dia a dia`, use a preposição `a`.
+pouco há pouco	há	a	Confusão a/há	Na locução `pouco a pouco`, use a preposição `a`.
+de agora há	há	a	Confusão a/há	Para intervalo futuro (`de agora a`), use a preposição `a`.
+de hoje há	há	a	Confusão a/há	Para intervalo futuro (`de hoje a`), use a preposição `a`.
+ou se não	se não	senão	Confusão senão / se não	No sentido de `caso contrário`, escreve-se junto: `ou senão`.
+ninguém se não	se não	senão	Confusão senão / se não	Com sentido de `a não ser`, escreve-se junto: `senão`.
+nada se não	se não	senão	Confusão senão / se não	Com sentido de `a não ser`, escreve-se junto: `senão`.
+se não vejamos	se não	senão	Confusão senão / se não	Na expressão `senão vejamos`, escreve-se junto (`senão`).
+, se não também	se não	senão	Confusão senão / se não	Na correlação `não só ..., senão também`, escreve-se junto (`senão`).
+sem se não	se não	senão	Confusão senão / se não	Com sentido de defeito ou objeção, escreve-se junto: `senão`.
+nenhum se não	se não	senão	Confusão senão / se não	Com sentido de defeito ou falha, escreve-se junto: `senão`.
+senão houver	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não houver`), use `se não` separado.
+senão tiver	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não tiver`), use `se não` separado.
+senão for	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não for`), use `se não` separado.
+senão fosse	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não fosse`), use `se não` separado.
+senão puder	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não puder`), use `se não` separado.
+senão quiser	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não quiser`), use `se não` separado.
+senão conseguir	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não conseguir`), use `se não` separado.
+senão chover	senão	se não	Confusão senão / se não	Em oração condicional negativa (`caso não chover`), use `se não` separado.
+senão me engano	senão	se não	Confusão senão / se não	Em `se não me engano`, use `se não` separado.
+senão me falha	senão	se não	Confusão senão / se não	Em `se não me falha a memória`, use `se não` separado.
+senão chegar	senão	se não	Confusão senão / se não	Em oração condicional negativa, use `se não` separado.
+senão funcionar	senão	se não	Confusão senão / se não	Em oração condicional negativa, use `se não` separado.
+senão der	senão	se não	Confusão senão / se não	Em oração condicional negativa, use `se não` separado.
+senão gostar	senão	se não	Confusão senão / se não	Em oração condicional negativa, use `se não` separado.
+senão concordar	senão	se não	Confusão senão / se não	Em oração condicional negativa, use `se não` separado.
+para traz	traz	trás	Confusão trás / traz	Para indicar direção ou posição posterior, use `trás` (com `s` e acento).
+pra traz	traz	trás	Confusão trás / traz	Para indicar direção posterior, use `trás` (com `s` e acento).
+por traz	traz	trás	Confusão trás / traz	Na locução `por trás`, use `trás` (com `s` e acento).
+de traz	traz	trás	Confusão trás / traz	Na locução `de trás`, use `trás` (com `s` e acento).
+isso trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+isto trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+ela trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+ele trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+você trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+a gente trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+quem trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+não trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+sempre trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+nunca trás	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+trás benefícios	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+trás problemas	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+trás resultados	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+trás consigo	trás	traz	Confusão trás / traz	Use a forma verbal `traz` (do verbo `trazer`).
+trás à tona	trás	traz	Confusão trás / traz	Use a forma verbal `traz` em `traz à tona`.
+afim de	afim	a fim	Confusão afim / a fim de	Na locução final ou de interesse (`a fim de`), escreve-se separado.
+área a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade ou semelhança, escreve-se junto: `afim`.
+ideia a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+assunto a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+tema a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+curso a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+disciplina a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+parente a fim	a fim	afim	Confusão afim / a fim de	Para parentesco por afinidade, escreve-se junto: `afim`.
+espírito a fim	a fim	afim	Confusão afim / a fim de	Com sentido de afinidade, escreve-se junto: `afim`.
+colidiu ao encontro do	ao encontro do	de encontro ao	Confusão ao encontro de / de encontro a	Para choque ou oposição, use `de encontro ao`.
+colidiu ao encontro da	ao encontro da	de encontro à	Confusão ao encontro de / de encontro a	Para choque ou oposição, use `de encontro à`.
+bateu ao encontro do	ao encontro do	de encontro ao	Confusão ao encontro de / de encontro a	Para choque ou colisão, use `de encontro ao`.
+bateu ao encontro da	ao encontro da	de encontro à	Confusão ao encontro de / de encontro a	Para choque ou colisão, use `de encontro à`.
+chocou-se ao encontro do	ao encontro do	de encontro ao	Confusão ao encontro de / de encontro a	Para choque ou oposição, use `de encontro ao`.
+chocou-se ao encontro da	ao encontro da	de encontro à	Confusão ao encontro de / de encontro a	Para choque ou oposição, use `de encontro à`.
+para ir de encontro às necessidades	de encontro às	ao encontro das	Confusão ao encontro de / de encontro a	Para concordância ou atendimento, use `ao encontro das`.
+para ir de encontro aos objetivos	de encontro aos	ao encontro dos	Confusão ao encontro de / de encontro a	Para concordância ou alinhamento, use `ao encontro dos`.
+para ir de encontro às expectativas	de encontro às	ao encontro das	Confusão ao encontro de / de encontro a	Para atender às expectativas, use `ao encontro das`.
+busca ir de encontro às	de encontro às	ao encontro das	Confusão ao encontro de / de encontro a	Para concordância ou convergência, use `ao encontro das`.
+busca ir de encontro aos	de encontro aos	ao encontro dos	Confusão ao encontro de / de encontro a	Para concordância ou convergência, use `ao encontro dos`.
+alinha-se e vai de encontro ao	de encontro ao	ao encontro do	Confusão ao encontro de / de encontro a	Para alinhamento e convergência, use `ao encontro do`.
+alinha-se e vai de encontro à	de encontro à	ao encontro da	Confusão ao encontro de / de encontro a	Para alinhamento e convergência, use `ao encontro da`.
+ao invés de café	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de chá	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de água	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de leite	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de carne	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de ônibus	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de carro	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de avião	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de texto	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de papel	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao invés de escolher	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição ou alternativa, prefira `em vez de`.
+ao invés de optar por	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição ou alternativa, prefira `em vez de`.
+ao invés de utilizar	ao invés de	em vez de	Confusão em vez de / ao invés de	Para substituição sem oposição direta, use `em vez de`.
+ao em vez de	ao em vez de	em vez de	Confusão em vez de / ao invés de	A forma correta da locução é `em vez de` (sem `ao`).
+em vês de	em vês de	em vez de	Confusão em vez de / ao invés de	A forma correta da locução é `em vez de` (com `z`).
+desde de	desde de	desde	Preposição duplicada	Use apenas `desde` (sem repetir `de`).
+muita calor	muita calor	muito calor	Concordância nominal	`Calor` é substantivo masculino; use `muito calor`.
+um brecha	um brecha	uma brecha	Concordância nominal	`Brecha` é substantivo feminino; use `uma brecha`.
+reinstalar novamente	reinstalar novamente	reinstalar	Pleonasmo	`Reinstalar` já indica repetição; `novamente` é redundante.
