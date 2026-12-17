@@ -71,7 +71,7 @@
 | **Proofing &amp; Lexicon** | Incremental deterministic analysis, everyday PT-BR + SymSpell lexicon (`pt_br_everyday.rs`, `pt_br_lexicon.rs`), contextual EN/PT-BR/ES rules, deep grammar (`grammar_deep.rs`), regional variants, punctuation/typography, linear-time `regex` `StyleGuide` evaluator, `CUSTOM.DIC` personal dictionary |
 | **Clarity, Tone &amp; Rewrite** | Off-hot-path Clarity &amp; Tone scoring (`clarity_tone.rs`), sentence rewrites (`rewrite.rs`), inclusive/formality rules, readability metrics, writing goals, local similarity (`check_local_similarity`), 12 `CitationStyle`s + BibTeX |
 | **Local AI &amp; Specialists** | Shared local ONNX GECToR specialist discovery (`rten 0.28.0`, 2-pass sentence chunking/cache), `craft-ai-native` storage, consent-gated `LocalOfflineBackend` and `CraftProviderBackend`, `compute_word_diff` proposals |
-| **Live Translate** | `translate.live` and `translate.configure` (`Off \| EN \| PT-BR \| ES`), translating completed sentences on `.`, `!`, `?`, `\n` with immediate `Undo` |
+| **Live Translate** | `translate.live` and `translate.configure` (`Off \| EN \| PT-BR \| ES`), translating completed sentences on `.`, `!`, `?`, `\n` with immediate `Undo`. The offline backend is a small phrasebook/lexicon lookup (not general machine translation); results report `coverage`/`partial` and the UI and CLI warn when words were left untranslated |
 | **Desktop &amp; Overlay Modes** | Native `egui`/`eframe` app (light/dark themes, 6-tab Review Pane incl. `AI Assist` &amp; `Citations &amp; Similarity`, AccessKit), floating `460x540` `--quick-review` (`Apply All`, `Apply All &amp; Copy`, `Paste &amp; Review`), anchored `--overlay` (`Capture Selection` / `Replace in App` via zero-`unsafe` `OsTextBridge`) |
 | **Browser Extension** | Firefox MV2 &amp; Chromium MV3 (`apps/grammarcraft-browser-extension`), Shadow DOM overlay, idle-only proofing, Google Docs adapter, Local Daemon (`127.0.0.1`) + WASM fallback + `native-messaging` host |
 | **Integration &amp; Agents** | **57** commands (`doc.*`, `history.*`, `goals.set`, `stats.measure`, `review.*`, `dict.*`, `style.*`, `snippet.*`, `ai.*`, `similarity.check`, `citations.*`, `translate.*`, `overlay.*`, `dataset.*`, `model.*`), SARIF 2.1.0 (`--format sarif`), persistent `api` daemon, `--control` loopback server, root-confined `mcp` |
@@ -112,7 +112,7 @@ cargo run -p grammarcraft-cli -- hotkey-overlay --hotkey Ctrl+Shift+G --once --m
 ```
 
 - `grammarcraft-cli quick-review` accepts `--text <TEXT>`, `--file <PATH>`, or `--stdin` (bounded by `MAX_DOCUMENT_BYTES`), optional `--lang`/`--audience`/`--formality` goals, and outputs compact JSON (`language`, `stats`, `issues`, `score`, `tone`) or corrected text with `--apply-all`.
-- `grammarcraft-cli translate` accepts `--target <en|pt-BR|es>`, `--text <TEXT>` or `--stdin`, and `--format json|text` wrapping `translate.configure` + `translate.live`.
+- `grammarcraft-cli translate` accepts `--target <en|pt-BR|es>`, `--text <TEXT>` or `--stdin`, and `--format json|text` wrapping `translate.configure` + `translate.live`. JSON output includes `provider` (`phrasebook`, `identity`, or a cloud label), `coverage`, `partial`, and `unchanged`; text output prints a warning to stderr when the translation is partial.
 - `native-messaging` runs a 4-byte little-endian `u32` length-prefixed JSON stdio host (`MAX_NATIVE_MESSAGE_BYTES = 1 MiB`) restricted to a safe command allowlist via `Session::run`.
 
 </details>
