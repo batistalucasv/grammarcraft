@@ -351,4 +351,34 @@ mod tests {
         assert_eq!(import_reply["id"], 15);
         assert_eq!(import_reply["ok"], true);
     }
+
+    #[test]
+    fn style_export_and_import_with_path_are_refused_and_create_no_file() {
+        let target = std::env::temp_dir().join(format!("gc-nm-export-{}", std::process::id()));
+        let _ = std::fs::remove_file(&target);
+        let source = std::env::temp_dir().join(format!("gc-nm-import-{}", std::process::id()));
+        std::fs::write(&source, "{}").unwrap();
+        let mut incoming = Vec::new();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 1, "command": "style.export", "params": { "path": target } }),
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &json!({ "id": 2, "command": "style.import", "params": { "path": source } }),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        serve_stream(&mut Cursor::new(incoming), &mut out).unwrap();
+        let mut replies = Cursor::new(out);
+        for _ in 0..2 {
+            let raw = read_frame(&mut replies).unwrap().unwrap();
+            let reply: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(reply["error"].as_str().unwrap().contains("path"));
+        }
+        assert!(!target.exists());
+        let _ = std::fs::remove_file(&source);
+    }
 }
