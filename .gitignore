@@ -9,3 +9,8 @@ plan/
 __pycache__/
 *.pyc
 .venv/
+**/target/
+apps/grammarcraft-browser-extension/dist/
+node_modules/
+.ipynb_checkpoints/
+*.part
