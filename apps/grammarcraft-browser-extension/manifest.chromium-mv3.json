@@ -10,7 +10,9 @@
     "nativeMessaging"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://[::1]/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -27,12 +29,6 @@
       "run_at": "document_idle",
       "all_frames": true,
       "match_about_blank": true
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": ["grammarcraft_wasm.wasm"],
-      "matches": ["<all_urls>"]
     }
   ],
   "content_security_policy": {

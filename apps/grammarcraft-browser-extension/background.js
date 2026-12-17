@@ -27,9 +27,15 @@ function getApi() {
   return typeof browser !== "undefined" ? browser : chrome;
 }
 
-function normalizeDictionaryWord(raw) {
-  return String(raw || "").trim().toLowerCase();
+// Shared helpers live in lib/text_utils.js: MV2 loads it before this script via
+// `background.scripts`; the MV3 service worker pulls it in with importScripts.
+if (
+  typeof importScripts === "function" &&
+  (typeof globalThis === "undefined" || !globalThis.GrammarCraftTextUtils)
+) {
+  importScripts("lib/text_utils.js");
 }
+const { normalizeDictionaryWord } = globalThis.GrammarCraftTextUtils;
 
 function normalizePersonalDictionary(list) {
   if (!Array.isArray(list)) {
@@ -155,9 +161,9 @@ function normalizeLoopbackDaemonUrl(rawUrl) {
     throw new Error("Daemon URL must not include embedded credentials.");
   }
   const host = parsed.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost") {
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") {
     throw new Error(
-      `Remote host "${host}" is blocked for privacy. Only 127.0.0.1 or localhost is allowed.`
+      `Remote host "${host}" is blocked for privacy. Only 127.0.0.1, localhost or [::1] is allowed.`
     );
   }
   return parsed.origin;
@@ -533,9 +539,43 @@ async function translateWithNative(text, targetLang) {
   };
 }
 
-async function handleMessage(message) {
+// Messages that change configuration or exfiltrate it may only come from the
+// extension's own pages (popup); web-page content scripts must not send them.
+const EXTENSION_PAGE_ONLY_MESSAGES = new Set([
+  "updateSettings",
+  "clearDictionary",
+  "checkDaemonHealth",
+]);
+
+function isTrustedSender(sender) {
+  return Boolean(sender) && sender.id === getApi().runtime.id;
+}
+
+function isExtensionPageSender(sender) {
+  if (!isTrustedSender(sender)) {
+    return false;
+  }
+  if (typeof sender.url === "string" && sender.url) {
+    return sender.url.startsWith(getApi().runtime.getURL(""));
+  }
+  return !sender.tab;
+}
+
+function redactSettings(settings) {
+  const { daemonToken, ...rest } = settings;
+  return { ...rest, daemonToken: "", daemonTokenSet: Boolean(daemonToken) };
+}
+
+async function handleMessage(message, sender) {
+  if (!isTrustedSender(sender)) {
+    return { ok: false, error: "Untrusted message sender" };
+  }
   const settings = await getSettings();
   const msgType = (message && (message.type || message.action)) || "";
+  const fromExtensionPage = isExtensionPageSender(sender);
+  if (EXTENSION_PAGE_ONLY_MESSAGES.has(msgType) && !fromExtensionPage) {
+    return { ok: false, error: "Message not allowed from content scripts" };
+  }
   if (msgType === "analyze") {
     const disabled = Array.isArray(settings.disabledHosts) ? settings.disabledHosts : [];
     if (message.host && disabled.includes(message.host)) {
@@ -730,7 +770,11 @@ async function handleMessage(message) {
     );
   }
   if (msgType === "getStatus") {
-    return { ok: true, settings, lastReport };
+    return {
+      ok: true,
+      settings: fromExtensionPage ? settings : redactSettings(settings),
+      lastReport,
+    };
   }
   if (msgType === "updateSettings") {
     const patch = { ...(message.settings || {}) };
@@ -767,15 +811,19 @@ async function handleMessage(message) {
     }
     const next = { ...settings, disabledHosts: [...disabled] };
     await api.storage.local.set(next);
-    return { ok: true, disabled: disabled.has(host), settings: next };
+    return {
+      ok: true,
+      disabled: disabled.has(host),
+      settings: fromExtensionPage ? next : redactSettings(next),
+    };
   }
   return { ok: false, error: "Unknown message type" };
 }
 
 const api = getApi();
 const isFirefoxRuntime = typeof browser !== "undefined";
-api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  const promise = handleMessage(message).catch((err) => ({
+api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const promise = handleMessage(message, sender).catch((err) => ({
     ok: false,
     error: err instanceof Error ? err.message : String(err),
   }));
