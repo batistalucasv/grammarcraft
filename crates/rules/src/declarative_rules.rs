@@ -119,6 +119,10 @@ fn scan_rule(
     rule: &DeclarativeRuleSpec,
     out: &mut Vec<RawFinding>,
 ) {
+    if rule.pattern.is_empty() {
+        // An empty needle matches at every position without advancing the cursor.
+        return;
+    }
     let lower = folded.as_str();
     let mut cursor = 0usize;
     while let Some(rel) = lower.get(cursor..).and_then(|s| s.find(rule.pattern)) {
@@ -195,4 +199,31 @@ pub(crate) fn validate_all_builtin_rule_examples() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod empty_pattern_tests {
+    use super::*;
+
+    #[test]
+    fn empty_pattern_is_skipped_without_looping() {
+        let rule = DeclarativeRuleSpec {
+            id: "rule.test.empty",
+            language: "en",
+            category: IssueCategory::SpellingAndGrammar,
+            severity: Severity::Warning,
+            confidence: Confidence::High,
+            pattern: "",
+            replacement: "x",
+            title: "t",
+            explanation: "e",
+            positive_examples: &[],
+            negative_examples: &[],
+        };
+        let text = "some text";
+        let folded = CaseFolded::new(text);
+        let mut out = Vec::new();
+        scan_rule(text, &folded, &rule, &mut out);
+        assert!(out.is_empty());
+    }
 }

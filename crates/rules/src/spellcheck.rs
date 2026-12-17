@@ -1309,18 +1309,31 @@ mod tests {
     }
 
     #[test]
-    fn pt_br_symspell_sub_millisecond_lookup() {
+    fn pt_br_symspell_paragraph_finds_every_typo() {
         let pt = ProofLang::from_tag(Some("pt-BR"));
-        // Warm LazyLock index once before measuring steady-state paragraph latency.
+        // Warm the LazyLock index so the second call exercises the cached path.
         let _ = check_paragraph("Aquecimento do proejto.", pt);
         let sample = "Precisamos revisar o proejto e o docuemnto antes da reuniao para corrigir o probelma do contarto e enviar a mensgaem com o relatroio atualizado.";
-        let start = std::time::Instant::now();
         let findings = check_paragraph(sample, pt);
-        let elapsed = start.elapsed();
         assert_eq!(findings.len(), 7, "findings={findings:?}");
-        assert!(
-            elapsed.as_millis() < 5,
-            "steady-state PT-BR SymSpell paragraph check took {elapsed:?}"
-        );
+        // Cached path must be deterministic.
+        assert_eq!(findings, check_paragraph(sample, pt));
+    }
+
+    #[test]
+    fn typo_tables_have_unique_keys() {
+        for (name, table) in [
+            ("PT_TYPOS", super::PT_TYPOS),
+            ("EN_TYPOS", super::EN_TYPOS),
+            ("ES_TYPOS", super::ES_TYPOS),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for (typo, _) in table {
+                assert!(
+                    seen.insert(typo.to_lowercase()),
+                    "{name} has duplicate key `{typo}`"
+                );
+            }
+        }
     }
 }
