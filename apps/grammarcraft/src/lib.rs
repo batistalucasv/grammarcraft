@@ -13,6 +13,7 @@
 
 pub mod control;
 pub mod editor;
+pub(crate) mod i18n;
 mod parse;
 pub mod quick_review;
 pub mod sidebar;

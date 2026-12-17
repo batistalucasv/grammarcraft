@@ -5,6 +5,7 @@ use craft::ui::display::{Badge, Divider};
 use craft::ui::pickers::Select;
 use craft::ui::text::TextField;
 
+use crate::i18n::{tr, tr_fmt};
 use crate::state::{FileAction, GrammarCraftApp, PaneFocusTarget, craft_button, primary_button};
 
 const SUPPORTED_LANGUAGES: [(&str, &str); 4] = [
@@ -16,7 +17,7 @@ const SUPPORTED_LANGUAGES: [(&str, &str); 4] = [
 
 pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        let open_btn = craft_button(ui, "Open", true);
+        let open_btn = craft_button(ui, tr("Open"), true);
         if app.focus_request == Some(PaneFocusTarget::Toolbar) {
             open_btn.response.request_focus();
             app.focus_request = None;
@@ -28,7 +29,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
             }
         }
 
-        if craft_button(ui, "Save", true).clicked() {
+        if craft_button(ui, tr("Save"), true).clicked() {
             app.path_bar_mode = Some(FileAction::Save);
             if let Some(current) = &app.current_path {
                 app.path_input = current.clone();
@@ -37,10 +38,10 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
         Divider::vertical().show(ui);
 
-        if craft_button(ui, "Undo", app.session.can_undo()).clicked() {
+        if craft_button(ui, tr("Undo"), app.session.can_undo()).clicked() {
             app.undo();
         }
-        if craft_button(ui, "Redo", app.session.can_redo()).clicked() {
+        if craft_button(ui, tr("Redo"), app.session.can_redo()).clicked() {
             app.redo();
         }
 
@@ -48,7 +49,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         show_language_selector(app, ui);
         show_live_translate_selector(app, ui);
 
-        let theme_label = format!("Theme: {}", app.theme_mode.label());
+        let theme_label = tr_fmt("Theme: {mode}", &[("mode", app.theme_mode.label())]);
         if craft_button(ui, theme_label, true).clicked() {
             app.toggle_theme();
         }
@@ -80,11 +81,11 @@ fn show_language_selector(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         .iter()
         .map(|(tag, label)| {
             Entry::new((*tag).to_owned(), format!("{tag} — {label}"))
-                .closed_label(format!("Lang: {tag}"))
+                .closed_label(tr_fmt("Lang: {tag}", &[("tag", tag)]))
         })
         .collect();
     Select::new(
-        "Document Language",
+        tr("Document Language"),
         Bind::bound(&mut selected_lang),
         &entries,
     )
@@ -118,21 +119,21 @@ impl LiveTranslateChoice {
         }
     }
 
-    const fn button_text(self) -> &'static str {
+    fn button_text(self) -> &'static str {
         match self {
-            Self::Off => "Live: Off",
-            Self::En => "Live: EN",
-            Self::PtBr => "Live: PT-BR",
-            Self::Es => "Live: ES",
+            Self::Off => tr("Live: Off"),
+            Self::En => tr("Live: EN"),
+            Self::PtBr => tr("Live: PT-BR"),
+            Self::Es => tr("Live: ES"),
         }
     }
 
-    const fn option_label(self) -> &'static str {
+    fn option_label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::En => "EN",
-            Self::PtBr => "PT-BR",
-            Self::Es => "ES",
+            Self::Off => tr("Off"),
+            Self::En => tr("EN"),
+            Self::PtBr => tr("PT-BR"),
+            Self::Es => tr("ES"),
         }
     }
 }
@@ -147,7 +148,7 @@ pub(crate) fn show_live_translate_selector(app: &mut GrammarCraftApp, ui: &mut e
         LiveTranslateChoice::Es,
     ]
     .map(|choice| Entry::new(choice, choice.option_label()).closed_label(choice.button_text()));
-    Select::new("Live Translate", Bind::bound(&mut selected), &entries)
+    Select::new(tr("Live Translate"), Bind::bound(&mut selected), &entries)
         .id_salt(ui.scope_id().with("live_translate_selector"))
         .show(ui);
     if selected != current {
@@ -172,9 +173,12 @@ fn show_score_badge(app: &GrammarCraftApp, ui: &mut egui::Ui) {
     } else {
         Tone::Bad
     };
-    Badge::new(format!("Score: {score}/100"))
-        .variant(Variant::look(Emphasis::Soft, tone))
-        .show(ui);
+    Badge::new(tr_fmt(
+        "Score: {score}/100",
+        &[("score", &score.to_string())],
+    ))
+    .variant(Variant::look(Emphasis::Soft, tone))
+    .show(ui);
 }
 
 fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
@@ -183,17 +187,17 @@ fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     };
     ui.horizontal(|ui| {
         let action_label = match mode {
-            FileAction::Open => "Open path:",
-            FileAction::Save => "Save path (.txt, .md, .docx, .grammarcraft.json):",
+            FileAction::Open => tr("Open path:"),
+            FileAction::Save => tr("Save path (.txt, .md, .docx, .grammarcraft.json):"),
         };
         ui.label(action_label);
-        TextField::new("Document Path", Bind::bound(&mut app.path_input))
-            .placeholder("document.docx")
+        TextField::new(tr("Document Path"), Bind::bound(&mut app.path_input))
+            .placeholder(tr("document.docx"))
             .show(ui);
 
         let confirm_label = match mode {
-            FileAction::Open => "Confirm Open",
-            FileAction::Save => "Confirm Save",
+            FileAction::Open => tr("Confirm Open"),
+            FileAction::Save => tr("Confirm Save"),
         };
         if primary_button(ui, confirm_label, !app.path_input.trim().is_empty()).clicked() {
             let path = app.path_input.trim().to_owned();
@@ -202,10 +206,10 @@ fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
                 FileAction::Save => app.save_path(&path),
             }
         }
-        if craft_button(ui, "Browse...", true).clicked() {
+        if craft_button(ui, tr("Browse..."), true).clicked() {
             app.request_native_file_dialog(mode);
         }
-        if craft_button(ui, "Cancel", true).clicked() {
+        if craft_button(ui, tr("Cancel"), true).clicked() {
             app.path_bar_mode = None;
         }
     });

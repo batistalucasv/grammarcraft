@@ -6,6 +6,7 @@ use egui::text::CCursor;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use grammarcraft_core::Issue;
 
+use crate::i18n::{tr, tr_fmt, trn};
 use crate::state::{GrammarCraftApp, PaneFocusTarget};
 use crate::theme_bridge::{AppColors, UnderlinePattern, category_style, with_alpha};
 
@@ -24,13 +25,21 @@ pub(crate) fn show_with_rows(
 ) {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.strong("Document");
+            ui.strong(tr("Document"));
             let stats = app.session.doc().stats();
-            ui.label(format!(
-                "• {} words • {} sentences • {} issue(s)",
-                stats.words,
-                stats.sentences,
-                app.issues().len()
+            ui.label(tr_fmt(
+                "• {words} • {sentences} • {issues}",
+                &[
+                    ("words", &trn(stats.words, "{n} word", "{n} words")),
+                    (
+                        "sentences",
+                        &trn(stats.sentences, "{n} sentence", "{n} sentences"),
+                    ),
+                    (
+                        "issues",
+                        &trn(app.issues().len(), "{n} issue", "{n} issues"),
+                    ),
+                ],
             ));
         });
         ui.add_space(app.colors.space_tight);
@@ -43,11 +52,11 @@ pub(crate) fn show_with_rows(
                     .id_source("document_editor")
                     .desired_width(f32::INFINITY)
                     .desired_rows(rows)
-                    .hint_text("Type or paste your text here for live proofing...")
+                    .hint_text(tr("Type or paste your text here for live proofing..."))
                     .show(ui);
 
                 ui.ctx().accesskit_node_builder(output.response.id, |node| {
-                    node.set_label("Document Editor");
+                    node.set_label(tr("Document Editor"));
                 });
 
                 if app.focus_request == Some(PaneFocusTarget::Editor) {
