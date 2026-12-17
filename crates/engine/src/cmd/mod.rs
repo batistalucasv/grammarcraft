@@ -130,10 +130,8 @@ fn specs() -> Vec<CommandSpec> {
             .key("Mod+Shift+V")
             .params(r#"{"text": string}"#),
         CommandSpec::new("doc.get", "Get Document", "Document › View", doc::doc_get)
-            .params("{}")
             .pure(),
         CommandSpec::new("doc.clear", "Clear Document", "Document › Edit", doc::doc_clear)
-            .params("{}")
             .when(|session| {
                 session
                     .doc()
@@ -149,16 +147,13 @@ fn specs() -> Vec<CommandSpec> {
             .params(r#"{"path": string}"#),
         CommandSpec::new("history.undo", "Undo", "Document › Edit", doc::history_undo)
             .key("Mod+Z")
-            .params("{}")
             .when(|session| (!session.can_undo()).then_some("nothing to undo")),
         CommandSpec::new("history.redo", "Redo", "Document › Edit", doc::history_redo)
             .key("Mod+Shift+Z")
-            .params("{}")
             .when(|session| (!session.can_redo()).then_some("nothing to redo")),
         CommandSpec::new("goals.set", "Set Writing Goals", "Goals › Configure", doc::goals_set)
             .params(r#"{"audience"?: string, "formality"?: string, "context"?: string, "purpose"?: string, "language"?: string, "inclusive_language"?: boolean}"#),
         CommandSpec::new("stats.measure", "Measure Text Stats", "Review › Metrics", doc::stats_measure)
-            .params("{}")
             .pure(),
         CommandSpec::new("review.check", "Check Document", "Review › Proofing", review::review_check)
             .key("F7")
@@ -185,7 +180,6 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("style.remove_rule", "Remove Style Rule", "Style Guide › Rules", style::style_remove_rule)
             .params(r#"{"id": string}"#),
         CommandSpec::new("style.list", "List Style Rules", "Style Guide › Rules", style::style_list)
-            .params("{}")
             .pure(),
         CommandSpec::new("style.export", "Export Style Guide", "Style Guide › I/O", style::style_export)
             .params(r#"{"path"?: string}"#)
@@ -202,13 +196,10 @@ fn specs() -> Vec<CommandSpec> {
             .params(r#"{"prefix": string, "values"?: object}"#)
             .pure(),
         CommandSpec::new("snippet.list", "List Snippets", "Snippets › Library", style::snippet_list)
-            .params("{}")
             .pure(),
         CommandSpec::new("ai.status", "AI Assistant Status", "AI › Assist", ai::ai_status)
-            .params("{}")
             .pure(),
         CommandSpec::new("ai.models", "List Local ONNX Models", "AI › Models", ai::ai_models)
-            .params("{}")
             .pure(),
         CommandSpec::new("ai.selectModel", "Select Local Model Profile", "AI › Models", ai::ai_select_model)
             .params(r#"{"profile": string}"#),
@@ -234,7 +225,6 @@ fn specs() -> Vec<CommandSpec> {
             .params(r#"{"proposal_id"?: number}"#)
             .when(|session| (!session.has_pending_ai_proposal()).then_some("no pending AI proposal")),
         CommandSpec::new("ai.discardResult", "Discard AI Proposal", "AI › Assist", ai::ai_discard_result)
-            .params("{}")
             .when(|session| (!session.has_pending_ai_proposal()).then_some("no pending AI proposal")),
         CommandSpec::new("similarity.check", "Check Local Similarity", "Review › Similarity", style::similarity_check)
             .params(r#"{"directory": string}"#)
@@ -251,10 +241,8 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("translate.live", "Live Translate", "Review › Translate", translate::translate_live)
             .params(r#"{"text"?: string, "apply"?: boolean}"#),
         CommandSpec::new("translate.status", "Live Translation Status", "Review › Translate", translate::translate_status)
-            .params("{}")
             .pure(),
         CommandSpec::new("overlay.status", "OS Overlay Bridge Status", "Overlay › Bridge", overlay::overlay_status)
-            .params("{}")
             .pure(),
         CommandSpec::new("overlay.capture", "Capture External OS Selection", "Overlay › Bridge", overlay::overlay_capture)
             .params(r#"{"auto_translate"?: boolean}"#),
@@ -284,7 +272,7 @@ fn specs() -> Vec<CommandSpec> {
             .params(r#"{"text"?: string, "lang"?: string, "include_clarity"?: boolean, "include_tone"?: boolean, "include_inclusive_formality"?: boolean, "include_regional_variants"?: boolean, "offset"?: number, "char_offset"?: number}"#)
             .pure(),
         CommandSpec::new("review.rewrite", "Rewrite", "Review", review::review_rewrite)
-            .params(r#"{"text?":"string","lang?":"string","language?":"string"}"#)
+            .params(r#"{"text"?: string, "lang"?: string, "language"?: string}"#)
             .pure(),
     ]
 }
@@ -317,10 +305,6 @@ pub mod p {
                 "parameters must be a JSON object".to_owned(),
             ))
         }
-    }
-
-    pub fn require_object_or_empty(value: &Value) -> Result<(), CmdError> {
-        require_object(value)
     }
 
     pub fn str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

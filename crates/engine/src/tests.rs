@@ -354,6 +354,8 @@ fn hostile_parameters_never_panic() {
         json!({"audience": 123}),
         json!({"id": "r1", "kind": "pattern", "pattern": "[unclosed", "rationale": "x"}),
         json!({"prefix": "/greet", "values": 123}),
+        json!({"text": "ola", "lang": "a\u{e9}", "language": "a\u{e9}"}),
+        json!({"text": "ola", "lang": "\u{65e5}\u{672c}", "language": "\u{65e5}\u{672c}"}),
         json!({"unknown": {"nested": [true, null]}}),
     ];
     let mock_bridge = std::sync::Arc::new(crate::MockOsTextBridge::new(None));
@@ -366,6 +368,22 @@ fn hostile_parameters_never_panic() {
             let _ = session.run(spec.id, params);
         }
     }
+}
+
+#[test]
+fn multibyte_language_tags_do_not_panic_and_fall_back_to_the_raw_tag() {
+    assert_eq!(crate::lang_family_key("a\u{e9}"), "a\u{e9}");
+    assert_eq!(
+        crate::lang_family_key(" \u{65e5}\u{672c} "),
+        "\u{65e5}\u{672c}"
+    );
+    assert_eq!(crate::lang_family_key("PT-br"), "pt");
+    let mut session = Session::new();
+    let _ = run(
+        &mut session,
+        "review.check",
+        json!({"text": "Hello world.", "lang": "a\u{e9}"}),
+    );
 }
 
 #[test]
@@ -2439,12 +2457,12 @@ fn ai_select_model_validates_profile_and_rejects_unknown_values() {
     let by_manifest_id = run(
         &mut session,
         "ai.selectModel",
-        json!({ "profile": "grammar-rten-gec-tiny" }),
+        json!({ "profile": "grammarcraft-gector-en-us-int8" }),
     )
     .expect("select manifest entry");
     assert_eq!(
         by_manifest_id["selected_onnx_model"],
-        "grammar-rten-gec-tiny"
+        "grammarcraft-gector-en-us-int8"
     );
 
     assert!(

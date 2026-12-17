@@ -221,7 +221,8 @@ impl Session {
         self.ai.store_secret(key_ref, value)
     }
 
-    pub fn has_ai_secret(&self, key_ref: &str) -> Result<bool, CmdError> {
+    #[cfg(test)]
+    pub(crate) fn has_ai_secret(&self, key_ref: &str) -> Result<bool, CmdError> {
         self.ai.has_secret(key_ref)
     }
 
@@ -364,7 +365,8 @@ impl Session {
         Ok(())
     }
 
-    pub fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {
+    #[cfg(test)]
+    pub(crate) fn ai_history_entries(&self) -> Result<Vec<craft_ai_core::HistoryEntry>, CmdError> {
         self.ai.history_entries()
     }
 
@@ -390,11 +392,13 @@ impl Session {
         self.ai.local_engines()
     }
 
-    pub fn loaded_local_model_info(&self) -> Option<craft_ai_client::LoadedModelInfo> {
+    #[cfg(test)]
+    pub(crate) fn loaded_local_model_info(&self) -> Option<craft_ai_client::LoadedModelInfo> {
         self.ai.loaded_local_model_info()
     }
 
-    pub fn unload_local_model(&mut self) -> craft_ai_client::Unloaded {
+    #[cfg(test)]
+    pub(crate) fn unload_local_model(&mut self) -> craft_ai_client::Unloaded {
         self.ai.unload_local_model()
     }
 
@@ -772,15 +776,12 @@ fn resolve_onnx_slot_dir(
 
 fn lang_family_key(lang: &str) -> &str {
     let low = lang.trim();
-    if low.len() >= 2 {
-        if low[..2].eq_ignore_ascii_case("pt") {
-            return "pt";
-        }
-        if low[..2].eq_ignore_ascii_case("en") {
-            return "en";
-        }
-        if low[..2].eq_ignore_ascii_case("es") {
-            return "es";
+    // `get(..2)` is None when byte 2 is inside a multibyte char, so user tags like "aé" are safe.
+    if let Some(head) = low.get(..2) {
+        for family in ["pt", "en", "es"] {
+            if head.eq_ignore_ascii_case(family) {
+                return family;
+            }
         }
     }
     low

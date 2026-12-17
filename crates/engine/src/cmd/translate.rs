@@ -31,7 +31,7 @@ pub(super) fn translate_configure(session: &mut Session, params: &Value) -> CmdR
 }
 
 pub(super) fn translate_live(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let explicit_text = p::opt_str(params, "text")?;
     let apply = p::opt_bool(params, "apply")?.unwrap_or(false);
     let result = translate::translate_live(session, explicit_text, apply)?;
@@ -48,7 +48,7 @@ pub(super) fn translate_live(session: &mut Session, params: &Value) -> CmdResult
 }
 
 pub(super) fn translate_status(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     Ok(translate_status_json(session))
 }
 
