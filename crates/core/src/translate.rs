@@ -54,13 +54,27 @@ pub fn validate_lang_tag(raw: &str, field: &'static str) -> CoreResult<String> {
 }
 
 /// Result produced by a live or on-demand translation request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranslationResult {
     pub span: Option<TextSpan>,
     pub source_text: String,
     pub translated_text: String,
     pub source_lang: String,
     pub target_lang: String,
+    /// `"phrasebook"` (offline lookup), `"identity"` (source equals target) or a cloud label.
     pub backend: String,
     pub applied: bool,
+    /// Fraction (0.0-1.0) of source words the backend actually translated.
+    #[serde(default = "default_coverage")]
+    pub coverage: f64,
+    /// True when some words were left untranslated (output may mix languages).
+    #[serde(default)]
+    pub partial: bool,
+    /// True when the text was returned as-is because source and target languages match.
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+fn default_coverage() -> f64 {
+    1.0
 }

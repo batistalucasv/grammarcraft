@@ -6,7 +6,7 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 
 - **Standalone First:** `grammarcraft` owns its domain (`L0`), deterministic rule pipeline (`L1`), command session (`L2`), local/cloud AI & translation state, and standalone desktop UI (`apps/grammarcraft`).
 - **Thin Host Adapters:** External apps and ArtCraft plugins act as lightweight clients that send document text/goals/style-guides to GrammarCraft's API surface and render or apply returned `Issue` / `AnalysisReport` / `TranslationResult` payloads.
-- **Offline & Consent-Gated by Default:** Deterministic proofing and `LocalOfflineTranslator` (`pt`/`en`/`es`) perform zero network I/O. Any remote AI/translation provider requires explicit user consent via `ai.consent`.
+- **Offline & Consent-Gated by Default:** Deterministic proofing and the offline phrasebook/lexicon lookup (`LocalOfflineTranslator`, `pt`/`en`/`es`; it is not general machine translation and leaves unknown words untranslated) perform zero network I/O. `translate.live` results carry `backend` (`phrasebook`, `identity`, or a cloud label), `coverage` (0.0-1.0 fraction of words translated), `partial`, and `unchanged` so clients can warn about partial output. Any remote AI/translation provider requires explicit user consent via `ai.consent`.
 
 ## Current API Transports (Implemented)
 

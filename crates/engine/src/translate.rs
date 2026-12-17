@@ -1542,12 +1542,34 @@ const WORD_LEXICON: &[PhraseEntry] = &[
 #[derive(Debug, Default)]
 pub struct LocalOfflineTranslator;
 
+/// Detailed phrasebook result, including how much of the input was actually translated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhrasebookOutcome {
+    pub source_lang: &'static str,
+    pub text: String,
+    /// Fraction (0.0-1.0) of source words translated.
+    pub coverage: f64,
+    /// Some words were passed through untranslated.
+    pub partial: bool,
+    /// Source and target languages are the same; `text` is the input.
+    pub unchanged: bool,
+}
+
 impl LocalOfflineTranslator {
+    #[cfg(test)]
     pub fn translate(
         text: &str,
         source_lang: Option<&str>,
         target_lang: &str,
     ) -> Option<(&'static str, String)> {
+        Self::translate_detailed(text, source_lang, target_lang).map(|o| (o.source_lang, o.text))
+    }
+
+    pub fn translate_detailed(
+        text: &str,
+        source_lang: Option<&str>,
+        target_lang: &str,
+    ) -> Option<PhrasebookOutcome> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return None;
@@ -1584,7 +1606,13 @@ impl LocalOfflineTranslator {
         if let Some(src) = forced_src
             && src == target_base
         {
-            return Some((src, trimmed.to_owned()));
+            return Some(PhrasebookOutcome {
+                source_lang: src,
+                text: trimmed.to_owned(),
+                coverage: 1.0,
+                partial: false,
+                unchanged: true,
+            });
         }
 
         if let Some((detected_src, entry)) = match forced_src {
@@ -1593,10 +1621,13 @@ impl LocalOfflineTranslator {
         } {
             let target_core = entry_for(entry, target_base)?;
             let cased = match_initial_case(core, target_core);
-            return Some((
-                detected_src,
-                wrap_punctuation(&cased, trailing_punct, target_base, lead_open),
-            ));
+            return Some(PhrasebookOutcome {
+                source_lang: detected_src,
+                text: wrap_punctuation(&cased, trailing_punct, target_base, lead_open),
+                coverage: 1.0,
+                partial: false,
+                unchanged: false,
+            });
         }
 
         translate_clauses_and_lexicon(core, trailing_punct, lead_open, forced_src, target_base)
@@ -1668,7 +1699,7 @@ fn translate_clauses_and_lexicon(
     lead_open: Option<char>,
     forced_src: Option<&'static str>,
     target_base: &'static str,
-) -> Option<(&'static str, String)> {
+) -> Option<PhrasebookOutcome> {
     let segments = tokenize_segments(core);
     let total_words = segments
         .iter()
@@ -1733,10 +1764,14 @@ fn translate_clauses_and_lexicon(
         return None;
     }
 
-    Some((
-        detected_src,
-        wrap_punctuation(&out, trailing_punct, target_base, lead_open),
-    ))
+    let coverage = (matched_words as f64 / total_words as f64).clamp(0.0, 1.0);
+    Some(PhrasebookOutcome {
+        source_lang: detected_src,
+        text: wrap_punctuation(&out, trailing_punct, target_base, lead_open),
+        coverage,
+        partial: matched_words < total_words,
+        unchanged: false,
+    })
 }
 
 fn detect_segments_source(
@@ -2067,25 +2102,42 @@ pub(crate) fn translate_live_with(
         (slice, Some(span))
     };
 
-    let (detected_src, translated_text, backend) = match LocalOfflineTranslator::translate(
-        &source_text,
-        config.source_lang.as_deref(),
-        &config.target_lang,
-    ) {
-        Some((src, out)) => (src.to_owned(), out, "local-offline".to_owned()),
-        None => {
-            let (out, label) = session.ai.translate_with_cloud(
-                config.source_lang.as_deref(),
-                &config.target_lang,
-                &source_text,
-            )?;
-            let src = config
-                .source_lang
-                .clone()
-                .unwrap_or_else(|| session.language_tag.clone());
-            (src, out, label)
-        }
-    };
+    let (detected_src, translated_text, backend, coverage, partial, unchanged) =
+        match LocalOfflineTranslator::translate_detailed(
+            &source_text,
+            config.source_lang.as_deref(),
+            &config.target_lang,
+        ) {
+            Some(o) if o.unchanged => (
+                o.source_lang.to_owned(),
+                o.text,
+                "identity".to_owned(),
+                1.0,
+                false,
+                true,
+            ),
+            Some(o) => (
+                o.source_lang.to_owned(),
+                o.text,
+                "phrasebook".to_owned(),
+                o.coverage,
+                o.partial,
+                false,
+            ),
+            None => {
+                // Never guess the source from the document language: detect it from the text.
+                let src = match config.source_lang.clone() {
+                    Some(src) => src,
+                    None => grammarcraft_rules::detect_language(&source_text).to_owned(),
+                };
+                let (out, label) = session.ai.translate_with_cloud(
+                    Some(src.as_str()),
+                    &config.target_lang,
+                    &source_text,
+                )?;
+                (src, out, label, 1.0, false, false)
+            }
+        };
 
     let mut applied = false;
     let mut result_span = target_span;
@@ -2132,5 +2184,8 @@ pub(crate) fn translate_live_with(
         target_lang: config.target_lang,
         backend,
         applied,
+        coverage,
+        partial,
+        unchanged,
     })
 }

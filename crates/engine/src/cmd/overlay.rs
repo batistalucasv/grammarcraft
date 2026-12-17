@@ -66,6 +66,9 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
                     "target_lang": live_res.target_lang,
                     "backend": live_res.backend,
                     "applied": live_res.applied,
+                    "coverage": live_res.coverage,
+                    "partial": live_res.partial,
+                    "unchanged": live_res.unchanged,
                 });
             }
             Err(CmdError::Disabled(_)) => {}

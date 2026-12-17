@@ -238,3 +238,5 @@
 	• {source} ({percent}%, {shingles} shingles): "{excerpt}"	• {source} ({percent}%, {shingles} shingles): "{excerpt}"
 	• {words} • {sentences} • {issues}	• {words} • {sentences} • {issues}
 	Translated ({lang})	Translated ({lang})
+	Partial phrasebook translation to {lang} ({pct}% of words)	Partial phrasebook translation to {lang} ({pct}% of words)
+	Text is already in {lang}; left unchanged	Text is already in {lang}; left unchanged
