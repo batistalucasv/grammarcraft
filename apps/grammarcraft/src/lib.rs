@@ -13,6 +13,7 @@
 
 pub mod control;
 pub mod editor;
+mod parse;
 pub mod quick_review;
 pub mod sidebar;
 pub mod state;

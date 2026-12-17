@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use craft::automation::control::ControlChannel;
@@ -20,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::control::ControlServer;
 use crate::editor;
+use crate::parse::{parse_clarity_tone_view, parse_rewrite_proposals, parse_snippet_vars};
 use crate::sidebar;
 use crate::theme_bridge::{AppColors, ThemeMode, build_host, frame_input};
 use crate::toolbar;
@@ -121,34 +121,34 @@ pub struct ClarityToneView {
 }
 
 pub struct GrammarCraftApp {
-    pub session: Session,
-    pub editor_text: String,
-    pub theme_mode: ThemeMode,
-    pub colors: AppColors,
-    pub active_tab: SidebarTab,
-    pub category_filter: Option<IssueCategory>,
-    pub selected_issue_id: Option<u64>,
-    pub hovered_issue_id: Option<u64>,
-    pub highlight_span: Option<(usize, usize)>,
-    pub focused_pane: PaneFocusTarget,
-    pub focus_request: Option<PaneFocusTarget>,
-    pub path_bar_mode: Option<FileAction>,
-    pub path_input: String,
-    pub current_path: Option<String>,
-    pub style_draft: StyleDraft,
-    pub snippet_draft: SnippetDraft,
-    pub ai_instruction: String,
-    pub ai_tone: String,
-    pub rewrite_proposals: Vec<RewriteSuggestion>,
-    pub clarity_tone_view: Option<ClarityToneView>,
-    pub clarity_include_regional: bool,
-    pub citation_style: CitationStyle,
-    pub bibtex_input: String,
-    pub similarity_dir: String,
-    pub status_notice: Option<(String, bool)>,
-    pub host: Arc<Host>,
-    pub quick_review: bool,
-    pub overlay_mode: bool,
+    pub(crate) session: Session,
+    pub(crate) editor_text: String,
+    pub(crate) theme_mode: ThemeMode,
+    pub(crate) colors: AppColors,
+    pub(crate) active_tab: SidebarTab,
+    pub(crate) category_filter: Option<IssueCategory>,
+    pub(crate) selected_issue_id: Option<u64>,
+    pub(crate) hovered_issue_id: Option<u64>,
+    pub(crate) highlight_span: Option<(usize, usize)>,
+    pub(crate) focused_pane: PaneFocusTarget,
+    pub(crate) focus_request: Option<PaneFocusTarget>,
+    pub(crate) path_bar_mode: Option<FileAction>,
+    pub(crate) path_input: String,
+    pub(crate) current_path: Option<String>,
+    pub(crate) style_draft: StyleDraft,
+    pub(crate) snippet_draft: SnippetDraft,
+    pub(crate) ai_instruction: String,
+    pub(crate) ai_tone: String,
+    pub(crate) rewrite_proposals: Vec<RewriteSuggestion>,
+    pub(crate) clarity_tone_view: Option<ClarityToneView>,
+    pub(crate) clarity_include_regional: bool,
+    pub(crate) citation_style: CitationStyle,
+    pub(crate) bibtex_input: String,
+    pub(crate) similarity_dir: String,
+    pub(crate) status_notice: Option<(String, bool)>,
+    pub(crate) host: Arc<Host>,
+    pub(crate) quick_review: bool,
+    pub(crate) overlay_mode: bool,
     pub last_live_translated: Option<String>,
     pub(crate) dialogs: Option<Dialogs<FileAction>>,
     pub(crate) control: Option<ControlChannel>,
@@ -1179,110 +1179,4 @@ fn non_empty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
     } else {
         trimmed
     }
-}
-
-fn parse_snippet_vars(raw: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in raw.split(',') {
-        let trimmed = pair.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                map.insert(key.to_owned(), v.trim().to_owned());
-            }
-        }
-    }
-    map
-}
-
-fn parse_rewrite_proposals(result: &Value) -> Vec<RewriteSuggestion> {
-    let Some(items) = result.get("proposals").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            let original = item.get("original")?.as_str()?.to_owned();
-            let rewritten = item.get("rewritten")?.as_str()?.to_owned();
-            let reason = item
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("Clearer phrasing")
-                .to_owned();
-            let savings_chars = item
-                .get("savings_chars")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
-            let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
-            let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
-            Some(RewriteSuggestion {
-                original,
-                rewritten,
-                reason,
-                savings_chars,
-                start,
-                end,
-            })
-        })
-        .collect()
-}
-
-fn parse_clarity_tone_view(result: &Value, include_regional_variants: bool) -> ClarityToneView {
-    let language = result
-        .get("language")
-        .and_then(Value::as_str)
-        .unwrap_or("en-US")
-        .to_owned();
-    let issues = result
-        .get("issues")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(parse_clarity_tone_item).collect())
-        .unwrap_or_default();
-    ClarityToneView {
-        language,
-        issues,
-        include_regional_variants,
-    }
-}
-
-fn parse_clarity_tone_item(item: &Value) -> Option<ClarityToneItem> {
-    let rule_id = item.get("rule_id")?.as_str()?.to_owned();
-    let category = item
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("clarity")
-        .to_owned();
-    let title = item.get("title")?.as_str()?.to_owned();
-    let explanation = item
-        .get("explanation")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let excerpt = item
-        .get("excerpt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
-    let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
-    let replacements = item
-        .get("replacements")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|rep| rep.get("text").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(ClarityToneItem {
-        rule_id,
-        category,
-        title,
-        explanation,
-        excerpt,
-        start,
-        end,
-        replacements,
-    })
 }
