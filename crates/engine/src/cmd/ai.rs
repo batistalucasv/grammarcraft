@@ -91,7 +91,7 @@ pub(super) fn ai_consent(session: &mut Session, params: &Value) -> CmdResult {
 }
 
 pub(super) fn ai_rewrite(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let detail = p::opt_str(params, "instruction")?.unwrap_or("");
     let proposal = session
         .ai
@@ -100,7 +100,7 @@ pub(super) fn ai_rewrite(session: &mut Session, params: &Value) -> CmdResult {
 }
 
 pub(super) fn ai_adjust_tone(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let tone = p::opt_str(params, "tone")?.unwrap_or("formal");
     let proposal = session
         .ai
@@ -109,7 +109,7 @@ pub(super) fn ai_adjust_tone(session: &mut Session, params: &Value) -> CmdResult
 }
 
 pub(super) fn ai_summarize(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let max_sent = p::opt_u64(params, "max_sentences")?.unwrap_or(2);
     let proposal =
         session
@@ -119,7 +119,7 @@ pub(super) fn ai_summarize(session: &mut Session, params: &Value) -> CmdResult {
 }
 
 pub(super) fn ai_expand(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let detail = p::opt_str(params, "instruction")?.unwrap_or("");
     let proposal = session
         .ai
@@ -136,7 +136,7 @@ pub(super) fn ai_draft(session: &mut Session, params: &Value) -> CmdResult {
 }
 
 pub(super) fn ai_apply_result(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let requested_id = p::opt_u64(params, "proposal_id")?;
     let proposal = session
         .ai

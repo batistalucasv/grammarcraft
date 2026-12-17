@@ -150,7 +150,7 @@ pub(super) fn style_list(session: &mut Session, _params: &Value) -> CmdResult {
 }
 
 pub(super) fn style_export(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let path = p::opt_str(params, "path")?;
     let count = session.style_guide().len();
     match path {

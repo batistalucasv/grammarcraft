@@ -6,7 +6,7 @@ use super::p;
 use crate::{CmdResult, Session};
 
 pub(super) fn dataset_generate(_session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
     let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
     let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
@@ -41,7 +41,7 @@ pub(super) fn dataset_tag(_session: &mut Session, params: &Value) -> CmdResult {
 }
 
 pub(super) fn dataset_eval_frozen(_session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
     let seed = p::opt_u64(params, "seed")?
         .unwrap_or(grammarcraft_rules::synthetic::CorruptionConfig::default().seed);

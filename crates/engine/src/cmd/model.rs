@@ -6,7 +6,7 @@ use super::p;
 use crate::{CmdError, CmdResult, Session};
 
 pub(super) fn model_train_calibrate(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
     let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
     let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
@@ -28,7 +28,7 @@ pub(super) fn model_train_calibrate(session: &mut Session, params: &Value) -> Cm
 }
 
 pub(super) fn model_quantize(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
     let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
     let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
@@ -65,7 +65,7 @@ pub(super) fn model_quantize(session: &mut Session, params: &Value) -> CmdResult
 }
 
 pub(super) fn model_benchmark_latency(_session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let filter = crate::dataset::parse_language_filter(p::opt_str(params, "lang")?)?;
     let defaults = grammarcraft_rules::synthetic::CorruptionConfig::default();
     let seed = p::opt_u64(params, "seed")?.unwrap_or(defaults.seed);
