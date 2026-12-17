@@ -2,12 +2,19 @@ use grammarcraft_core::{
     Confidence, CoreError, CoreResult, IssueCategory, Replacement, Severity, StyleGuide, StyleRule,
     StyleRuleKind,
 };
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use regex::{Regex, RegexBuilder};
 
 use crate::RawFinding;
 use crate::case_fold::CaseFolded;
 
 const MAX_REGEX_SIZE_BYTES: usize = 64 * 1024;
+/// Upper bound on distinct compiled patterns kept in the process-wide cache.
+const MAX_CACHED_REGEXES: usize = 256;
+
+static REGEX_CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
 
 /// Validates that any `PatternRule` regex compiles within linear-time bounds.
 pub fn validate_style_rule(rule: &StyleRule) -> CoreResult<()> {
@@ -136,7 +143,7 @@ fn eval_pattern_rule(
     rationale: &str,
     out: &mut Vec<RawFinding>,
 ) {
-    let Ok(regex) = compile_bounded_regex(pattern) else {
+    let Some(regex) = cached_regex(pattern) else {
         return;
     };
     for matched in regex.find_iter(para_text) {
@@ -158,6 +165,25 @@ fn eval_pattern_rule(
             replacements,
         });
     }
+}
+
+/// Returns the compiled regex for `pattern` (`None` when it is invalid), memoised in a bounded
+/// process-wide cache so per-sentence evaluation does not recompile the same pattern.
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.get(pattern) {
+            return hit.clone();
+        }
+    }
+    let compiled = compile_bounded_regex(pattern).ok();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_CACHED_REGEXES {
+        guard.clear();
+    }
+    guard.insert(pattern.to_owned(), compiled.clone());
+    compiled
 }
 
 fn compile_bounded_regex(pattern: &str) -> CoreResult<Regex> {
@@ -189,5 +215,48 @@ fn match_initial_case(original: &str, replacement: &str) -> String {
         }
     } else {
         replacement.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(pattern: &str, text: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        eval_pattern_rule(text, pattern, Some("x"), "why", &mut out);
+        out.iter().map(|f| (f.rel_start, f.rel_end)).collect()
+    }
+
+    #[test]
+    fn regex_cache_does_not_change_results() {
+        let pattern = r"\bfoo\d+\b";
+        let text = "foo1 bar foo22 baz";
+        let uncached: Vec<_> = compile_bounded_regex(pattern)
+            .map(|re| re.find_iter(text).map(|m| (m.start(), m.end())).collect())
+            .unwrap_or_default();
+        let first = run(pattern, text);
+        let second = run(pattern, text);
+        assert_eq!(first, uncached);
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 2);
+    }
+
+    #[test]
+    fn invalid_pattern_stays_silent_when_cached() {
+        assert!(run("(unclosed", "text (unclosed").is_empty());
+        assert!(run("(unclosed", "text (unclosed").is_empty());
+    }
+
+    #[test]
+    fn cache_is_bounded() {
+        for i in 0..(MAX_CACHED_REGEXES + 10) {
+            let _ = run(&format!("pat{i}"), "pat1");
+        }
+        let len = REGEX_CACHE
+            .get()
+            .map(|c| c.lock().unwrap_or_else(|e| e.into_inner()).len())
+            .unwrap_or(0);
+        assert!(len <= MAX_CACHED_REGEXES);
     }
 }
