@@ -17,8 +17,9 @@ const ASSET_EXT: &[&str] = &[
 
 const ASSET_DIRS: &[&str] = &["assets/", "docs/images/", "examples/"];
 
-/// Directories never walked: build output and local notebooks.
-const SKIP_DIRS: &[&str] = &[".git", "target", "dist", "plan", "node_modules"];
+/// Directories never walked: build output, local notebooks and agent tool state (`.claude/`
+/// holds local worktrees, each a full copy of the repository).
+const SKIP_DIRS: &[&str] = &[".git", ".claude", "target", "dist", "plan", "node_modules"];
 
 pub fn is_asset(path: &str) -> bool {
     let extension = Path::new(path)

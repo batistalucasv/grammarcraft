@@ -14,6 +14,7 @@ use self::pt_br::{PT_GUARDED_PATTERNS, PT_PATTERNS};
 use crate::RawFinding;
 use crate::case_fold::CaseFolded;
 use crate::clarity::{is_portuguese, is_spanish};
+use crate::data::parse_rows;
 
 pub(super) struct ContextualPattern {
     pub(super) needle: &'static str,
@@ -21,6 +22,24 @@ pub(super) struct ContextualPattern {
     pub(super) replacement: &'static str,
     pub(super) title: &'static str,
     pub(super) explanation: &'static str,
+}
+
+/// Builds patterns from five-column TSV rows
+/// (`needle`, `target_sub`, `replacement`, `title`, `explanation`).
+fn parse_patterns(src: &'static str) -> Vec<ContextualPattern> {
+    parse_rows::<5>(src)
+        .0
+        .into_iter()
+        .map(
+            |[needle, target_sub, replacement, title, explanation]| ContextualPattern {
+                needle,
+                target_sub,
+                replacement,
+                title,
+                explanation,
+            },
+        )
+        .collect()
 }
 
 pub(super) struct GuardedPattern {
@@ -126,19 +145,19 @@ fn build_automaton(
 fn language_table(lang: ProofLang) -> Option<LanguageTable> {
     if is_portuguese(lang) {
         Some(LanguageTable {
-            patterns: PT_PATTERNS,
+            patterns: PT_PATTERNS.as_slice(),
             guarded: PT_GUARDED_PATTERNS,
             automaton: &PT_AUTOMATON,
         })
     } else if is_spanish(lang) {
         Some(LanguageTable {
-            patterns: ES_PATTERNS,
+            patterns: ES_PATTERNS.as_slice(),
             guarded: ES_GUARDED_PATTERNS,
             automaton: &ES_AUTOMATON,
         })
     } else if lang.is_english() {
         Some(LanguageTable {
-            patterns: EN_PATTERNS,
+            patterns: EN_PATTERNS.as_slice(),
             guarded: EN_GUARDED_PATTERNS,
             automaton: &EN_AUTOMATON,
         })
@@ -516,6 +535,27 @@ mod tests {
     };
     use crate::RawFinding;
 
+    #[test]
+    fn every_language_automaton_builds() {
+        let tables: [(&str, _, _); 3] = [
+            ("en", EN_PATTERNS.as_slice(), EN_GUARDED_PATTERNS),
+            ("pt", PT_PATTERNS.as_slice(), PT_GUARDED_PATTERNS),
+            ("es", ES_PATTERNS.as_slice(), ES_GUARDED_PATTERNS),
+        ];
+        for (name, patterns, guarded) in tables {
+            assert!(
+                !patterns.is_empty(),
+                "{name} contextual pattern table is empty"
+            );
+            let ac = build_automaton(patterns, guarded);
+            assert!(ac.is_some(), "{name} contextual automaton failed to build");
+            assert!(
+                ac.is_some_and(|a| a.patterns_len() == patterns.len() + guarded.len()),
+                "{name} automaton dropped needles"
+            );
+        }
+    }
+
     fn assert_spans_valid(text: &str, findings: &[RawFinding]) {
         for f in findings {
             assert!(
@@ -541,9 +581,9 @@ mod tests {
 
     #[test]
     fn aho_corasick_automata_build_for_all_languages() {
-        assert!(build_automaton(EN_PATTERNS, EN_GUARDED_PATTERNS).is_some());
-        assert!(build_automaton(PT_PATTERNS, PT_GUARDED_PATTERNS).is_some());
-        assert!(build_automaton(ES_PATTERNS, ES_GUARDED_PATTERNS).is_some());
+        assert!(build_automaton(EN_PATTERNS.as_slice(), EN_GUARDED_PATTERNS).is_some());
+        assert!(build_automaton(PT_PATTERNS.as_slice(), PT_GUARDED_PATTERNS).is_some());
+        assert!(build_automaton(ES_PATTERNS.as_slice(), ES_GUARDED_PATTERNS).is_some());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::review::{report_json, review_apply_all};
 use crate::{CmdError, CmdResult, Session, translate};
 
 pub(super) fn overlay_status(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     Ok(json!({
         "adapter": session.os_bridge.adapter_name(),
         "capabilities": session.os_bridge.capabilities(),
@@ -18,7 +18,7 @@ pub(super) fn overlay_status(session: &mut Session, params: &Value) -> CmdResult
 }
 
 pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let auto_translate =
         p::opt_bool(params, "auto_translate")?.unwrap_or(session.doc.live_translation.enabled);
 
@@ -66,6 +66,9 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
                     "target_lang": live_res.target_lang,
                     "backend": live_res.backend,
                     "applied": live_res.applied,
+                    "coverage": live_res.coverage,
+                    "partial": live_res.partial,
+                    "unchanged": live_res.unchanged,
                 });
             }
             Err(CmdError::Disabled(_)) => {}
@@ -92,7 +95,7 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
 }
 
 pub(super) fn overlay_apply(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let apply_all = p::opt_bool(params, "apply_all")?.unwrap_or(false);
     if apply_all {
         let _ = review_apply_all(session, &json!({}))?;

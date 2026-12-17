@@ -11,6 +11,7 @@ mod case_fold;
 mod clarity;
 pub mod clarity_tone;
 mod contextual;
+mod data;
 pub mod declarative_rules;
 pub mod edit_tags;
 mod fusion;

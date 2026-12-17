@@ -12,6 +12,14 @@ const BACKGROUND_SRC = fs.readFileSync(path.join(EXT_DIR, "background.js"), "utf
 const CONTENT_SRC = fs.readFileSync(path.join(EXT_DIR, "content.js"), "utf8");
 const TEXT_UTILS_SRC = fs.readFileSync(path.join(EXT_DIR, "lib", "text_utils.js"), "utf8");
 
+const POPUP_SENDER = { id: "test-id", url: "moz-extension://test-id/popup.html" };
+const CONTENT_SENDER = {
+  id: "test-id",
+  url: "https://example.com/page",
+  tab: { id: 7, url: "https://example.com/page" },
+};
+const FOREIGN_SENDER = { id: "other-extension", url: "moz-extension://other/popup.html" };
+
 function readJson(relPath) {
   const abs = path.join(EXT_DIR, relPath);
   return JSON.parse(fs.readFileSync(abs, "utf8"));
@@ -97,6 +105,7 @@ function createBackgroundHarness(options = {}) {
       },
     },
     runtime: {
+      id: "test-id",
       lastError: null,
       getURL(assetPath) {
         return `moz-extension://test-id/${assetPath}`;
@@ -166,12 +175,14 @@ function createBackgroundHarness(options = {}) {
   sandbox.globalThis = sandbox;
 
   const ctx = vm.createContext(sandbox);
+  vm.runInContext(TEXT_UTILS_SRC, ctx, { filename: "lib/text_utils.js" });
   vm.runInContext(BACKGROUND_SRC, ctx, { filename: "background.js" });
   assert.equal(typeof messageListener, "function", "background.js must register onMessage listener");
 
   return {
-    async send(message) {
-      const reply = await messageListener(message, {}, () => {});
+    // Defaults to the popup (extension page); pass a sender to simulate others.
+    async send(message, sender = POPUP_SENDER) {
+      const reply = await messageListener(message, sender, () => {});
       return reply === undefined ? reply : JSON.parse(JSON.stringify(reply));
     },
     storageState,
@@ -192,15 +203,17 @@ test("manifest.json (Firefox MV2) is structurally valid and all referenced sourc
   assert.equal(typeof mv2.version, "string");
   assert.ok(Array.isArray(mv2.permissions) && mv2.permissions.includes("storage"));
   assert.ok(Array.isArray(mv2.background?.scripts));
-  assert.deepEqual(mv2.background.scripts, ["background.js"]);
+  assert.deepEqual(mv2.background.scripts, ["lib/text_utils.js", "background.js"]);
   assert.equal(mv2.browser_action?.default_popup, "popup.html");
   assert.ok(Array.isArray(mv2.content_scripts) && mv2.content_scripts.length >= 1);
   assert.deepEqual(mv2.content_scripts[0].js, ["lib/text_utils.js", "content.js"]);
   assert.deepEqual(mv2.content_scripts[0].css, ["content.css"]);
-  assert.ok(
-    Array.isArray(mv2.web_accessible_resources) &&
-      mv2.web_accessible_resources.includes("grammarcraft_wasm.wasm")
+  assert.equal(
+    mv2.web_accessible_resources,
+    undefined,
+    "WASM is loaded by the background page only; do not expose it to web pages"
   );
+  assert.ok(!mv2.permissions.includes("<all_urls>"), "no blanket host permission");
   assert.ok(mv2.browser_specific_settings?.gecko?.id, "gecko.id must be configured for Firefox");
 
   const referencedFiles = [
@@ -224,16 +237,15 @@ test("manifest.chromium-mv3.json (Chromium MV3) is structurally valid and all re
     !mv3.permissions.includes("<all_urls>"),
     "MV3 must put <all_urls> in host_permissions, not permissions"
   );
-  assert.ok(Array.isArray(mv3.host_permissions) && mv3.host_permissions.includes("<all_urls>"));
+  assert.ok(Array.isArray(mv3.host_permissions) && mv3.host_permissions.length > 0);
+  for (const hp of mv3.host_permissions) {
+    assert.match(hp, /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])\/\*$/, "host permissions must be loopback only");
+  }
   assert.ok(Array.isArray(mv3.content_scripts) && mv3.content_scripts.length >= 1);
   assert.deepEqual(mv3.content_scripts[0].js, ["lib/text_utils.js", "content.js"]);
   assert.deepEqual(mv3.content_scripts[0].css, ["content.css"]);
 
-  assert.ok(Array.isArray(mv3.web_accessible_resources) && mv3.web_accessible_resources.length >= 1);
-  const warEntry = mv3.web_accessible_resources[0];
-  assert.equal(typeof warEntry, "object");
-  assert.ok(Array.isArray(warEntry.resources) && warEntry.resources.includes("grammarcraft_wasm.wasm"));
-  assert.ok(Array.isArray(warEntry.matches) && warEntry.matches.includes("<all_urls>"));
+  assert.equal(mv3.web_accessible_resources, undefined, "WASM must not be web-accessible");
   assert.match(mv3.content_security_policy?.extension_pages || "", /'wasm-unsafe-eval'/);
 
   const referencedFiles = [
@@ -744,4 +756,68 @@ test("content.js boots cleanly after lib/text_utils.js and enforces 850ms idle d
   assert.equal(sentMessages.length, 1);
   assert.equal(sentMessages[0].type, "analyze");
   assert.equal(sentMessages[0].text, "Vamos revisar o proejto hoje.");
+});
+
+// ---------------------------------------------------------------------------
+// Sender validation, token redaction, loopback-only daemon URL
+// ---------------------------------------------------------------------------
+
+test("background.js rejects messages from other extensions and from missing senders", async () => {
+  const harness = createBackgroundHarness({ storage: { daemonToken: "secret" } });
+  for (const sender of [FOREIGN_SENDER, {}, null]) {
+    const res = await harness.send({ type: "getStatus" }, sender);
+    assert.equal(res.ok, false);
+    assert.equal(res.settings, undefined);
+  }
+});
+
+test("background.js blocks settings-mutating messages from content scripts but keeps legit ones working", async () => {
+  const harness = createBackgroundHarness({ storage: { daemonToken: "secret" } });
+  for (const msg of [
+    { type: "updateSettings", settings: { daemonToken: "evil", engineMode: "daemon" } },
+    { type: "clearDictionary" },
+    { type: "checkDaemonHealth", daemonUrl: "http://127.0.0.1:1", daemonToken: "x" },
+  ]) {
+    const res = await harness.send(msg, CONTENT_SENDER);
+    assert.equal(res.ok, false, `${msg.type} must be refused for content scripts`);
+  }
+  assert.equal(harness.storageState.daemonToken, "secret");
+  assert.notEqual(harness.storageState.engineMode, "daemon");
+
+  const add = await harness.send({ type: "addDictionaryWord", word: "Foo" }, CONTENT_SENDER);
+  assert.equal(add.ok, true);
+  const toggle = await harness.send({ type: "toggleHostDisabled", host: "example.com" }, CONTENT_SENDER);
+  assert.equal(toggle.ok, true);
+  const analyze = await harness.send({ type: "analyze", text: "Olá mundo." }, CONTENT_SENDER);
+  assert.equal(analyze.ok, true);
+
+  // Extension pages may still update settings.
+  const upd = await harness.send({ type: "updateSettings", settings: { lang: "en" } });
+  assert.equal(upd.ok, true);
+});
+
+test("getStatus and toggleHostDisabled never return daemonToken to content scripts", async () => {
+  const harness = createBackgroundHarness({ storage: { daemonToken: "secret-token" } });
+  const fromContent = await harness.send({ type: "getStatus" }, CONTENT_SENDER);
+  assert.equal(fromContent.ok, true);
+  assert.ok(!JSON.stringify(fromContent).includes("secret-token"));
+  assert.ok(Array.isArray(fromContent.settings.disabledHosts), "disabledHosts still available");
+
+  const toggled = await harness.send({ type: "toggleHostDisabled", host: "a.com" }, CONTENT_SENDER);
+  assert.ok(!JSON.stringify(toggled).includes("secret-token"));
+
+  const fromPopup = await harness.send({ type: "getStatus" });
+  assert.equal(fromPopup.settings.daemonToken, "secret-token");
+});
+
+test("updateSettings only accepts loopback http daemon URLs", async () => {
+  const harness = createBackgroundHarness();
+  for (const url of ["http://evil.example.com:47891", "https://127.0.0.1:47891", "http://127.0.0.1.evil.com"]) {
+    const res = await harness.send({ type: "updateSettings", settings: { daemonUrl: url } });
+    assert.equal(res.ok, false, url);
+  }
+  for (const url of ["http://127.0.0.1:1234", "http://localhost:1234", "http://[::1]:1234"]) {
+    const res = await harness.send({ type: "updateSettings", settings: { daemonUrl: url } });
+    assert.equal(res.ok, true, url);
+  }
 });

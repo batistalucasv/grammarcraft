@@ -5,13 +5,15 @@
   "description": "Assistente de escrita offline em Rust (WASM) com sublinhados e correção em 1 clique.",
   "permissions": [
     "storage",
-    "<all_urls>"
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://[::1]/*"
   ],
   "optional_permissions": [
     "nativeMessaging"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["lib/text_utils.js", "background.js"]
   },
   "browser_action": {
     "default_title": "GrammarCraft",
@@ -26,9 +28,6 @@
       "all_frames": true,
       "match_about_blank": true
     }
-  ],
-  "web_accessible_resources": [
-    "grammarcraft_wasm.wasm"
   ],
   "browser_specific_settings": {
     "gecko": {

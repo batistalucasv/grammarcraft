@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use craft::automation::control::ControlChannel;
@@ -20,6 +19,8 @@ use serde_json::{Value, json};
 
 use crate::control::ControlServer;
 use crate::editor;
+use crate::i18n::{tr, tr_fmt, trn};
+use crate::parse::{parse_clarity_tone_view, parse_rewrite_proposals, parse_snippet_vars};
 use crate::sidebar;
 use crate::theme_bridge::{AppColors, ThemeMode, build_host, frame_input};
 use crate::toolbar;
@@ -121,34 +122,34 @@ pub struct ClarityToneView {
 }
 
 pub struct GrammarCraftApp {
-    pub session: Session,
-    pub editor_text: String,
-    pub theme_mode: ThemeMode,
-    pub colors: AppColors,
-    pub active_tab: SidebarTab,
-    pub category_filter: Option<IssueCategory>,
-    pub selected_issue_id: Option<u64>,
-    pub hovered_issue_id: Option<u64>,
-    pub highlight_span: Option<(usize, usize)>,
-    pub focused_pane: PaneFocusTarget,
-    pub focus_request: Option<PaneFocusTarget>,
-    pub path_bar_mode: Option<FileAction>,
-    pub path_input: String,
-    pub current_path: Option<String>,
-    pub style_draft: StyleDraft,
-    pub snippet_draft: SnippetDraft,
-    pub ai_instruction: String,
-    pub ai_tone: String,
-    pub rewrite_proposals: Vec<RewriteSuggestion>,
-    pub clarity_tone_view: Option<ClarityToneView>,
-    pub clarity_include_regional: bool,
-    pub citation_style: CitationStyle,
-    pub bibtex_input: String,
-    pub similarity_dir: String,
-    pub status_notice: Option<(String, bool)>,
-    pub host: Arc<Host>,
-    pub quick_review: bool,
-    pub overlay_mode: bool,
+    pub(crate) session: Session,
+    pub(crate) editor_text: String,
+    pub(crate) theme_mode: ThemeMode,
+    pub(crate) colors: AppColors,
+    pub(crate) active_tab: SidebarTab,
+    pub(crate) category_filter: Option<IssueCategory>,
+    pub(crate) selected_issue_id: Option<u64>,
+    pub(crate) hovered_issue_id: Option<u64>,
+    pub(crate) highlight_span: Option<(usize, usize)>,
+    pub(crate) focused_pane: PaneFocusTarget,
+    pub(crate) focus_request: Option<PaneFocusTarget>,
+    pub(crate) path_bar_mode: Option<FileAction>,
+    pub(crate) path_input: String,
+    pub(crate) current_path: Option<String>,
+    pub(crate) style_draft: StyleDraft,
+    pub(crate) snippet_draft: SnippetDraft,
+    pub(crate) ai_instruction: String,
+    pub(crate) ai_tone: String,
+    pub(crate) rewrite_proposals: Vec<RewriteSuggestion>,
+    pub(crate) clarity_tone_view: Option<ClarityToneView>,
+    pub(crate) clarity_include_regional: bool,
+    pub(crate) citation_style: CitationStyle,
+    pub(crate) bibtex_input: String,
+    pub(crate) similarity_dir: String,
+    pub(crate) status_notice: Option<(String, bool)>,
+    pub(crate) host: Arc<Host>,
+    pub(crate) quick_review: bool,
+    pub(crate) overlay_mode: bool,
     pub last_live_translated: Option<String>,
     pub(crate) dialogs: Option<Dialogs<FileAction>>,
     pub(crate) control: Option<ControlChannel>,
@@ -322,13 +323,32 @@ impl GrammarCraftApp {
                     self.last_live_translated = Some(updated);
                     self.selected_issue_id = None;
                     self.highlight_span = None;
-                    self.status_notice = Some((
-                        format!(
-                            "Translated ({})",
-                            self.session.doc().live_translation.target_lang
-                        ),
-                        false,
-                    ));
+                    let target = self.session.doc().live_translation.target_lang.clone();
+                    let partial = result.get("partial").and_then(Value::as_bool) == Some(true);
+                    self.status_notice = Some(if partial {
+                        let pct = result
+                            .get("coverage")
+                            .and_then(Value::as_f64)
+                            .map_or(0, |c| (c * 100.0).floor() as u32)
+                            .to_string();
+                        (
+                            tr_fmt(
+                                "Partial phrasebook translation to {lang} ({pct}% of words)",
+                                &[("lang", &target), ("pct", &pct)],
+                            ),
+                            true,
+                        )
+                    } else if result.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                        (
+                            tr_fmt(
+                                "Text is already in {lang}; left unchanged",
+                                &[("lang", &target)],
+                            ),
+                            false,
+                        )
+                    } else {
+                        (tr_fmt("Translated ({lang})", &[("lang", &target)]), false)
+                    });
                 }
             }
             Err(_) => {
@@ -362,7 +382,13 @@ impl GrammarCraftApp {
                     changed = true;
                 }
                 Err(err) => {
-                    let msg = format!("Failed loading model file `{}`: {err}", path.display());
+                    let msg = tr_fmt(
+                        "Failed loading model file `{path}`: {error}",
+                        &[
+                            ("path", &path.display().to_string()),
+                            ("error", &err.to_string()),
+                        ],
+                    );
                     eprintln!("warning: {msg}");
                     self.status_notice = Some((msg, true));
                 }
@@ -381,9 +407,13 @@ impl GrammarCraftApp {
                 let count = proposals.len();
                 self.rewrite_proposals = proposals;
                 let msg = if count == 0 {
-                    "No deterministic rewrite suggestions found".to_owned()
+                    tr("No deterministic rewrite suggestions found").to_owned()
                 } else {
-                    format!("Found {count} deterministic rewrite suggestion(s)")
+                    trn(
+                        count,
+                        "Found {n} deterministic rewrite suggestion",
+                        "Found {n} deterministic rewrite suggestions",
+                    )
                 };
                 self.status_notice = Some((msg, false));
             }
@@ -407,7 +437,7 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.sync_editor_from_session();
-            self.status_notice = Some(("Applied deterministic rewrite".to_owned(), false));
+            self.status_notice = Some((tr("Applied deterministic rewrite").to_owned(), false));
         }
     }
 
@@ -424,8 +454,14 @@ impl GrammarCraftApp {
                 let view = parse_clarity_tone_view(&result, self.clarity_include_regional);
                 let count = view.issues.len();
                 self.clarity_tone_view = Some(view);
-                self.status_notice =
-                    Some((format!("Clarity & Tone: {count} suggestion(s)"), false));
+                self.status_notice = Some((
+                    trn(
+                        count,
+                        "Clarity & Tone: {n} suggestion",
+                        "Clarity & Tone: {n} suggestions",
+                    ),
+                    false,
+                ));
             }
             Err(err) => {
                 self.status_notice = Some((err.to_string(), true));
@@ -452,7 +488,7 @@ impl GrammarCraftApp {
             self.highlight_span = None;
             self.sync_editor_from_session();
             self.run_clarity_tone_analysis();
-            self.status_notice = Some(("Applied Clarity & Tone suggestion".to_owned(), false));
+            self.status_notice = Some((tr("Applied Clarity & Tone suggestion").to_owned(), false));
         }
     }
 
@@ -466,14 +502,15 @@ impl GrammarCraftApp {
         let text = self.session.doc().text();
         let Some(current_slice) = text.get(start..end) else {
             self.status_notice = Some((
-                "Suggestion span is out of date; run analysis again".to_owned(),
+                tr("Suggestion span is out of date; run analysis again").to_owned(),
                 true,
             ));
             return false;
         };
         if current_slice != expected {
             self.status_notice = Some((
-                "Document changed since suggestion was generated; run analysis again".to_owned(),
+                tr("Document changed since suggestion was generated; run analysis again")
+                    .to_owned(),
                 true,
             ));
             return false;
@@ -497,7 +534,7 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.sync_editor_from_session();
-            self.status_notice = Some(("Applied suggestion".to_owned(), false));
+            self.status_notice = Some((tr("Applied suggestion").to_owned(), false));
         }
     }
 
@@ -511,7 +548,14 @@ impl GrammarCraftApp {
                 self.selected_issue_id = None;
                 self.highlight_span = None;
                 self.sync_editor_from_session();
-                self.status_notice = Some((format!("Applied {count} fix(es)"), false));
+                self.status_notice = Some((
+                    trn(
+                        usize::try_from(count).unwrap_or(usize::MAX),
+                        "Applied {n} fix",
+                        "Applied {n} fixes",
+                    ),
+                    false,
+                ));
             }
             Err(err) => {
                 self.status_notice = Some((err.to_string(), true));
@@ -530,9 +574,12 @@ impl GrammarCraftApp {
                 .status_notice
                 .as_ref()
                 .map(|(msg, _)| msg.clone())
-                .unwrap_or_else(|| "Applied fixes".to_owned());
+                .unwrap_or_else(|| tr("Applied fixes").to_owned());
             self.copy_text_to_clipboard(ctx);
-            self.status_notice = Some((format!("{apply_notice} and copied text"), false));
+            self.status_notice = Some((
+                tr_fmt("{notice} and copied text", &[("notice", &apply_notice)]),
+                false,
+            ));
         }
     }
 
@@ -544,11 +591,11 @@ impl GrammarCraftApp {
         let handle = ClipboardHandle::of(ctx);
         match handle.offer(&[ClipItem::Text(Arc::from(text.as_str()))]) {
             Ok(_) => {
-                self.status_notice = Some(("Copied text to clipboard".to_owned(), false));
+                self.status_notice = Some((tr("Copied text to clipboard").to_owned(), false));
             }
             Err(_) => {
                 ctx.copy_text(text);
-                self.status_notice = Some(("Copied text to clipboard".to_owned(), false));
+                self.status_notice = Some((tr("Copied text to clipboard").to_owned(), false));
             }
         }
     }
@@ -559,13 +606,19 @@ impl GrammarCraftApp {
             Ok(Some(text)) if !text.is_empty() => {
                 self.editor_text = text;
                 self.set_text_and_check();
-                self.status_notice = Some(("Loaded text from clipboard".to_owned(), false));
+                self.status_notice = Some((tr("Loaded text from clipboard").to_owned(), false));
             }
             Ok(_) => {
-                self.status_notice = Some(("Clipboard has no plain text".to_owned(), true));
+                self.status_notice = Some((tr("Clipboard has no plain text").to_owned(), true));
             }
             Err(err) => {
-                self.status_notice = Some((format!("Clipboard unavailable: {err:?}"), true));
+                self.status_notice = Some((
+                    tr_fmt(
+                        "Clipboard unavailable: {error}",
+                        &[("error", &format!("{err:?}"))],
+                    ),
+                    true,
+                ));
             }
         }
     }
@@ -583,8 +636,8 @@ impl GrammarCraftApp {
                 )));
             }
             let notice = match self.session.last_overlay_app() {
-                Some(app_name) => format!("Captured selection from {app_name}"),
-                None => "Captured external selection".to_owned(),
+                Some(app_name) => tr_fmt("Captured selection from {app}", &[("app", app_name)]),
+                None => tr("Captured external selection").to_owned(),
             };
             self.status_notice = Some((notice, false));
         }
@@ -592,7 +645,7 @@ impl GrammarCraftApp {
 
     pub fn replace_os_selection(&mut self) {
         if self.run_and_report("overlay.apply", json!({ "apply_all": false })) {
-            self.status_notice = Some(("Replaced selection in active app".to_owned(), false));
+            self.status_notice = Some((tr("Replaced selection in active app").to_owned(), false));
         }
     }
 
@@ -604,7 +657,7 @@ impl GrammarCraftApp {
                 self.highlight_span = None;
             }
             self.refresh_check();
-            self.status_notice = Some(("Dismissed issue".to_owned(), false));
+            self.status_notice = Some((tr("Dismissed issue").to_owned(), false));
         }
     }
 
@@ -629,7 +682,11 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.status_notice = Some((
-                format!("Dismissed {dismissed} matching issue(s) in document"),
+                trn(
+                    dismissed,
+                    "Dismissed {n} matching issue in document",
+                    "Dismissed {n} matching issues in document",
+                ),
                 false,
             ));
         }
@@ -661,7 +718,10 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.refresh_check();
-            self.status_notice = Some((format!("Added `{trimmed}` to dictionary"), false));
+            self.status_notice = Some((
+                tr_fmt("Added `{word}` to dictionary", &[("word", trimmed)]),
+                false,
+            ));
         }
     }
 
@@ -694,9 +754,9 @@ impl GrammarCraftApp {
         ) {
             self.last_live_translated = None;
             let notice = if enabled {
-                format!("Live Translate: {target_lang}")
+                tr_fmt("Live Translate: {lang}", &[("lang", target_lang)])
             } else {
-                "Live Translate: Off".to_owned()
+                tr("Live Translate: Off").to_owned()
             };
             self.status_notice = Some((notice, false));
         }
@@ -722,11 +782,11 @@ impl GrammarCraftApp {
         });
         if self.run_and_report("ai.consent", params) {
             let msg = if locality == "local" {
-                "AI mode set to Local (Offline)".to_owned()
+                tr("AI mode set to Local (Offline)").to_owned()
             } else if granted {
-                "Cloud AI consent granted".to_owned()
+                tr("Cloud AI consent granted").to_owned()
             } else {
-                "Cloud AI mode active (consent required before send)".to_owned()
+                tr("Cloud AI mode active (consent required before send)").to_owned()
             };
             self.status_notice = Some((msg, false));
         }
@@ -735,7 +795,10 @@ impl GrammarCraftApp {
     pub fn set_local_model_profile(&mut self, profile: grammarcraft_engine::LocalModelProfile) {
         if self.run_and_report("ai.selectModel", json!({ "profile": profile.as_str() })) {
             self.status_notice = Some((
-                format!("Local model profile: {}", profile.display_label()),
+                tr_fmt(
+                    "Local model profile: {profile}",
+                    &[("profile", profile.display_label())],
+                ),
                 false,
             ));
         }
@@ -756,7 +819,13 @@ impl GrammarCraftApp {
             AiMode::Draft => ("ai.draft", json!({ "prompt": self.ai_instruction.trim() })),
         };
         if self.run_and_report(id, params) {
-            self.status_notice = Some((format!("Staged {} diff preview", mode.label()), false));
+            self.status_notice = Some((
+                tr_fmt(
+                    "Staged {mode} diff preview",
+                    &[("mode", ai_mode_label(mode))],
+                ),
+                false,
+            ));
         }
     }
 
@@ -765,13 +834,13 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.sync_editor_from_session();
-            self.status_notice = Some(("Applied AI proposal".to_owned(), false));
+            self.status_notice = Some((tr("Applied AI proposal").to_owned(), false));
         }
     }
 
     pub fn discard_ai_proposal(&mut self) {
         if self.run_and_report("ai.discardResult", json!({})) {
-            self.status_notice = Some(("Discarded AI proposal".to_owned(), false));
+            self.status_notice = Some((tr("Discarded AI proposal").to_owned(), false));
         }
     }
 
@@ -779,7 +848,14 @@ impl GrammarCraftApp {
         let bib = self.bibtex_input.clone();
         if self.run_and_report("citations.validate", json!({ "bibtex": bib })) {
             let count = self.session.last_citation_issues().len();
-            self.status_notice = Some((format!("Validated BibTeX ({count} warning(s))"), false));
+            self.status_notice = Some((
+                trn(
+                    count,
+                    "Validated BibTeX ({n} warning)",
+                    "Validated BibTeX ({n} warnings)",
+                ),
+                false,
+            ));
         }
     }
 
@@ -788,9 +864,9 @@ impl GrammarCraftApp {
         let style = self.citation_style.as_str();
         if self.run_and_report("citations.format", json!({ "bibtex": bib, "style": style })) {
             self.status_notice = Some((
-                format!(
-                    "Formatted bibliography in {}",
-                    self.citation_style.display_name()
+                tr_fmt(
+                    "Formatted bibliography in {style}",
+                    &[("style", self.citation_style.display_name())],
                 ),
                 false,
             ));
@@ -803,9 +879,15 @@ impl GrammarCraftApp {
             && let Some(report) = self.session.last_similarity()
         {
             self.status_notice = Some((
-                format!(
-                    "Similarity: {}% across {} source(s)",
-                    report.overall_percent, report.sources_scanned
+                tr_fmt(
+                    "Similarity: {percent}% across {sources}",
+                    &[
+                        ("percent", &report.overall_percent.to_string()),
+                        (
+                            "sources",
+                            &trn(report.sources_scanned, "{n} source", "{n} sources"),
+                        ),
+                    ],
                 ),
                 false,
             ));
@@ -835,7 +917,7 @@ impl GrammarCraftApp {
             self.style_draft.preferred.clear();
             self.style_draft.rationale.clear();
             self.refresh_check();
-            self.status_notice = Some(("Added style rule".to_owned(), false));
+            self.status_notice = Some((tr("Added style rule").to_owned(), false));
         }
     }
 
@@ -855,7 +937,7 @@ impl GrammarCraftApp {
             self.snippet_draft.prefix.clear();
             self.snippet_draft.title.clear();
             self.snippet_draft.body.clear();
-            self.status_notice = Some(("Added snippet".to_owned(), false));
+            self.status_notice = Some((tr("Added snippet").to_owned(), false));
         }
     }
 
@@ -877,7 +959,8 @@ impl GrammarCraftApp {
                     }
                     self.editor_text.push_str(expanded);
                     self.set_text_and_check();
-                    self.status_notice = Some((format!("Inserted `{prefix}`"), false));
+                    self.status_notice =
+                        Some((tr_fmt("Inserted `{prefix}`", &[("prefix", prefix)]), false));
                 }
             }
             Err(err) => {
@@ -897,7 +980,7 @@ impl GrammarCraftApp {
             self.selected_issue_id = None;
             self.highlight_span = None;
             self.sync_editor_from_session();
-            self.status_notice = Some((format!("Opened {path}"), false));
+            self.status_notice = Some((tr_fmt("Opened {path}", &[("path", path)]), false));
         }
     }
 
@@ -905,7 +988,7 @@ impl GrammarCraftApp {
         if self.run_and_report("doc.save", json!({ "path": path })) {
             self.current_path = Some(path.to_owned());
             self.path_bar_mode = None;
-            self.status_notice = Some((format!("Saved {path}"), false));
+            self.status_notice = Some((tr_fmt("Saved {path}", &[("path", path)]), false));
         }
     }
 
@@ -916,11 +999,11 @@ impl GrammarCraftApp {
         };
         let dialog = match action {
             FileAction::Open => FileDialog::open()
-                .title("Open Document")
-                .filter("Documents", &["txt", "md", "docx", "json"]),
+                .title(tr("Open Document"))
+                .filter(tr("Documents"), &["txt", "md", "docx", "json"]),
             FileAction::Save => FileDialog::save()
-                .title("Save Document")
-                .filter("Documents", &["txt", "md", "docx", "json"])
+                .title(tr("Save Document"))
+                .filter(tr("Documents"), &["txt", "md", "docx", "json"])
                 .file_name("document.docx"),
         };
         dialogs.ask(dialog, action);
@@ -1062,7 +1145,7 @@ impl GrammarCraftApp {
             self.highlight_span = None;
             self.quick_review = false;
             self.overlay_mode = false;
-            self.status_notice = Some(("Closed Quick Review".to_owned(), false));
+            self.status_notice = Some((tr("Closed Quick Review").to_owned(), false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::Normal,
             ));
@@ -1150,6 +1233,17 @@ impl eframe::App for GrammarCraftApp {
     }
 }
 
+/// The translated name of an AI action.
+pub(crate) fn ai_mode_label(mode: AiMode) -> &'static str {
+    match mode {
+        AiMode::Rewrite => tr("Rewrite"),
+        AiMode::AdjustTone => tr("Adjust Tone"),
+        AiMode::Summarize => tr("Summarize"),
+        AiMode::Expand => tr("Expand"),
+        AiMode::Draft => tr("Draft"),
+    }
+}
+
 pub fn craft_button(
     ui: &mut egui::Ui,
     label: impl Into<Label>,
@@ -1179,110 +1273,4 @@ fn non_empty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
     } else {
         trimmed
     }
-}
-
-fn parse_snippet_vars(raw: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in raw.split(',') {
-        let trimmed = pair.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                map.insert(key.to_owned(), v.trim().to_owned());
-            }
-        }
-    }
-    map
-}
-
-fn parse_rewrite_proposals(result: &Value) -> Vec<RewriteSuggestion> {
-    let Some(items) = result.get("proposals").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            let original = item.get("original")?.as_str()?.to_owned();
-            let rewritten = item.get("rewritten")?.as_str()?.to_owned();
-            let reason = item
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("Clearer phrasing")
-                .to_owned();
-            let savings_chars = item
-                .get("savings_chars")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
-            let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
-            let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
-            Some(RewriteSuggestion {
-                original,
-                rewritten,
-                reason,
-                savings_chars,
-                start,
-                end,
-            })
-        })
-        .collect()
-}
-
-fn parse_clarity_tone_view(result: &Value, include_regional_variants: bool) -> ClarityToneView {
-    let language = result
-        .get("language")
-        .and_then(Value::as_str)
-        .unwrap_or("en-US")
-        .to_owned();
-    let issues = result
-        .get("issues")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(parse_clarity_tone_item).collect())
-        .unwrap_or_default();
-    ClarityToneView {
-        language,
-        issues,
-        include_regional_variants,
-    }
-}
-
-fn parse_clarity_tone_item(item: &Value) -> Option<ClarityToneItem> {
-    let rule_id = item.get("rule_id")?.as_str()?.to_owned();
-    let category = item
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("clarity")
-        .to_owned();
-    let title = item.get("title")?.as_str()?.to_owned();
-    let explanation = item
-        .get("explanation")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let excerpt = item
-        .get("excerpt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let start = usize::try_from(item.get("start")?.as_u64()?).ok()?;
-    let end = usize::try_from(item.get("end")?.as_u64()?).ok()?;
-    let replacements = item
-        .get("replacements")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|rep| rep.get("text").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(ClarityToneItem {
-        rule_id,
-        category,
-        title,
-        explanation,
-        excerpt,
-        start,
-        end,
-        replacements,
-    })
 }

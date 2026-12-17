@@ -14,7 +14,7 @@ pub(crate) fn detect_auto_language(text: &str) -> &'static str {
 }
 
 pub(super) fn review_check(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let raw_lang = match p::opt_str(params, "language")? {
         Some(v) => Some(v),
         None => p::opt_str(params, "lang")?,
@@ -211,7 +211,7 @@ pub(super) fn review_dismiss(session: &mut Session, params: &Value) -> CmdResult
 }
 
 pub(super) fn review_clarity_tone(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let text = p::opt_str(params, "text")?;
     let lang = p::opt_str(params, "lang")?.or(p::opt_str(params, "language")?);
     let defaults = crate::ClarityToneOptions::default();
@@ -234,7 +234,7 @@ pub(super) fn review_clarity_tone(session: &mut Session, params: &Value) -> CmdR
 }
 
 pub(super) fn review_rewrite(session: &mut Session, params: &Value) -> CmdResult {
-    p::require_object_or_empty(params)?;
+    p::require_object(params)?;
     let explicit_text = p::opt_str(params, "text")?;
     if let Some(text) = explicit_text
         && text.len() > MAX_DOCUMENT_BYTES

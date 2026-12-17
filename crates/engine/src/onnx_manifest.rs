@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_ai_client::{ModelDownloadConfig, SetupPhase, SetupProgress};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::CmdError;
 use crate::ai::{MAX_RTEN_MODEL_BYTES, normalize_sha256_hex, verify_weights_sha256};
@@ -25,8 +25,9 @@ const PERMISSIVE_SPDX_ALLOWLIST: &[&str] = &[
     "Apache-2.0 OR MIT",
 ];
 
-const BUILTIN_RTEN_MICRO_ONNX_SHA256: &str =
-    "d3a55f2340b7120e43e3898357d8a3f9bc50920f40f0123456789abcdef01234";
+/// Wall-clock ceiling for one file download, regardless of how slowly bytes trickle in.
+const DOWNLOAD_GLOBAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_MANIFEST_BYTES: usize = 262_144;
 pub const ENV_ONNX_MANIFEST: &str = "GRAMMARCRAFT_ONNX_MANIFEST";
 
@@ -220,7 +221,6 @@ impl OnnxModelManifest {
         Self {
             schema_version: 1,
             models: vec![
-                builtin_rten_gec_tiny_spec(),
                 builtin_gector_pt_br_v5_distill_spec(),
                 builtin_gector_pt_br_v5_fast_6l_spec(),
                 builtin_gector_en_us_spec(),
@@ -354,6 +354,8 @@ impl HttpModelTransport {
             .timeout_connect(Some(config.connect_timeout))
             .timeout_recv_body(Some(config.body_timeout))
             .max_redirects(u32::from(config.max_redirects))
+            .https_only(true)
+            .timeout_global(Some(DOWNLOAD_GLOBAL_TIMEOUT))
             .build()
             .new_agent();
 
@@ -361,8 +363,11 @@ impl HttpModelTransport {
             CmdError::Failed(format!("failed fetching ONNX weights for `{label}`: {err}"))
         })?;
 
-        let mut reader = response.body_mut().as_reader().take(expected_size + 1);
-        let mut out = std::fs::File::create(dest_part).map_err(|err| {
+        let mut reader = response
+            .body_mut()
+            .as_reader()
+            .take(expected_size.saturating_add(1));
+        let mut out = create_part_file(dest_part).map_err(|err| {
             CmdError::Failed(format!(
                 "failed creating temp weights `{}`: {err}",
                 dest_part.display()
@@ -474,7 +479,7 @@ impl MockModelTransport {
             }
         };
         let mut cursor = std::io::Cursor::new(payload);
-        let mut out = std::fs::File::create(dest_part).map_err(|err| {
+        let mut out = create_part_file(dest_part).map_err(|err| {
             CmdError::Failed(format!(
                 "failed creating temp weights `{}`: {err}",
                 dest_part.display()
@@ -524,7 +529,7 @@ impl ModelTransport for MockModelTransport {
     }
 }
 
-pub(crate) fn default_model_cache_dir() -> PathBufCompat {
+pub(crate) fn default_model_cache_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
         && !xdg.trim().is_empty()
     {
@@ -549,8 +554,6 @@ pub(crate) fn default_model_cache_dir() -> PathBufCompat {
     }
     std::env::temp_dir().join("grammarcraft-models")
 }
-
-type PathBufCompat = std::path::PathBuf;
 
 pub(crate) fn default_download_config() -> ModelDownloadConfig {
     ModelDownloadConfig {
@@ -604,8 +607,7 @@ pub(crate) fn download_and_verify_to_cache(
             cache_dir.display()
         ))
     })?;
-    let part_path = cache_dir.join(format!("{}.part.{}", spec.filename, std::process::id()));
-    let _ = std::fs::remove_file(&part_path);
+    let part_path = unique_part_path(cache_dir, &spec.filename);
 
     let mut last_progress = SetupProgress {
         phase: SetupPhase::Downloading,
@@ -674,8 +676,7 @@ fn stage_and_verify_bundle_file(
     transport: &Arc<dyn ModelTransport>,
 ) -> Result<PathBuf, CmdError> {
     let expected_sha = normalize_sha256_hex(&file.sha256)?;
-    let part_path = bundle_dir.join(format!("{}.part.{}", file.filename, std::process::id()));
-    let _ = std::fs::remove_file(&part_path);
+    let part_path = unique_part_path(bundle_dir, &file.filename);
 
     let mut last_progress = SetupProgress {
         phase: SetupPhase::Downloading,
@@ -751,25 +752,38 @@ fn update_bundle_slot_unix(
             target.display()
         ))
     })?;
+    // A real directory cannot be replaced by rename(2) with a symlink, so move it aside first and
+    // restore it if activation fails; it is only deleted once the new slot is in place.
+    let mut aside: Option<PathBuf> = None;
     if let Ok(meta) = std::fs::symlink_metadata(&slot_path)
         && meta.is_dir()
         && !meta.file_type().is_symlink()
     {
-        std::fs::remove_dir_all(&slot_path).map_err(|err| {
+        let old = models_root.join(format!(".{slot}.old.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::rename(&slot_path, &old).map_err(|err| {
             let _ = std::fs::remove_file(&tmp_link);
             CmdError::Failed(format!(
                 "failed to replace existing slot directory `{}`: {err}",
                 slot_path.display()
             ))
         })?;
+        aside = Some(old);
     }
-    std::fs::rename(&tmp_link, &slot_path).map_err(|err| {
+    if let Err(err) = std::fs::rename(&tmp_link, &slot_path) {
         let _ = std::fs::remove_file(&tmp_link);
-        CmdError::Failed(format!(
+        if let Some(old) = &aside {
+            let _ = std::fs::rename(old, &slot_path);
+        }
+        return Err(CmdError::Failed(format!(
             "failed to activate model slot `{}`: {err}",
             slot_path.display()
-        ))
-    })
+        )));
+    }
+    if let Some(old) = aside {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -811,16 +825,23 @@ fn update_bundle_slot_copy(
             })?;
         }
     }
-    if slot_path.exists() {
-        let _ = std::fs::remove_dir_all(&slot_path);
-    }
-    std::fs::rename(&tmp_dir, &slot_path).map_err(|err| {
+    let old = models_root.join(format!(".{slot}.old.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&old);
+    let had_old = slot_path.exists() && std::fs::rename(&slot_path, &old).is_ok();
+    if let Err(err) = std::fs::rename(&tmp_dir, &slot_path) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        CmdError::Failed(format!(
+        if had_old {
+            let _ = std::fs::rename(&old, &slot_path);
+        }
+        return Err(CmdError::Failed(format!(
             "failed to activate model slot `{}`: {err}",
             slot_path.display()
-        ))
-    })
+        )));
+    }
+    if had_old {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    Ok(())
 }
 
 fn verify_part_file(
@@ -866,13 +887,25 @@ fn verify_part_and_promote(
     promote_part_file(part_path, cache_path)
 }
 
+/// A `.part` path unique per process and per call, so concurrent installs never share a file.
+fn unique_part_path(dir: &Path, filename: &str) -> PathBuf {
+    let n = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{filename}.part.{}.{n}", std::process::id()))
+}
+
+fn create_part_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 fn copy_bounded(
     reader: &mut dyn Read,
     out: &mut std::fs::File,
     expected_size: u64,
     progress: &mut dyn FnMut(SetupProgress),
 ) -> Result<(), CmdError> {
-    let mut hasher = Sha256::new();
     let mut buf = [0u8; 16 * 1024];
     let mut written = 0u64;
     loop {
@@ -889,7 +922,6 @@ fn copy_bounded(
             )));
         }
         if let Some(chunk) = buf.get(..n) {
-            hasher.update(chunk);
             out.write_all(chunk)
                 .map_err(|err| CmdError::Failed(format!("failed writing temp weights: {err}")))?;
         }
@@ -902,7 +934,6 @@ fn copy_bounded(
     }
     out.flush()
         .map_err(|err| CmdError::Failed(format!("failed flushing temp weights: {err}")))?;
-    let _ = hasher.finalize();
     Ok(())
 }
 
@@ -948,24 +979,6 @@ fn validate_model_filename(filename: &str) -> Result<(), CmdError> {
         )));
     }
     Ok(())
-}
-
-fn builtin_rten_gec_tiny_spec() -> OnnxModelSpec {
-    OnnxModelSpec {
-        id: "grammar-rten-gec-tiny".to_owned(),
-        label: "GrammarCraft Tiny Proofing ONNX".to_owned(),
-        task: "text.complete".to_owned(),
-        version: "0.1.0".to_owned(),
-        spdx_license: "Apache-2.0".to_owned(),
-        source_url: "https://models.storytold.org/grammarcraft/grammar-rten-gec-tiny-0.1.0.onnx"
-            .to_owned(),
-        sha256: BUILTIN_RTEN_MICRO_ONNX_SHA256.to_owned(),
-        size_bytes: 84,
-        filename: "grammar-rten-gec-tiny.onnx".to_owned(),
-        rten_compat: "0.28".to_owned(),
-        bundle_files: Vec::new(),
-        slot: None,
-    }
 }
 
 fn builtin_gector_pt_br_v5_distill_spec() -> OnnxModelSpec {
@@ -1144,13 +1157,21 @@ mod tests {
     }
 
     #[test]
-    fn builtin_manifest_is_valid_and_contains_tiny_plus_specialists() {
+    fn builtin_manifest_is_valid_and_contains_only_installable_specialists() {
         let manifest = OnnxModelManifest::builtin();
         manifest.validate().expect("builtin manifest must validate");
-        assert_eq!(manifest.models.len(), 4);
-        assert_eq!(manifest.models[0].id, "grammar-rten-gec-tiny");
-        assert!(manifest.models[0].bundle_files.is_empty());
-        assert_eq!(manifest.models[0].slot, None);
+        for spec in &manifest.models {
+            assert!(!spec.is_bundle() || spec.slot.is_some(), "{}", spec.id);
+            let digests =
+                std::iter::once(&spec.sha256).chain(spec.bundle_files.iter().map(|f| &f.sha256));
+            for digest in digests {
+                assert!(
+                    !digest.contains("0123456789abcdef"),
+                    "placeholder digest in `{}`",
+                    spec.id
+                );
+            }
+        }
 
         let pt_distill = manifest
             .find("grammarcraft-gector-pt-br-v5-distill-int8")

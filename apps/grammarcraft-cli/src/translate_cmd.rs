@@ -116,12 +116,26 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
                 "source_lang": result.get("source_lang").cloned().unwrap_or(Value::Null),
                 "target_lang": result.get("target_lang").cloned().unwrap_or(Value::Null),
                 "provider": result.get("backend").cloned().unwrap_or(Value::Null),
+                "coverage": result.get("coverage").cloned().unwrap_or(Value::Null),
+                "partial": result.get("partial").cloned().unwrap_or(Value::Null),
+                "unchanged": result.get("unchanged").cloned().unwrap_or(Value::Null),
             });
             let line = serde_json::to_string(&payload)
                 .map_err(|err| format!("failed to format translation JSON: {err}"))?;
             println!("{line}");
         }
         TranslateFormat::Text => {
+            if result.get("partial").and_then(Value::as_bool) == Some(true) {
+                let pct = result
+                    .get("coverage")
+                    .and_then(Value::as_f64)
+                    .map_or(0, |c| (c * 100.0).floor() as u32);
+                eprintln!(
+                    "warning: partial phrasebook translation ({pct}% of words); untranslated words were left as-is"
+                );
+            } else if result.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                eprintln!("warning: source and target languages match; text returned unchanged");
+            }
             let translated = result
                 .get("translated_text")
                 .and_then(Value::as_str)

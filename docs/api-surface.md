@@ -6,7 +6,7 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 
 - **Standalone First:** `grammarcraft` owns its domain (`L0`), deterministic rule pipeline (`L1`), command session (`L2`), local/cloud AI & translation state, and standalone desktop UI (`apps/grammarcraft`).
 - **Thin Host Adapters:** External apps and ArtCraft plugins act as lightweight clients that send document text/goals/style-guides to GrammarCraft's API surface and render or apply returned `Issue` / `AnalysisReport` / `TranslationResult` payloads.
-- **Offline & Consent-Gated by Default:** Deterministic proofing and `LocalOfflineTranslator` (`pt`/`en`/`es`) perform zero network I/O. Any remote AI/translation provider requires explicit user consent via `ai.consent`.
+- **Offline & Consent-Gated by Default:** Deterministic proofing and the offline phrasebook/lexicon lookup (`LocalOfflineTranslator`, `pt`/`en`/`es`; it is not general machine translation and leaves unknown words untranslated) perform zero network I/O. `translate.live` results carry `backend` (`phrasebook`, `identity`, or a cloud label), `coverage` (0.0-1.0 fraction of words translated), `partial`, and `unchanged` so clients can warn about partial output. Any remote AI/translation provider requires explicit user consent via `ai.consent`.
 
 ## Current API Transports (Implemented)
 
@@ -17,7 +17,7 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 | **CLI One-Shot Translation** | `grammarcraft-cli translate` (`--target`, `--text`, `--stdin`) | JSON or plain text | Scripts, WordCraft fork `Live Translate` |
 | **MCP Stdio Server** | `grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>` | JSON-RPC 2.0 over stdio (root-confined) | AI & automation agents |
 | **WebExtension Native Messaging** | `grammarcraft-cli native-messaging` | 4-byte LE `u32` + JSON (`MAX_NATIVE_MESSAGE_BYTES = 1 MiB`, strict `ALLOWED_COMMANDS` incl. `dict.add`, `dict.remove`, `review.rewrite`, `review.clarity_tone`, `style.preset`/`export`/`import`, `ai.selectModel`, `translate.*`) | Browser extension (`apps/grammarcraft-browser-extension`) |
-| **WASM Kernel** | `apps/grammarcraft-browser-extension/wasm` (`gc_alloc`, `gc_dealloc`, `gc_analyze_json`, `gc_clarity_tone_json`) | UTF-8 JSON over linear memory (`wasm32-unknown-unknown`) | Offline WebExtension fallback mode |
+| **WASM Kernel** | `apps/grammarcraft-browser-extension/wasm` (`gc_alloc`, `gc_dealloc`, `gc_analyze_json`, `gc_clarity_tone_json`, `gc_rewrite_json`) | UTF-8 JSON over linear memory (`wasm32-unknown-unknown`) | Offline WebExtension fallback mode |
 | **Persistent Plugin & App API** | `grammarcraft-cli api [--stdio \| --listen 127.0.0.1:PORT]` | NDJSON `v1.*` (`v1.health`, `v1.check`, `v1.clarity_tone`, `v1.rewrite`, etc.) + HTTP `GET /v1/health`, `POST /v1/check`, `POST /v1/clarity-tone`, `POST /v1/rewrite`, `POST /v1/dict/add` (`Bearer` / `X-GrammarCraft-Token` auth, 32-client cap with `503` backpressure, XDG `CUSTOM.DIC` persistence) | External apps (`WordCraft`, `MailCraft`, ArtCraft plugins, browser extension daemon mode) |
 | **Authenticated Loopback Control** | `grammarcraft --control <port>` | Loopback TCP (`127.0.0.1`) + 4 KiB bounded `control-key.local-*` token | UI/document inspection & automation |
 

@@ -354,6 +354,8 @@ fn hostile_parameters_never_panic() {
         json!({"audience": 123}),
         json!({"id": "r1", "kind": "pattern", "pattern": "[unclosed", "rationale": "x"}),
         json!({"prefix": "/greet", "values": 123}),
+        json!({"text": "ola", "lang": "a\u{e9}", "language": "a\u{e9}"}),
+        json!({"text": "ola", "lang": "\u{65e5}\u{672c}", "language": "\u{65e5}\u{672c}"}),
         json!({"unknown": {"nested": [true, null]}}),
     ];
     let mock_bridge = std::sync::Arc::new(crate::MockOsTextBridge::new(None));
@@ -366,6 +368,22 @@ fn hostile_parameters_never_panic() {
             let _ = session.run(spec.id, params);
         }
     }
+}
+
+#[test]
+fn multibyte_language_tags_do_not_panic_and_fall_back_to_the_raw_tag() {
+    assert_eq!(crate::lang_family_key("a\u{e9}"), "a\u{e9}");
+    assert_eq!(
+        crate::lang_family_key(" \u{65e5}\u{672c} "),
+        "\u{65e5}\u{672c}"
+    );
+    assert_eq!(crate::lang_family_key("PT-br"), "pt");
+    let mut session = Session::new();
+    let _ = run(
+        &mut session,
+        "review.check",
+        json!({"text": "Hello world.", "lang": "a\u{e9}"}),
+    );
 }
 
 #[test]
@@ -962,7 +980,10 @@ fn live_translation_offline_translates_and_applies_with_atomic_undo() {
     let res =
         run(&mut session, "translate.live", json!({ "apply": true })).expect("live translate");
     assert_eq!(res["translated_text"], "Hello, good morning.");
-    assert_eq!(res["backend"], "local-offline");
+    assert_eq!(res["backend"], "phrasebook");
+    assert_eq!(res["partial"], false);
+    assert_eq!(res["unchanged"], false);
+    assert_eq!(res["coverage"], 1.0);
     assert_eq!(res["applied"], true);
     assert_eq!(session.doc().text(), "Hello, good morning.");
 
@@ -2439,12 +2460,12 @@ fn ai_select_model_validates_profile_and_rejects_unknown_values() {
     let by_manifest_id = run(
         &mut session,
         "ai.selectModel",
-        json!({ "profile": "grammar-rten-gec-tiny" }),
+        json!({ "profile": "grammarcraft-gector-en-us-int8" }),
     )
     .expect("select manifest entry");
     assert_eq!(
         by_manifest_id["selected_onnx_model"],
-        "grammar-rten-gec-tiny"
+        "grammarcraft-gector-en-us-int8"
     );
 
     assert!(
@@ -2987,4 +3008,65 @@ fn check_delta_json_resolves_auto_language_to_pt_br_for_full_and_fast_paths() {
             "expected SymSpell `proejto` -> `projeto` with auto lang (fast_only={fast_only})"
         );
     }
+}
+
+#[test]
+fn phrasebook_reports_partial_coverage_for_unknown_words() {
+    use crate::translate::LocalOfflineTranslator;
+    let known = LocalOfflineTranslator::translate_detailed("Bom dia.", None, "en").expect("known");
+    assert!(!known.partial);
+    assert!((known.coverage - 1.0).abs() < f64::EPSILON);
+
+    let mixed = LocalOfflineTranslator::translate_detailed(
+        "Por favor revisar o zorblax quantico hoje.",
+        Some("pt"),
+        "en",
+    )
+    .expect("partial hit");
+    assert!(mixed.partial);
+    assert!(mixed.coverage > 0.0 && mixed.coverage < 1.0);
+}
+
+#[test]
+fn translate_live_marks_partial_and_identity_results() {
+    let mut session = Session::new();
+    run(
+        &mut session,
+        "translate.configure",
+        json!({ "enabled": true, "target_lang": "en", "source_lang": "pt" }),
+    )
+    .expect("configure");
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Por favor revisar o zorblax quantico hoje." }),
+    )
+    .expect("partial translate");
+    assert_eq!(res["backend"], "phrasebook");
+    assert_eq!(res["partial"], true);
+    assert!(res["coverage"].as_f64().is_some_and(|c| c < 1.0));
+
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Bom dia." }),
+    )
+    .expect("full translate");
+    assert_eq!(res["partial"], false);
+
+    run(
+        &mut session,
+        "translate.configure",
+        json!({ "target_lang": "pt-BR" }),
+    )
+    .expect("same-language target");
+    let res = run(
+        &mut session,
+        "translate.live",
+        json!({ "text": "Bom dia." }),
+    )
+    .expect("identity");
+    assert_eq!(res["backend"], "identity");
+    assert_eq!(res["unchanged"], true);
+    assert_eq!(res["translated_text"], "Bom dia.");
 }
