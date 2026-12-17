@@ -5,6 +5,7 @@ use craft::ui::display::{Badge, Divider};
 use grammarcraft_core::Issue;
 
 use crate::editor;
+use crate::i18n::{tr, tr_fmt};
 use crate::sidebar;
 use crate::state::{GrammarCraftApp, craft_button, primary_button};
 
@@ -35,7 +36,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
             .id_salt("quick_review_alerts")
             .show(ui, |ui| {
                 if issues.is_empty() {
-                    ui.label("No issues detected.");
+                    ui.label(tr("No issues detected."));
                     return;
                 }
                 for issue in &issues {
@@ -49,9 +50,9 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 fn show_header(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         let title = if app.overlay_mode {
-            "OS Overlay"
+            tr("OS Overlay")
         } else {
-            "Quick Review"
+            tr("Quick Review")
         };
         ui.strong(title);
         let score = app.writing_score().score;
@@ -62,14 +63,17 @@ fn show_header(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         } else {
             Tone::Bad
         };
-        Badge::new(format!("Score: {score}/100"))
-            .variant(Variant::look(Emphasis::Soft, tone))
-            .show(ui);
-        let theme_label = format!("Theme: {}", app.theme_mode.label());
+        Badge::new(tr_fmt(
+            "Score: {score}/100",
+            &[("score", &score.to_string())],
+        ))
+        .variant(Variant::look(Emphasis::Soft, tone))
+        .show(ui);
+        let theme_label = tr_fmt("Theme: {mode}", &[("mode", app.theme_mode.label())]);
         if craft_button(ui, theme_label, true).clicked() {
             app.toggle_theme();
         }
-        if craft_button(ui, "Undo", app.session.can_undo()).clicked() {
+        if craft_button(ui, tr("Undo"), app.session.can_undo()).clicked() {
             app.undo();
         }
         crate::toolbar::show_live_translate_selector(app, ui);
@@ -80,22 +84,22 @@ fn show_action_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui, ctx: &egui::Con
     let has_fixable = app.issues().iter().any(|i| !i.replacements.is_empty());
     let has_text = !app.session.doc().is_empty();
     ui.horizontal_wrapped(|ui| {
-        if primary_button(ui, "Apply All & Copy", has_fixable && has_text).clicked() {
+        if primary_button(ui, tr("Apply All & Copy"), has_fixable && has_text).clicked() {
             app.apply_all_and_copy(ctx);
         }
-        if craft_button(ui, "Apply All", has_fixable).clicked() {
+        if craft_button(ui, tr("Apply All"), has_fixable).clicked() {
             app.apply_all_suggestions();
         }
-        if craft_button(ui, "Paste & Review", true).clicked() {
+        if craft_button(ui, tr("Paste & Review"), true).clicked() {
             app.paste_clipboard_and_review(ctx);
         }
-        if craft_button(ui, "Copy Text", has_text).clicked() {
+        if craft_button(ui, tr("Copy Text"), has_text).clicked() {
             app.copy_text_to_clipboard(ctx);
         }
-        if craft_button(ui, "Capture Selection", true).clicked() {
+        if craft_button(ui, tr("Capture Selection"), true).clicked() {
             app.capture_os_selection(ctx);
         }
-        if craft_button(ui, "Replace in App", has_text).clicked() {
+        if craft_button(ui, tr("Replace in App"), has_text).clicked() {
             app.replace_os_selection();
         }
     });

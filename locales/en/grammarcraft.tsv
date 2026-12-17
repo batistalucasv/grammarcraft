@@ -1,36 +1,240 @@
-# GrammarCraft English UI catalog (context<TAB>English<TAB>English)
-app	GrammarCraft	GrammarCraft
-toolbar	Open	Open
-toolbar	Save	Save
-toolbar	Undo	Undo
-toolbar	Redo	Redo
-toolbar	Theme: Light	Theme: Light
-toolbar	Theme: Dark	Theme: Dark
-toolbar	Document Language	Document Language
-toolbar	Document Path	Document Path
-editor	Document Editor	Document Editor
-sidebar	Alerts ({count})	Alerts ({count})
-sidebar	Goals & Score	Goals & Score
-sidebar	Tone Profile	Tone Profile
-sidebar	Style & Snippets	Style & Snippets
-sidebar	AI Assist	AI Assist
-sidebar	Citations & Similarity	Citations & Similarity
-alerts	Apply: {replacement}	Apply: {replacement}
-alerts	Dismiss Once	Dismiss Once
-alerts	Dismiss Document	Dismiss Document
-alerts	Add to Dictionary	Add to Dictionary
-goals	Inclusive language (opt-in)	Inclusive language (opt-in)
-ai	Use Local (Offline)	Use Local (Offline)
-ai	Use Cloud Mode	Use Cloud Mode
-ai	Grant Cloud Consent	Grant Cloud Consent
-ai	Revoke Cloud Consent	Revoke Cloud Consent
-ai	AI Rewrite	AI Rewrite
-ai	AI Adjust Tone	AI Adjust Tone
-ai	AI Summarize	AI Summarize
-ai	AI Expand	AI Expand
-ai	AI Draft	AI Draft
-ai	Apply AI Proposal	Apply AI Proposal
-ai	Discard Proposal	Discard Proposal
-citations	Validate Citations	Validate Citations
-citations	Format Bibliography	Format Bibliography
-similarity	Check Similarity	Check Similarity
+# GrammarCraft English UI catalog (context<TAB>English<TAB>English; empty context, @plural for counts)
+	Open	Open
+	Save	Save
+	Undo	Undo
+	Redo	Redo
+	Theme: {mode}	Theme: {mode}
+	Lang: {tag}	Lang: {tag}
+	Document Language	Document Language
+	Live: Off	Live: Off
+	Live: EN	Live: EN
+	Live: PT-BR	Live: PT-BR
+	Live: ES	Live: ES
+	Off	Off
+	EN	EN
+	PT-BR	PT-BR
+	ES	ES
+	Live Translate	Live Translate
+	Open path:	Open path:
+	Save path (.txt, .md, .docx, .grammarcraft.json):	Save path (.txt, .md, .docx, .grammarcraft.json):
+	Document Path	Document Path
+	document.docx	document.docx
+	Confirm Open	Confirm Open
+	Confirm Save	Confirm Save
+	Browse...	Browse...
+	Cancel	Cancel
+	No issues detected.	No issues detected.
+	OS Overlay	OS Overlay
+	Quick Review	Quick Review
+	Apply All & Copy	Apply All & Copy
+	Apply All	Apply All
+	Paste & Review	Paste & Review
+	Copy Text	Copy Text
+	Capture Selection	Capture Selection
+	Replace in App	Replace in App
+	Document	Document
+@plural	{n} word|{n} words	{n} word|{n} words
+@plural	{n} sentence|{n} sentences	{n} sentence|{n} sentences
+@plural	{n} issue|{n} issues	{n} issue|{n} issues
+	Type or paste your text here for live proofing...	Type or paste your text here for live proofing...
+	Document Editor	Document Editor
+	All	All
+	Grammar	Grammar
+	Clarity	Clarity
+	Style	Style
+	Tone	Tone
+	Guide	Guide
+	Goals & Score	Goals & Score
+	Tone Profile	Tone Profile
+	Style & Snippets	Style & Snippets
+	AI Assist	AI Assist
+	Citations & Similarity	Citations & Similarity
+	No open alerts in this category.	No open alerts in this category.
+	Select `{excerpt}`	Select `{excerpt}`
+	Apply: {replacement}	Apply: {replacement}
+	Dismiss Once	Dismiss Once
+	Dismiss Document	Dismiss Document
+	Add to Dictionary	Add to Dictionary
+	Writing Goals	Writing Goals
+	Inclusive language (opt-in)	Inclusive language (opt-in)
+	Writing Score	Writing Score
+	Readability & Stats	Readability & Stats
+	Audience	Audience
+	Formality	Formality
+	Context	Context
+	Purpose	Purpose
+	Detected Tone	Detected Tone
+	Write at least a sentence to detect dominant tones.	Write at least a sentence to detect dominant tones.
+	Clarity & Tone	Clarity & Tone
+	Regional variants (PT-BR / PT-PT)	Regional variants (PT-BR / PT-PT)
+	Analyze Clarity & Tone	Analyze Clarity & Tone
+@plural	{n} finding|{n} findings	{n} finding|{n} findings
+	No clarity or tone suggestions found.	No clarity or tone suggestions found.
+	span	span
+	Style Guide Rules	Style Guide Rules
+	No style rules configured.	No style rules configured.
+	Remove {id}	Remove {id}
+	Snippets	Snippets
+	Vars (k=v, ...):	Vars (k=v, ...):
+	Snippet Variables	Snippet Variables
+	No snippets saved.	No snippets saved.
+	Insert {prefix}	Insert {prefix}
+	Delete {prefix}	Delete {prefix}
+	Preferred Term	Preferred Term
+	Brand Casing	Brand Casing
+	Style Rule Kind	Style Rule Kind
+	Rule ID	Rule ID
+	Style Rule ID	Style Rule ID
+	Discouraged	Discouraged
+	Exact Brand	Exact Brand
+	Preferred	Preferred
+	Rationale	Rationale
+	Style Rule Rationale	Style Rule Rationale
+	Add Style Rule	Add Style Rule
+	Academic	Academic
+	Technical	Technical
+	Marketing	Marketing
+	Concise	Concise
+	Preset	Preset
+	Style Guide Preset	Style Guide Preset
+	Apply Preset	Apply Preset
+	Style Guide JSON	Style Guide JSON
+	Export or paste style guide JSON...	Export or paste style guide JSON...
+	Export JSON	Export JSON
+	Import JSON	Import JSON
+@plural	{n} rule|{n} rules	{n} rule|{n} rules
+@plural	Exported {n} style rule to JSON|Exported {n} style rules to JSON	Exported {n} style rule to JSON|Exported {n} style rules to JSON
+@plural	Imported {n} style rule from JSON|Imported {n} style rules from JSON	Imported {n} style rule from JSON|Imported {n} style rules from JSON
+	Prefix	Prefix
+	Snippet Prefix	Snippet Prefix
+	Title	Title
+	Snippet Title	Snippet Title
+	Body	Body
+	Snippet Body	Snippet Body
+	Add Snippet	Add Snippet
+	Very Easy	Very Easy
+	Easy	Easy
+	Standard	Standard
+	Difficult	Difficult
+	AI Writing Assistant	AI Writing Assistant
+	Mode: Local (Offline)	Mode: Local (Offline)
+	Mode: Cloud (Consent Required)	Mode: Cloud (Consent Required)
+	Use Local (Offline)	Use Local (Offline)
+	Use Cloud Mode	Use Cloud Mode
+	Revoke Cloud Consent	Revoke Cloud Consent
+	Grant Cloud Consent	Grant Cloud Consent
+	Privacy: 100% local offline execution	Privacy: 100% local offline execution
+@plural	{n} byte|{n} bytes	{n} byte|{n} bytes
+	Local Model Profile	Local Model Profile
+	Instruction / Draft Prompt	Instruction / Draft Prompt
+	AI Instruction or Prompt	AI Instruction or Prompt
+	Target Tone	Target Tone
+	AI Target Tone	AI Target Tone
+	AI Rewrite	AI Rewrite
+	AI Adjust Tone	AI Adjust Tone
+	AI Summarize	AI Summarize
+	AI Expand	AI Expand
+	AI Draft	AI Draft
+	Runtime: Built-in INT8 GECToR tagger active	Runtime: Built-in INT8 GECToR tagger active
+	Runtime: Local FP32 GECToR tagger active	Runtime: Local FP32 GECToR tagger active
+	Runtime: Deterministic Rust rules (active)	Runtime: Deterministic Rust rules (active)
+	Runtime: Weights not downloaded yet (deterministic fallback active)	Runtime: Weights not downloaded yet (deterministic fallback active)
+	Deterministic Rewrite	Deterministic Rewrite
+	Rewrite	Rewrite
+@plural	{n} suggestion|{n} suggestions	{n} suggestion|{n} suggestions
+@plural	-{n} char|-{n} chars	-{n} char|-{n} chars
+	Before: {text}	Before: {text}
+	After: {text}	After: {text}
+	Apply Rewrite #{n}	Apply Rewrite #{n}
+	Select Rewrite #{n}	Select Rewrite #{n}
+	Apply AI Proposal	Apply AI Proposal
+	Discard Proposal	Discard Proposal
+	Citations (12 Styles & BibTeX)	Citations (12 Styles & BibTeX)
+	Citation Style	Citation Style
+	BibTeX Input	BibTeX Input
+	Validate Citations	Validate Citations
+	Format Bibliography	Format Bibliography
+	Local Similarity Check	Local Similarity Check
+	Corpus Dir	Corpus Dir
+	Corpus Directory	Corpus Directory
+	Check Similarity	Check Similarity
+@plural	{n} local source|{n} local sources	{n} local source|{n} local sources
+	No deterministic rewrite suggestions found	No deterministic rewrite suggestions found
+@plural	Found {n} deterministic rewrite suggestion|Found {n} deterministic rewrite suggestions	Found {n} deterministic rewrite suggestion|Found {n} deterministic rewrite suggestions
+	Applied deterministic rewrite	Applied deterministic rewrite
+@plural	Clarity & Tone: {n} suggestion|Clarity & Tone: {n} suggestions	Clarity & Tone: {n} suggestion|Clarity & Tone: {n} suggestions
+	Applied Clarity & Tone suggestion	Applied Clarity & Tone suggestion
+	Suggestion span is out of date; run analysis again	Suggestion span is out of date; run analysis again
+	Document changed since suggestion was generated; run analysis again	Document changed since suggestion was generated; run analysis again
+	Applied suggestion	Applied suggestion
+@plural	Applied {n} fix|Applied {n} fixes	Applied {n} fix|Applied {n} fixes
+	Applied fixes	Applied fixes
+	{notice} and copied text	{notice} and copied text
+	Copied text to clipboard	Copied text to clipboard
+	Loaded text from clipboard	Loaded text from clipboard
+	Clipboard has no plain text	Clipboard has no plain text
+	Captured selection from {app}	Captured selection from {app}
+	Captured external selection	Captured external selection
+	Replaced selection in active app	Replaced selection in active app
+	Dismissed issue	Dismissed issue
+@plural	Dismissed {n} matching issue in document|Dismissed {n} matching issues in document	Dismissed {n} matching issue in document|Dismissed {n} matching issues in document
+	Added `{word}` to dictionary	Added `{word}` to dictionary
+	Live Translate: {lang}	Live Translate: {lang}
+	Live Translate: Off	Live Translate: Off
+	AI mode set to Local (Offline)	AI mode set to Local (Offline)
+	Cloud AI consent granted	Cloud AI consent granted
+	Cloud AI mode active (consent required before send)	Cloud AI mode active (consent required before send)
+	Applied AI proposal	Applied AI proposal
+	Discarded AI proposal	Discarded AI proposal
+@plural	Validated BibTeX ({n} warning)|Validated BibTeX ({n} warnings)	Validated BibTeX ({n} warning)|Validated BibTeX ({n} warnings)
+@plural	{n} source|{n} sources	{n} source|{n} sources
+	Added style rule	Added style rule
+	Added snippet	Added snippet
+	Inserted `{prefix}`	Inserted `{prefix}`
+	Opened {path}	Opened {path}
+	Saved {path}	Saved {path}
+	Open Document	Open Document
+	Documents	Documents
+	Save Document	Save Document
+	Closed Quick Review	Closed Quick Review
+	Adjust Tone	Adjust Tone
+	Summarize	Summarize
+	Expand	Expand
+	Draft	Draft
+	Light	Light
+	Dark	Dark
+	Spelling & Grammar	Spelling & Grammar
+	Style Guide	Style Guide
+	Active ONNX: {models}	Active ONNX: {models}
+	Alerts ({count})	Alerts ({count})
+	Applied {preset} preset ({rules})	Applied {preset} preset ({rules})
+	Clipboard unavailable: {error}	Clipboard unavailable: {error}
+	Consent granted for {destination}	Consent granted for {destination}
+	Consent pending for {destination} ({bytes})	Consent pending for {destination} ({bytes})
+	Evidence #{n}: `{excerpt}`	Evidence #{n}: `{excerpt}`
+	Failed loading model file `{path}`: {error}	Failed loading model file `{path}`: {error}
+	Flesch Reading Ease: {value}	Flesch Reading Ease: {value}
+	Flesch-Kincaid Grade: {value}	Flesch-Kincaid Grade: {value}
+	Formatted bibliography in {style}	Formatted bibliography in {style}
+	Gulpease Index: {value}	Gulpease Index: {value}
+	Level: {level}	Level: {level}
+	Local model profile: {profile}	Local model profile: {profile}
+	Optional off-hot-path clarity, tone, formality, and regional checks.	Optional off-hot-path clarity, tone, formality, and regional checks.
+	Overall Similarity: {percent}% ({sources})	Overall Similarity: {percent}% ({sources})
+	Overall: {score} / 100	Overall: {score} / 100
+	Reading time: {reading} min | Speaking time: {speaking} min	Reading time: {reading} min | Speaking time: {speaking} min
+	Runtime: Local RTen ONNX weights active ({engines})	Runtime: Local RTen ONNX weights active ({engines})
+	Score: {score}/100	Score: {score}/100
+	Similarity: {percent}% across {sources}	Similarity: {percent}% across {sources}
+	Spelling & Grammar: {spelling} | Clarity: {clarity} | Style: {style} | Tone: {tone} | Style Guide: {guide}	Spelling & Grammar: {spelling} | Clarity: {clarity} | Style: {style} | Tone: {tone} | Style Guide: {guide}
+	Staged {mode} Proposal ({provider})	Staged {mode} Proposal ({provider})
+	Staged {mode} diff preview	Staged {mode} diff preview
+	Words: {words} | Sentences: {sentences} | Paragraphs: {paragraphs}	Words: {words} | Sentences: {sentences} | Paragraphs: {paragraphs}
+	[{key}] {field}: {message}	[{key}] {field}: {message}
+	{findings} ({language})	{findings} ({language})
+	{id}: /{pattern}/	{id}: /{pattern}/
+	{id}: `{discouraged}` -> `{preferred}`	{id}: `{discouraged}` -> `{preferred}`
+	{id}: exact `{exact}`	{id}: exact `{exact}`
+	• {source} ({percent}%, {shingles} shingles): "{excerpt}"	• {source} ({percent}%, {shingles} shingles): "{excerpt}"
+	• {words} • {sentences} • {issues}	• {words} • {sentences} • {issues}
+	Translated ({lang})	Translated ({lang})

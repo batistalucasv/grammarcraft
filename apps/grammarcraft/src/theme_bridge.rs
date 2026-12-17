@@ -42,8 +42,8 @@ impl ThemeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::Light => crate::i18n::tr("Light"),
+            Self::Dark => crate::i18n::tr("Dark"),
         }
     }
 }
@@ -184,19 +184,27 @@ pub fn category_style(
         IssueCategory::SpellingAndGrammar => (
             colors.status_bad,
             UnderlinePattern::Wavy,
-            "Spelling & Grammar",
+            crate::i18n::tr("Spelling & Grammar"),
         ),
-        IssueCategory::ClarityAndConciseness => {
-            (colors.status_info, UnderlinePattern::Double, "Clarity")
-        }
-        IssueCategory::StyleAndVocabulary => (colors.accent, UnderlinePattern::Dashed, "Style"),
-        IssueCategory::ToneAndAppropriateness => {
-            (colors.status_warn, UnderlinePattern::Dotted, "Tone")
-        }
+        IssueCategory::ClarityAndConciseness => (
+            colors.status_info,
+            UnderlinePattern::Double,
+            crate::i18n::tr("Clarity"),
+        ),
+        IssueCategory::StyleAndVocabulary => (
+            colors.accent,
+            UnderlinePattern::Dashed,
+            crate::i18n::tr("Style"),
+        ),
+        IssueCategory::ToneAndAppropriateness => (
+            colors.status_warn,
+            UnderlinePattern::Dotted,
+            crate::i18n::tr("Tone"),
+        ),
         IssueCategory::StyleGuide => (
             colors.status_good,
             UnderlinePattern::SolidBracket,
-            "Style Guide",
+            crate::i18n::tr("Style Guide"),
         ),
     };
     CategoryStyle {
