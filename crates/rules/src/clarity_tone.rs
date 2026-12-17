@@ -1,12 +1,15 @@
-//! Phase 5: Decoupled, optional Clarity & Tone analysis module.
+//! Optional Clarity & Tone analysis module.
 //!
 //! Architectural invariant:
-//! - Clarity, readability, inclusive/formality, regional variant, and document tone checks live
-//!   in [`ClarityToneAnalyzer`], completely isolated from the real-time keystroke critical path
-//!   ([`crate::AnalysisEngine::analyze_fast`]).
+//! - Clarity, readability, inclusive/formality, regional variant, and document tone checks are
+//!   exposed through [`ClarityToneAnalyzer`], which keeps its own cache separate from the
+//!   hot-path sentence/GECToR caches and is intended to run on demand.
+//! - [`crate::AnalysisEngine::analyze_fast`] (the real-time keystroke path) defers these checks
+//!   entirely. The full [`crate::AnalysisEngine::analyze`] still calls
+//!   [`collect_paragraph_findings`] so that its results include clarity and tone findings.
 //! - Callers invoke [`ClarityToneAnalyzer::analyze`] asynchronously / on-demand (e.g., via
 //!   `POST /v1/clarity-tone`, `review.clarity_tone`, or an opt-in idle UI pass) without competing
-//!   for or invalidating the hot-path sentence/GECToR caches.
+//!   for or invalidating the hot-path caches.
 
 use std::collections::HashMap;
 

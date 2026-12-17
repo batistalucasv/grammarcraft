@@ -133,7 +133,7 @@ pub struct TrainedGectorBundle {
     pub calibration_report: CalibrationReport,
 }
 
-/// Configuration for clean-room teacher-to-student distillation + feature pruning (Phase 4).
+/// Configuration for clean-room teacher-to-student distillation + feature pruning.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DistillationConfig {
     /// Softmax temperature `T >= 1.0` applied to teacher logits.
@@ -180,7 +180,7 @@ pub struct QuantizedFeatureRow {
     pub entries: Vec<(u16, i8)>,
 }
 
-/// Memory-compact symmetric INT8 quantized GECToR tagger with sparse zero pruning (Phase 4).
+/// Memory-compact symmetric INT8 quantized GECToR tagger with sparse zero pruning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuantizedGectorTagger {
     pub vocab: Vec<String>,

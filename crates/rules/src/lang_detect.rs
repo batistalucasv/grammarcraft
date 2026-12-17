@@ -1,4 +1,4 @@
-//! Lightweight, zero-allocation-friendly language detection for `pt-BR`, `es-ES`, and `en-US`.
+//! Lightweight heuristic language detection (allocates lowercase copies of the input) for `pt-BR`, `es-ES`, and `en-US`.
 //!
 //! Shared across L2 (`grammarcraft-engine`) and the browser extension WASM bundle so
 //! CLI, local daemon, desktop app, and offline WASM always resolve `"auto"` identically.

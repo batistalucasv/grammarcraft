@@ -516,6 +516,27 @@ mod tests {
     };
     use crate::RawFinding;
 
+    #[test]
+    fn every_language_automaton_builds() {
+        let tables: [(&str, _, _); 3] = [
+            ("en", EN_PATTERNS, EN_GUARDED_PATTERNS),
+            ("pt", PT_PATTERNS, PT_GUARDED_PATTERNS),
+            ("es", ES_PATTERNS, ES_GUARDED_PATTERNS),
+        ];
+        for (name, patterns, guarded) in tables {
+            assert!(
+                !patterns.is_empty(),
+                "{name} contextual pattern table is empty"
+            );
+            let ac = build_automaton(patterns, guarded);
+            assert!(ac.is_some(), "{name} contextual automaton failed to build");
+            assert!(
+                ac.is_some_and(|a| a.patterns_len() == patterns.len() + guarded.len()),
+                "{name} automaton dropped needles"
+            );
+        }
+    }
+
     fn assert_spans_valid(text: &str, findings: &[RawFinding]) {
         for f in findings {
             assert!(
