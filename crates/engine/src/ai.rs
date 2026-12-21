@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use craft_ai_client::{
     AiClient, EngineRegistry, LoadedModel, LoadedModelInfo, ModelRunner, RunContext, Unloaded,
 };
+#[cfg(feature = "onnx")]
+use craft_ai_core::Output;
 use craft_ai_core::history::{
     EndRecord, HISTORY_SCHEMA, HistoryEntry, Outcome, StartRecord, merge,
 };
@@ -14,13 +16,15 @@ use craft_ai_core::payload::PayloadKind;
 use craft_ai_core::{
     AiError, AppId, Auth, Billing, CapabilityId, CapabilitySpec, Connection, ConnectionId,
     ConsentLedger, Disclosure, ErrorKind, Event, HistoryRecord, InputRole, JobState, Locality,
-    ModelId, ModelInfo, Output, Payload, Provider, Request, SecretRef, SecretString,
+    ModelId, ModelInfo, Payload, Provider, Request, SecretRef, SecretString,
 };
 use craft_ai_native::secrets::{MemoryStore, SecretStore, standard_store};
 use craft_ai_native::{ConsentFile, HistoryFile};
 use craft_ai_openai::{OpenAiConfig, OpenAiProvider};
 use grammarcraft_core::{AiConsentStatus, AiLocalityMode, AiMode, AiProposal, compute_word_diff};
+#[cfg(feature = "onnx")]
 use rten::Model as RtenModel;
+#[cfg(feature = "onnx")]
 use rten_tensor::{Layout, Tensor};
 use sha2::{Digest, Sha256};
 
@@ -34,6 +38,7 @@ pub use crate::onnx_manifest::{
 const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.openai.com/v1";
 const MAX_SIMULATION_POLLS: usize = 256;
 pub(crate) const MAX_RTEN_MODEL_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(feature = "onnx")]
 const MAX_RTEN_INPUT_SCALARS: usize = 256;
 
 /// Local pure-Rust ONNX text runner backed by `rten::Model::load_file` after SHA-256 verification.
@@ -92,24 +97,35 @@ impl ModelRunner for RtenTextModelRunner {
                 weights.display()
             )));
         }
-        let model = RtenModel::load_file(weights).map_err(|err| {
-            AiError::new(
-                ErrorKind::Provider,
-                format!("rten failed to load `{}`: {err}", weights.display()),
-            )
-        })?;
-        Ok(Box::new(RtenLoadedTextModel {
-            model,
-            model_bytes: meta.len(),
-        }))
+        #[cfg(feature = "onnx")]
+        {
+            let model = RtenModel::load_file(weights).map_err(|err| {
+                AiError::new(
+                    ErrorKind::Provider,
+                    format!("rten failed to load `{}`: {err}", weights.display()),
+                )
+            })?;
+            Ok(Box::new(RtenLoadedTextModel {
+                model,
+                model_bytes: meta.len(),
+            }))
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            Err(AiError::unsupported(
+                "ONNX/rten runtime is disabled in this lightweight build; rebuild with `--features onnx` to load .onnx weights",
+            ))
+        }
     }
 }
 
+#[cfg(feature = "onnx")]
 struct RtenLoadedTextModel {
     model: RtenModel,
     model_bytes: u64,
 }
 
+#[cfg(feature = "onnx")]
 impl LoadedModel for RtenLoadedTextModel {
     fn run(&mut self, request: &Request, _ctx: &RunContext) -> Result<Vec<Output>, AiError> {
         let prompt = request

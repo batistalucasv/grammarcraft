@@ -687,6 +687,24 @@ mod tests {
     }
 
     #[test]
+    fn default_profile_is_lightweight_deterministic_for_english() {
+        let res = analyze_request_json(r#"{"text":"This are vry unique.","lang":"en-US","fast_only":true}"#);
+        let parsed: Value = serde_json::from_str(&res).expect("valid json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["language_tag"], "en-US");
+        assert_eq!(parsed["model_profile"], "deterministic");
+        assert_eq!(parsed["gector_quantized"], false);
+        assert!(
+            parsed["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|i| i["replacements"][0] == "very"),
+            "expected deterministic spelling suggestion for `vry`"
+        );
+    }
+
+    #[test]
     fn model_profile_activates_and_toggles_builtin_int8_gector() {
         let on = analyze_request_json(
             r#"{"text":"Voce nao pode revisar o relatorio?","lang":"pt-BR","fast_only":true,"model_profile":"gector-compact-int8"}"#,

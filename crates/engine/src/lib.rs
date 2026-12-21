@@ -35,6 +35,11 @@ pub use ai::{
 pub use cmd::{CommandSpec, Registry, registry};
 pub use error::{CmdError, CmdResult};
 pub use gector_onnx::auto_discover_onnx_bundle;
+
+/// Returns whether the optional `rten` ONNX runtime feature is enabled in this build.
+pub const fn onnx_runtime_enabled() -> bool {
+    cfg!(feature = "onnx")
+}
 pub use grammarcraft_core::{IssueCategory, MAX_DOCUMENT_BYTES};
 pub use grammarcraft_rules::AnalysisReport;
 pub use grammarcraft_rules::clarity_tone::{ClarityToneOptions, ClarityToneReport};
@@ -330,6 +335,9 @@ impl Session {
         onnx_pt_dir: Option<&std::path::Path>,
         onnx_en_dir: Option<&std::path::Path>,
     ) -> Vec<String> {
+        if !onnx_runtime_enabled() {
+            return Vec::new();
+        }
         let mut loaded = Vec::new();
         let slots = [
             (onnx_pt_dir, "GRAMMARCRAFT_ONNX_PT_DIR", "active-pt-br"),

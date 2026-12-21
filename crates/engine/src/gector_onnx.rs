@@ -19,15 +19,18 @@ use grammarcraft_rules::AnalysisEngine;
 use grammarcraft_rules::edit_tags::{
     EditF05Metrics, GectorEditTag, apply_edit_pass, detokenize_gector, tokenize_gector,
 };
+#[cfg(feature = "onnx")]
+use grammarcraft_rules::gector_model::decode_two_head_logits;
 use grammarcraft_rules::gector_model::{
     CompactGectorTagger, DecodedPass, DistillationConfig, GectorCalibrationConfig,
     GectorInferenceResult, QuantizedFeatureRow, QuantizedGectorTagger, StagedTrainConfig,
-    decode_two_head_logits,
 };
 use grammarcraft_rules::synthetic::{
     CorruptionConfig, DatasetSplit, LanguageFilter, evaluate_baseline_on_frozen,
 };
+#[cfg(feature = "onnx")]
 use rten::Model as RtenModel;
+#[cfg(feature = "onnx")]
 use rten_tensor::Tensor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -162,8 +165,11 @@ impl GectorArtifact {
 /// Pure-Rust `rten` ONNX runner for exported two-head GECToR Transformer models
 /// (`edit_logits: [1, seq_len, vocab]` and optional `detect_probs: [1, seq_len, 1]`).
 pub struct RtenGectorOnnxRunner {
+    #[cfg(feature = "onnx")]
     model: RtenModel,
+    #[cfg(feature = "onnx")]
     vocab: Vec<String>,
+    #[cfg(feature = "onnx")]
     keep_index: usize,
     model_bytes: u64,
 }
@@ -196,18 +202,29 @@ impl RtenGectorOnnxRunner {
         if let Some(sha) = expected_sha256 {
             verify_weights_sha256(weights_path, sha)?;
         }
-        let model = RtenModel::load_file(weights_path).map_err(|err| {
-            CmdError::Failed(format!(
-                "rten failed loading ONNX model `{}`: {err}",
-                weights_path.display()
+        #[cfg(feature = "onnx")]
+        {
+            let model = RtenModel::load_file(weights_path).map_err(|err| {
+                CmdError::Failed(format!(
+                    "rten failed loading ONNX model `{}`: {err}",
+                    weights_path.display()
+                ))
+            })?;
+            Ok(Self {
+                model,
+                vocab,
+                keep_index,
+                model_bytes: meta.len(),
+            })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = meta;
+            Err(CmdError::Disabled(
+                "ONNX/rten runtime is disabled in this lightweight build (rebuild with `--features onnx`)"
+                    .to_owned(),
             ))
-        })?;
-        Ok(Self {
-            model,
-            vocab,
-            keep_index,
-            model_bytes: meta.len(),
-        })
+        }
     }
 
     pub const fn model_bytes(&self) -> u64 {
@@ -218,6 +235,7 @@ impl RtenGectorOnnxRunner {
     ///
     /// Expects `edit_input` shaped `[1, seq_len, vocab_size]` (or Transformer token features when
     /// running a full exported encoder) and optional `detect_input` shaped `[1, seq_len]`.
+    #[cfg(feature = "onnx")]
     pub fn run_two_head_pass(
         &self,
         edit_tensor: Tensor<f32>,
@@ -288,6 +306,7 @@ impl RtenGectorOnnxRunner {
 
     /// Executes a Transformer GECToR ONNX forward pass (`input_ids: [1, subwords]`,
     /// `attention_mask: [1, subwords]`) and aligns first-subword logits back to word slots.
+    #[cfg(feature = "onnx")]
     pub fn run_transformer_pass(
         &self,
         input_ids_t: Tensor<i32>,
@@ -666,6 +685,7 @@ struct CachedOnnxEdit {
 /// Loaded specialist Transformer GECToR ONNX bundle (PT-BR or EN) exported by Colab/PyTorch.
 pub struct GectorOnnxSpecialist {
     meta: GectorOnnxMeta,
+    #[cfg(feature = "onnx")]
     tokenizer: WordPieceTokenizer,
     runner: RtenGectorOnnxRunner,
     sentence_cache: Mutex<HashMap<u64, Vec<CachedOnnxEdit>>>,
@@ -708,20 +728,31 @@ impl GectorOnnxSpecialist {
             meta.vocab.clone(),
             meta.keep_index,
         )?;
-        let tokenizer = WordPieceTokenizer::from_vocab_file(
-            &vocab_path,
-            meta.tokenizer.cls_id,
-            meta.tokenizer.sep_id,
-            meta.tokenizer.unk_id,
-            meta.tokenizer.do_lower_case,
-            meta.max_length,
-        )?;
-        Ok(Self {
-            meta,
-            tokenizer,
-            runner,
-            sentence_cache: Mutex::new(HashMap::new()),
-        })
+        #[cfg(feature = "onnx")]
+        {
+            let tokenizer = WordPieceTokenizer::from_vocab_file(
+                &vocab_path,
+                meta.tokenizer.cls_id,
+                meta.tokenizer.sep_id,
+                meta.tokenizer.unk_id,
+                meta.tokenizer.do_lower_case,
+                meta.max_length,
+            )?;
+            Ok(Self {
+                meta,
+                tokenizer,
+                runner,
+                sentence_cache: Mutex::new(HashMap::new()),
+            })
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (vocab_path, runner);
+            Err(CmdError::Disabled(
+                "ONNX specialist runtime is disabled in this lightweight build (rebuild with `--features onnx`)"
+                    .to_owned(),
+            ))
+        }
     }
 
     pub fn sentence_cache_len(&self) -> usize {
@@ -928,6 +959,7 @@ impl GectorOnnxSpecialist {
         Ok(result)
     }
 
+    #[cfg(feature = "onnx")]
     fn run_tokens_pass(
         &self,
         tokens: &[String],
@@ -942,6 +974,18 @@ impl GectorOnnxSpecialist {
         let mask_t = Tensor::from_data(&[1, seq_len], encoded.attention_mask);
         self.runner
             .run_transformer_pass(ids_t, mask_t, &encoded.word_positions, cfg)
+    }
+
+    #[cfg(not(feature = "onnx"))]
+    fn run_tokens_pass(
+        &self,
+        _tokens: &[String],
+        _cfg: GectorCalibrationConfig,
+    ) -> Result<DecodedPass, CmdError> {
+        Err(CmdError::Disabled(
+            "ONNX/rten runtime is disabled in this lightweight build (rebuild with `--features onnx`)"
+                .to_owned(),
+        ))
     }
 }
 

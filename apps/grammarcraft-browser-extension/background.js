@@ -7,7 +7,7 @@ const DEFAULT_SETTINGS = {
   engineMode: "wasm",
   daemonUrl: "http://127.0.0.1:47891",
   daemonToken: "",
-  modelProfile: "gector-compact-int8",
+  modelProfile: "deterministic",
   lang: "auto",
   audience: "general",
   formality: "neutral",
@@ -473,7 +473,7 @@ async function analyzeClarityToneWithDaemon(payload, settings) {
 
 async function analyzeWithNative(payload) {
   await sendNativeCommand("ai.selectModel", {
-    profile: payload.model_profile || "gector-compact-int8",
+    profile: payload.model_profile || "deterministic",
   });
   await sendNativeCommand("doc.set_text", { text: payload.text });
   await sendNativeCommand("goals.set", {
@@ -587,7 +587,7 @@ async function handleMessage(message, sender) {
       audience: settings.audience,
       formality: settings.formality,
       fast_only: message.fast_only !== false,
-      model_profile: message.model_profile || settings.modelProfile || "gector-compact-int8",
+      model_profile: message.model_profile || settings.modelProfile || "deterministic",
       offset: Number(message.offset) || 0,
       char_offset: Number(message.char_offset) || 0,
       personal_dictionary: settings.personalDictionary || [],
