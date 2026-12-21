@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use grammarcraft_engine::{IssueCategory, Session, auto_discover_onnx_bundle, registry};
+use grammarcraft_engine::{
+    IssueCategory, Session, auto_discover_onnx_bundle, onnx_runtime_enabled, registry,
+};
 use serde_json::{Value, json};
 
 /// Maximum UTF-8 NDJSON request line or HTTP body size (2 MiB).
@@ -210,7 +212,8 @@ fn load_configured_onnx_specialists(
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading PT-BR ONNX specialist bundle `{dir}`: {e}"))?;
-    } else if !cfg!(test)
+    } else if onnx_runtime_enabled()
+        && !cfg!(test)
         && let Some(dir) = auto_discover_onnx_bundle("active-pt-br")
     {
         let _ = session.load_onnx_specialist_bundle(&dir);
@@ -220,7 +223,8 @@ fn load_configured_onnx_specialists(
         session
             .load_onnx_specialist_bundle(Path::new(dir))
             .map_err(|e| format!("failed loading EN ONNX specialist bundle `{dir}`: {e}"))?;
-    } else if !cfg!(test)
+    } else if onnx_runtime_enabled()
+        && !cfg!(test)
         && let Some(dir) = auto_discover_onnx_bundle("active-en-us")
     {
         let _ = session.load_onnx_specialist_bundle(&dir);
@@ -1135,6 +1139,7 @@ fn build_health_result(session: &Session) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "commands": registry().all().len(),
         "model_profile": session.selected_model_profile().as_str(),
+        "onnx_enabled": onnx_runtime_enabled(),
         "gector_active": session.has_gector_tagger(),
         "gector_quantized": session.gector_is_quantized(),
         "onnx_specialists": session.loaded_onnx_specialists(),

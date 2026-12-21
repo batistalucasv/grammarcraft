@@ -171,9 +171,9 @@
       const modelLabel =
         r.engine === "daemon"
           ? "Local Daemon"
-          : r.gector_quantized || settings.modelProfile === "gector-compact-int8"
+          : r.gector_quantized
             ? "GECToR INT8"
-            : "Rules";
+            : "Deterministic Rules";
       const fallbackTag = r.daemonFallback ? " (WASM fallback)" : "";
       metricsEl.textContent = `Score: ${r.score ?? "-"}/100 | Words: ${
         r.word_count ?? "-"
@@ -189,7 +189,7 @@
         }).`;
       } else {
         nativeStatusEl.textContent =
-          "Using local loopback daemon (127.0.0.1 ONNX — Snap Firefox compatible).";
+          "Using local loopback daemon (127.0.0.1 — Snap Firefox compatible).";
       }
     } else {
       nativeStatusEl.textContent =

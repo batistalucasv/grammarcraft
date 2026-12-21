@@ -1158,6 +1158,7 @@ fn hotkey_binding_validates_and_mock_listener_triggers_overlay_once() {
     let _ = platform.listener_name();
 }
 
+#[cfg(feature = "onnx")]
 #[test]
 fn rten_text_model_runner_verifies_sha256_loads_onnx_and_executes_inference() {
     use std::fmt::Write as _;
@@ -1781,12 +1782,21 @@ fn onnx_manifest_validates_spdx_consent_sha256_and_executes_installed_model() {
         json!({ "text": "We shipped in order to learn." }),
     )
     .expect("set text");
-    let rewrite = run(&mut session, "ai.rewrite", json!({})).expect("execute installed onnx");
-    assert_eq!(rewrite["proposal"]["proposed"], "We shipped to learn.");
-    assert_eq!(
-        rewrite["proposal"]["provider_label"],
-        "local-engine:rten/grammar-rten-test"
-    );
+    #[cfg(feature = "onnx")]
+    {
+        let rewrite = run(&mut session, "ai.rewrite", json!({})).expect("execute installed onnx");
+        assert_eq!(rewrite["proposal"]["proposed"], "We shipped to learn.");
+        assert_eq!(
+            rewrite["proposal"]["provider_label"],
+            "local-engine:rten/grammar-rten-test"
+        );
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let err = run(&mut session, "ai.rewrite", json!({}))
+            .expect_err("rten execution must report disabled lightweight build");
+        assert!(err.to_string().contains("lightweight build"));
+    }
 
     // Second install hits verified cache without invoking transport again.
     let cached = run(
@@ -2647,6 +2657,55 @@ fn model_train_calibrate_infer_and_artifact_roundtrip() {
     assert!(session.gector_tagger().is_none());
 }
 
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn lightweight_build_rejects_onnx_weights_without_panicking() {
+    use std::fmt::Write as _;
+
+    use craft_ai_client::ModelRunner as _;
+    use sha2::{Digest, Sha256};
+
+    use crate::RtenTextModelRunner;
+    use crate::gector_onnx::RtenGectorOnnxRunner;
+
+    let base = std::env::temp_dir().join(format!("gc-no-onnx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let path = base.join("dummy.onnx");
+    let bytes = b"dummy-onnx-payload";
+    std::fs::write(&path, bytes).expect("write dummy");
+
+    let mut sha = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        let _ = write!(sha, "{b:02x}");
+    }
+
+    let runner = RtenTextModelRunner::new("dummy", "Dummy").expect("valid runner");
+    let err = runner
+        .load(&path)
+        .err()
+        .expect("rten loading must fail cleanly when onnx feature is disabled");
+    assert!(err.to_string().contains("lightweight build"));
+
+    let mut session = Session::new();
+    session
+        .register_local_runner(std::sync::Arc::new(runner), path.clone(), Some(sha.clone()))
+        .expect("registration is lazy and does not load weights");
+    assert!(
+        session
+            .load_configured_onnx_specialists(None, None)
+            .is_empty()
+    );
+
+    let gector_err = RtenGectorOnnxRunner::load(&path, Some(&sha), vec!["$KEEP".to_owned()], 0)
+        .err()
+        .expect("GECToR ONNX loading must fail cleanly when onnx feature is disabled");
+    assert!(gector_err.to_string().contains("lightweight build"));
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(feature = "onnx")]
 #[test]
 fn rten_gector_onnx_runner_executes_two_head_graph_with_sha256_and_calibration() {
     use std::fmt::Write as _;

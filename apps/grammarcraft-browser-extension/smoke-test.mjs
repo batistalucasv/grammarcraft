@@ -43,6 +43,20 @@ function rewrite(payload) {
   return callWasm(gc_rewrite_json, payload);
 }
 
+const enDefault = analyze({
+  text: "This are vry unique.",
+  lang: "en-US",
+  fast_only: true,
+});
+assert.equal(enDefault.ok, true);
+assert.equal(enDefault.language_tag, "en-US");
+assert.equal(enDefault.gector_quantized, false);
+assert.equal(enDefault.model_profile, "deterministic");
+assert.ok(
+  enDefault.issues.some((i) => i.replacements?.[0] === "very" && i.source === "spelling"),
+  "expected `vry` -> `very` from deterministic spelling source"
+);
+
 const en = analyze({
   text: "This are vry unique.",
   lang: "en-US",

@@ -11,6 +11,10 @@ description = "GrammarCraft native egui desktop app powered by the Craft design 
 [lints]
 workspace = true
 
+[features]
+default = []
+onnx = ["grammarcraft-engine/onnx"]
+
 [dependencies]
 grammarcraft-core = { workspace = true }
 grammarcraft-engine = { workspace = true }

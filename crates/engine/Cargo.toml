@@ -9,6 +9,10 @@ description = "Session, command registry, undo/redo, atomic persistence and auto
 [lints]
 workspace = true
 
+[features]
+default = []
+onnx = ["dep:rten", "dep:rten-tensor"]
+
 [dependencies]
 grammarcraft-core = { workspace = true }
 grammarcraft-rules = { workspace = true }
@@ -24,5 +28,5 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
-rten = { workspace = true }
-rten-tensor = { workspace = true }
+rten = { workspace = true, optional = true }
+rten-tensor = { workspace = true, optional = true }
