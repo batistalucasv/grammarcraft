@@ -123,7 +123,7 @@ pub(super) fn review_apply_all(session: &mut Session, params: &Value) -> CmdResu
         })
         .transpose()?;
 
-    let mut chosen: Vec<(Issue, String)> = {
+    let chosen: Vec<(Issue, String)> = {
         let (report, _) = session.analyze(None)?;
         let mut sorted: Vec<Issue> = report
             .issues
@@ -158,18 +158,25 @@ pub(super) fn review_apply_all(session: &mut Session, params: &Value) -> CmdResu
     }
 
     let applied_ids: Vec<u64> = chosen.iter().map(|(issue, _)| issue.id.get()).collect();
-    chosen.reverse();
-    let mut candidate = session.doc.clone();
-    let mut next_docx = session.rich_docx.clone();
-    let mut stats = candidate.stats();
-    for (issue, replacement) in &chosen {
-        stats = candidate.replace_span(issue.span, replacement)?;
+    let spans: Vec<(usize, usize, &str)> = chosen
+        .iter()
+        .map(|(issue, text)| (issue.span.start(), issue.span.end(), text.as_str()))
+        .collect();
+    // The new text is built once: replacing span by span rescans the whole document each time.
+    let text = session.doc.text();
+    let outdated = || CmdError::Failed("the document changed since it was checked".to_owned());
+    let mut updated = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    for &(start, end, replacement) in &spans {
+        updated.push_str(text.get(copied..start).ok_or_else(outdated)?);
+        updated.push_str(replacement);
+        copied = end;
     }
+    updated.push_str(text.get(copied..).ok_or_else(outdated)?);
+    let mut candidate = session.doc.clone();
+    let stats = candidate.replace_span(session.doc.span(0, text.len())?, &updated)?;
+    let mut next_docx = session.rich_docx.clone();
     if let Some(word_doc) = next_docx.as_mut() {
-        let spans: Vec<(usize, usize, &str)> = chosen
-            .iter()
-            .map(|(issue, text)| (issue.span.start(), issue.span.end(), text.as_str()))
-            .collect();
         crate::docx_sync::sync_spans(word_doc, session.doc.text(), &spans)?;
     }
 

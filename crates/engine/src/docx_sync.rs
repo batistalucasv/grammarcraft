@@ -41,7 +41,7 @@ struct TextMap {
 }
 
 impl TextMap {
-    fn new(word_doc: &WordDoc) -> Result<Self, CmdError> {
+    fn new(word_doc: &WordDoc) -> Self {
         let mut map = Self {
             text: String::new(),
             segments: Vec::new(),
@@ -54,10 +54,7 @@ impl TextMap {
         for segment in &mut map.segments {
             segment.end = segment.end.min(len);
         }
-        if map.text != word_doc.plain_text(StoryRef::Body) {
-            return Err(refuse("its text cannot be mapped to its paragraphs"));
-        }
-        Ok(map)
+        map
     }
 
     /// Mirrors the plain-text extraction of `craft-wordmodel`.
@@ -205,13 +202,40 @@ fn apply(
     after: &str,
     hunks: Vec<Hunk<'_>>,
 ) -> Result<(), CmdError> {
-    let map = TextMap::new(word_doc)?;
+    let map = TextMap::new(word_doc);
     if map.text != before {
         return Err(refuse("the editor text and the document differ"));
     }
     // Last first, so the offsets of the hunks still to come stay valid.
-    for hunk in hunks.iter().rev() {
-        apply_hunk(word_doc, &map, before, hunk)?;
+    let mut rest = hunks.as_slice();
+    while let Some((last, others)) = rest.split_last() {
+        // A soft break may be deleted inside its paragraph; a typed line end starts one.
+        let inside = map
+            .at(last.range.start)
+            .filter(|s| !last.text.contains('\n') && last.range.end <= s.end);
+        let Some(segment) = inside else {
+            apply_across(word_doc, &map, before, last)?;
+            rest = others;
+            continue;
+        };
+        // All the changes of one paragraph are made in one pass over it.
+        let from = others
+            .iter()
+            .rposition(|h| h.text.contains('\n') || h.range.start < segment.start)
+            .map_or(0, |i| i + 1);
+        let edits: Vec<(Range<usize>, &str)> = rest
+            .iter()
+            .skip(from)
+            .map(|h| {
+                let local = h.range.start - segment.start..h.range.end - segment.start;
+                (local, h.text)
+            })
+            .collect();
+        let target = word_doc
+            .para_mut(StoryRef::Body, &segment.path)
+            .map_err(|_| refuse("a paragraph is missing"))?;
+        edit_para(target, &edits)?;
+        rest = rest.get(..from).unwrap_or_default();
     }
     if word_doc.plain_text(StoryRef::Body) != after {
         return Err(refuse("the result would not match the editor text"));
@@ -219,7 +243,8 @@ fn apply(
     Ok(())
 }
 
-fn apply_hunk(
+/// Applies a change that reaches beyond one paragraph.
+fn apply_across(
     word_doc: &mut WordDoc,
     map: &TextMap,
     before: &str,
@@ -227,20 +252,6 @@ fn apply_hunk(
 ) -> Result<(), CmdError> {
     let Range { start, end } = hunk.range;
     let old = before.get(start..end).unwrap_or_default();
-    let within_one = |range: &Range<usize>| {
-        map.at(range.start)
-            .filter(|segment| range.end <= segment.end)
-    };
-    // A soft break may be deleted inside its paragraph; a typed line end starts a paragraph.
-    if !hunk.text.contains('\n')
-        && let Some(segment) = within_one(&hunk.range)
-    {
-        let local = start - segment.start..end - segment.start;
-        let target = word_doc
-            .para_mut(StoryRef::Body, &segment.path)
-            .map_err(|_| refuse("a paragraph is missing"))?;
-        return edit_para(target, local, hunk.text);
-    }
     if !hunk.text.contains('\n') && !old.contains('\n') {
         return Err(refuse("it crosses a table cell or a cell's paragraphs"));
     }
@@ -306,69 +317,158 @@ fn apply_hunk(
     ))
 }
 
-/// The raw byte range of a paragraph standing for the plain range `range`. Zero-width objects at
-/// either edge stay outside it.
-fn raw_range(p: &Paragraph, range: Range<usize>) -> Result<Range<usize>, CmdError> {
-    let Range { start, end } = range;
+/// A piece of a paragraph that shows text: a character, or an object with its own text.
+struct Atom {
+    plain: Range<usize>,
+    raw: Range<usize>,
+    object: bool,
+}
+
+fn atoms(p: &Paragraph) -> Vec<Atom> {
     let mut plain = 0usize;
-    let mut raw_start = None;
-    let mut raw_end = None;
-    // End of the last visible character before `start`, for insertions.
-    let mut after_previous = 0usize;
     let mut objects = p.objects.iter();
+    let mut out = Vec::with_capacity(p.text.len());
     for (raw, ch) in p.text.char_indices() {
-        let (len, object) = if ch == para::OBJ {
-            (objects.next().map_or(0, |o| o.plain_text().len()), true)
+        let object = ch == para::OBJ;
+        let len = if object {
+            objects.next().map_or(0, |o| o.plain_text().len())
         } else {
-            (ch.len_utf8(), false)
+            ch.len_utf8()
         };
-        if len == 0 {
-            continue;
+        if len > 0 {
+            out.push(Atom {
+                plain: plain..plain + len,
+                raw: raw..raw + ch.len_utf8(),
+                object,
+            });
+            plain += len;
         }
-        let next = plain + len;
-        let inside = |offset: usize| plain < offset && offset < next;
-        if inside(start) || inside(end) || (object && plain < end && next > start) {
-            return Err(refuse(
-                "it changes the text of a field, equation or similar object",
-            ));
-        }
-        let raw_next = raw + ch.len_utf8();
-        if next == start {
-            after_previous = raw_next;
-        }
-        if plain == start {
-            raw_start = Some(raw);
-        }
-        if next == end {
-            raw_end = Some(raw_next);
-        }
-        plain = next;
     }
-    if start > end || end > plain {
+    out
+}
+
+/// The raw byte range standing for the plain range `range`. Zero-width objects at either edge
+/// stay outside it.
+fn raw_range(atoms: &[Atom], range: Range<usize>) -> Result<Range<usize>, CmdError> {
+    let Range { start, end } = range;
+    if start > end || end > atoms.last().map_or(0, |a| a.plain.end) {
         return Err(refuse("the edited range does not match the document"));
     }
-    if start == end {
-        return Ok(after_previous..after_previous);
+    let first = atoms.partition_point(|a| a.plain.end <= start);
+    let last = atoms.partition_point(|a| a.plain.end < end);
+    let inside = |index: usize, offset: usize| {
+        atoms
+            .get(index)
+            .is_some_and(|a| a.plain.start < offset && offset < a.plain.end)
+    };
+    let overlaps_object = atoms
+        .iter()
+        .skip(first)
+        .take_while(|a| a.plain.start < end)
+        .any(|a| a.object);
+    if inside(first, start) || inside(last, end) || (start < end && overlaps_object) {
+        return Err(refuse(
+            "it changes the text of a field, equation or similar object",
+        ));
     }
-    match (raw_start, raw_end) {
-        (Some(a), Some(b)) if a <= b => Ok(a..b),
+    if start == end {
+        // Right after the last visible character before the insertion.
+        let at = first
+            .checked_sub(1)
+            .and_then(|i| atoms.get(i))
+            .map_or(0, |a| a.raw.end);
+        return Ok(at..at);
+    }
+    match (atoms.get(first), atoms.get(last)) {
+        (Some(a), Some(b)) => Ok(a.raw.start..b.raw.end),
         _ => Err(refuse("the edited range does not match the document")),
     }
 }
 
-/// Replaces the plain range of one paragraph; objects without text inside it stay.
-fn edit_para(p: &mut Paragraph, local: Range<usize>, text: &str) -> Result<(), CmdError> {
-    let raw = raw_range(p, local)?;
-    let props = props_for(p, &raw);
-    let keep: Vec<usize> = p
-        .objects_with_offsets()
-        .filter(|(at, object)| raw.contains(at) && object.plain_text().is_empty())
-        .map(|(at, _)| at)
-        .collect();
-    let failed = |_| refuse("a paragraph could not be edited");
-    p.delete_except(raw.start, raw.end, &keep).map_err(failed)?;
-    p.insert_text(raw.start, text, &props).map_err(failed)?;
-    p.normalize();
+/// Reads a paragraph from left to right, once.
+struct Reader<'a> {
+    text: &'a str,
+    runs: Vec<(Range<usize>, &'a CharProps)>,
+    run: usize,
+    at: usize,
+    objects: std::slice::Iter<'a, InlineObject>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(p: &'a Paragraph) -> Self {
+        Self {
+            text: &p.text,
+            runs: p.run_ranges().collect(),
+            run: 0,
+            at: 0,
+            objects: p.objects.iter(),
+        }
+    }
+
+    /// The formatting of the character at the read position.
+    fn next_props(&mut self) -> Option<&'a CharProps> {
+        while self.runs.get(self.run).is_some_and(|r| r.0.end <= self.at) {
+            self.run += 1;
+        }
+        self.runs.get(self.run).map(|r| r.1)
+    }
+
+    /// Reads up to byte `to` into `out`; deleted text keeps only its objects without text.
+    fn copy(&mut self, to: usize, out: &mut Paragraph, deleted: bool) {
+        while self.at < to {
+            let Some(props) = self.next_props() else {
+                return;
+            };
+            let end = self.runs.get(self.run).map_or(to, |r| r.0.end.min(to));
+            let piece = self.text.get(self.at..end).unwrap_or_default();
+            for (index, part) in piece.split(para::OBJ).enumerate() {
+                if index > 0
+                    && let Some(object) = self.objects.next()
+                    && (!deleted || object.plain_text().is_empty())
+                {
+                    out.push_object(object.clone(), props);
+                }
+                if !deleted {
+                    out.push_text(part, props);
+                }
+            }
+            self.at = end;
+        }
+    }
+}
+
+/// Replaces plain ranges of one paragraph, given in order; objects without text inside them stay.
+fn edit_para(p: &mut Paragraph, edits: &[(Range<usize>, &str)]) -> Result<(), CmdError> {
+    let atoms = atoms(p);
+    let mut out = shell(p);
+    let mut reader = Reader::new(p);
+    let mut emptied = None;
+    for (local, text) in edits {
+        let raw = raw_range(&atoms, local.clone())?;
+        reader.copy(raw.start, &mut out, false);
+        // Typing continues the formatting on the left; a replacement keeps that of what it
+        // replaces.
+        let left = out.runs.last().map(|run| run.props.clone());
+        let right = reader.next_props().cloned();
+        let props = if raw.is_empty() {
+            left.or(right)
+        } else {
+            right
+        }
+        .unwrap_or_else(|| p.mark.clone());
+        out.push_text(text, &props);
+        reader.copy(raw.end, &mut out, true);
+        emptied.get_or_insert(props);
+    }
+    reader.copy(p.text.len(), &mut out, false);
+    if out.is_empty()
+        && let Some(mut mark) = emptied
+    {
+        (mark.ins, mark.del, mark.fmt_change) = (p.mark.ins, p.mark.del, p.mark.fmt_change.clone());
+        out.mark = mark;
+    }
+    out.section = p.section.take();
+    *p = out;
     Ok(())
 }
 
@@ -459,7 +559,7 @@ fn replace_across(
         head = paras
             .pop()
             .ok_or_else(|| refuse("a paragraph is missing"))?;
-        let raw = raw_range(&head, start..end)?;
+        let raw = raw_range(&atoms(&head), start..end)?;
         props = props_for(&head, &raw);
         let mut middle = head.split_off(raw.start).map_err(failed)?;
         tail = middle.split_off(raw.len()).map_err(failed)?;
@@ -473,7 +573,7 @@ fn replace_across(
             .next()
             .ok_or_else(|| refuse("a paragraph is missing"))?;
         let head_len = head.plain_text().len();
-        let from = raw_range(&head, start..head_len)?;
+        let from = raw_range(&atoms(&head), start..head_len)?;
         props = props_for(&head, &from);
         let removed = head.split_off(from.start).map_err(failed)?;
         survivors(&removed, &mut kept)?;
@@ -483,7 +583,7 @@ fn replace_across(
         let to = if end == 0 {
             0
         } else {
-            raw_range(&last, 0..end)?.end
+            raw_range(&atoms(&last), 0..end)?.end
         };
         tail = last.split_off(to).map_err(failed)?;
         survivors(&last, &mut kept)?;
@@ -562,6 +662,39 @@ fn tokens(text: &str) -> Vec<&str> {
 /// The changed regions between two texts, in order, or `None` when they differ by more than
 /// [`MAX_DIFF_COST`] tokens. Myers' O(ND) diff.
 fn diff<'a>(old: &str, new: &'a str) -> Option<Vec<Hunk<'a>>> {
+    // Equal leading and trailing lines need no tokens.
+    let prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = old
+        .bytes()
+        .take(prefix)
+        .rposition(|b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let suffix = old
+        .bytes()
+        .skip(start)
+        .rev()
+        .zip(new.bytes().skip(start).rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let cut = old.len() - suffix;
+    let old_end = old
+        .bytes()
+        .skip(cut)
+        .position(|b| b == b'\n')
+        .map_or(old.len(), |i| cut + i);
+    let new_end = new.len() - (old.len() - old_end);
+    let mut hunks = diff_tokens(old.get(start..old_end)?, new.get(start..new_end)?)?;
+    for hunk in &mut hunks {
+        hunk.range = hunk.range.start + start..hunk.range.end + start;
+    }
+    Some(hunks)
+}
+
+fn diff_tokens<'a>(old: &str, new: &'a str) -> Option<Vec<Hunk<'a>>> {
     let (a, b) = (tokens(old), tokens(new));
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let tail = a
