@@ -293,16 +293,23 @@ impl GrammarCraftApp {
         }
     }
 
-    pub fn set_text_and_check(&mut self) {
+    /// Sends the editor text to the session. A refused edit is undone in the editor (the error
+    /// notice stays), so both keep the same text; a blank editor is left as typed.
+    /// Returns whether the session took the text.
+    pub fn set_text_and_check(&mut self) -> bool {
         if self.session.doc().text() != self.editor_text {
             if !self.run_and_report("doc.set_text", json!({ "text": self.editor_text })) {
-                return;
+                if !self.editor_text.trim().is_empty() {
+                    self.sync_editor_from_session();
+                }
+                return false;
             }
             self.rewrite_proposals.clear();
             self.clarity_tone_view = None;
             self.maybe_run_live_translation();
         }
         self.refresh_check();
+        true
     }
 
     fn maybe_run_live_translation(&mut self) {
@@ -354,6 +361,13 @@ impl GrammarCraftApp {
             Err(_) => {
                 self.last_live_translated = Some(self.editor_text.clone());
             }
+        }
+    }
+
+    /// After a command that failed part way, shows the text the session now holds.
+    pub(crate) fn sync_editor_if_changed(&mut self, before: &str) {
+        if self.session.doc().text() != before {
+            self.sync_editor_from_session();
         }
     }
 
@@ -605,8 +619,9 @@ impl GrammarCraftApp {
         match handle.read_text() {
             Ok(Some(text)) if !text.is_empty() => {
                 self.editor_text = text;
-                self.set_text_and_check();
-                self.status_notice = Some((tr("Loaded text from clipboard").to_owned(), false));
+                if self.set_text_and_check() {
+                    self.status_notice = Some((tr("Loaded text from clipboard").to_owned(), false));
+                }
             }
             Ok(_) => {
                 self.status_notice = Some((tr("Clipboard has no plain text").to_owned(), true));
@@ -624,6 +639,7 @@ impl GrammarCraftApp {
     }
 
     pub fn capture_os_selection(&mut self, ctx: &egui::Context) {
+        let before = self.session.doc().text().to_owned();
         if self.run_and_report("overlay.capture", json!({})) {
             self.selected_issue_id = None;
             self.highlight_span = None;
@@ -640,6 +656,8 @@ impl GrammarCraftApp {
                 None => tr("Captured external selection").to_owned(),
             };
             self.status_notice = Some((notice, false));
+        } else {
+            self.sync_editor_if_changed(&before);
         }
     }
 
@@ -958,9 +976,10 @@ impl GrammarCraftApp {
                         self.editor_text.push(' ');
                     }
                     self.editor_text.push_str(expanded);
-                    self.set_text_and_check();
-                    self.status_notice =
-                        Some((tr_fmt("Inserted `{prefix}`", &[("prefix", prefix)]), false));
+                    if self.set_text_and_check() {
+                        self.status_notice =
+                            Some((tr_fmt("Inserted `{prefix}`", &[("prefix", prefix)]), false));
+                    }
                 }
             }
             Err(err) => {

@@ -520,16 +520,17 @@ impl Session {
         self.replaced.push(current);
     }
 
-    pub(crate) fn commit_full_text(&mut self, candidate: Document) {
+    pub(crate) fn commit_full_text(&mut self, candidate: Document) -> Result<(), CmdError> {
         if candidate == *self.doc {
-            return;
+            return Ok(());
         }
         let mut next = self.snapshot();
         if let Some(word_doc) = next.rich_docx.as_mut() {
-            docx_sync::sync_full_text(Arc::make_mut(word_doc), candidate.text());
+            docx_sync::sync_full_text(Arc::make_mut(word_doc), self.doc.text(), candidate.text())?;
         }
         next.doc = Arc::new(candidate);
         self.commit(next);
+        Ok(())
     }
 
     pub(crate) fn commit_span_replace(
@@ -538,22 +539,21 @@ impl Session {
         start: usize,
         end: usize,
         replacement: &str,
-    ) {
+    ) -> Result<(), CmdError> {
         if candidate == *self.doc {
-            return;
+            return Ok(());
         }
         let mut next = self.snapshot();
         if let Some(word_doc) = next.rich_docx.as_mut() {
-            docx_sync::sync_span_replace(
+            docx_sync::sync_spans(
                 Arc::make_mut(word_doc),
                 self.doc.text(),
-                start,
-                end,
-                replacement,
-            );
+                &[(start, end, replacement)],
+            )?;
         }
         next.doc = Arc::new(candidate);
         self.commit(next);
+        Ok(())
     }
 
     fn undo(&mut self) -> Result<(), CmdError> {

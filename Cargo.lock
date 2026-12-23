@@ -3452,6 +3452,8 @@ name = "grammarcraft"
 version = "0.1.0"
 dependencies = [
  "craft",
+ "craft-docx",
+ "craft-wordmodel",
  "eframe",
  "egui",
  "egui_kittest",

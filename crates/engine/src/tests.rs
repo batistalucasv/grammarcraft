@@ -3152,6 +3152,228 @@ fn translate_live_marks_partial_and_identity_results() {
     assert_eq!(res["translated_text"], "Bom dia.");
 }
 
+/// A session editing `body`, as after `doc.open` on a `.docx`.
+fn rich_session(body: Vec<std::sync::Arc<craft_wordmodel::Block>>) -> Session {
+    let mut word_doc = craft_wordmodel::Document::new();
+    word_doc.body = body;
+    let mut session = Session::new();
+    let text = word_doc.plain_text(craft_wordmodel::StoryRef::Body);
+    std::sync::Arc::make_mut(&mut session.doc)
+        .set_text(&text)
+        .expect("seed text");
+    session.rich_docx = Some(std::sync::Arc::new(word_doc));
+    session
+}
+
+fn bold() -> craft_wordmodel::CharProps {
+    craft_wordmodel::CharProps {
+        bold: Some(true),
+        ..Default::default()
+    }
+}
+
+fn plain_para(text: &str) -> std::sync::Arc<craft_wordmodel::Block> {
+    craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text(
+        text,
+        Default::default(),
+    ))
+}
+
+fn table_of(cells: &[&str]) -> std::sync::Arc<craft_wordmodel::Block> {
+    use craft_wordmodel::table::{Cell, Row, Table};
+    std::sync::Arc::new(craft_wordmodel::Block::Table(Table {
+        props: Default::default(),
+        grid: vec![90.0; cells.len()],
+        rows: vec![Row {
+            props: Default::default(),
+            cells: cells.iter().map(|text| Cell::with_text(text)).collect(),
+            controls: Default::default(),
+        }],
+        controls: Default::default(),
+    }))
+}
+
+fn body_para(session: &Session, index: usize) -> craft_wordmodel::Paragraph {
+    session.rich_docx().expect("rich docx").body[index]
+        .as_para()
+        .expect("paragraph")
+        .clone()
+}
+
+fn set_text(session: &mut Session, text: &str) -> Result<Value, CmdError> {
+    run(session, "doc.set_text", json!({ "text": text }))
+}
+
+#[test]
+fn docx_correction_keeps_the_bookmark_next_to_it() {
+    use craft_wordmodel::{InlineObject, Paragraph, para_block};
+    let mut para = Paragraph::new();
+    para.push_object(
+        InlineObject::BookmarkStart {
+            name: "mark".to_owned(),
+        },
+        &Default::default(),
+    );
+    para.push_text("teh cat sat.", &Default::default());
+    let mut session = rich_session(vec![para_block(para)]);
+    run(&mut session, "review.apply_all", json!({})).expect("apply");
+    let after = body_para(&session, 0);
+    assert!(after.plain_text().starts_with("The") || after.plain_text().starts_with("the"));
+    assert_eq!(after.objects.len(), 1, "bookmark was deleted");
+}
+
+#[test]
+fn docx_typing_in_a_cell_keeps_the_table() {
+    let mut session = rich_session(vec![table_of(&["left", "right"]), plain_para("end")]);
+    set_text(&mut session, "left side\tright\nend").expect("edit cell");
+    let body = &session.rich_docx().expect("rich").body;
+    let table = body[0].as_table().expect("table was destroyed");
+    assert_eq!(table.rows[0].cells.len(), 2);
+    let cell = |i: usize| {
+        table.rows[0].cells[i].blocks[0]
+            .as_para()
+            .map(|p| p.plain_text())
+    };
+    assert_eq!(cell(0).as_deref(), Some("left side"));
+    assert_eq!(cell(1).as_deref(), Some("right"));
+}
+
+#[test]
+fn docx_soft_break_stays_in_its_paragraph() {
+    use craft_wordmodel::{Paragraph, para_block};
+    let soft = para_block(Paragraph::with_text("b\nc", bold()));
+    let mut session = rich_session(vec![plain_para("a"), soft, plain_para("d")]);
+    for text in ["a\nb\nc\nd!", "a\nbee\nc\nd!"] {
+        set_text(&mut session, text).expect("edit");
+        assert_eq!(session.rich_docx().expect("rich").body.len(), 3);
+        let middle = body_para(&session, 1);
+        assert!(middle.text.contains('\n') && middle.text.ends_with('c'));
+        assert!(middle.runs.iter().all(|r| r.props.bold == Some(true)));
+    }
+}
+
+#[test]
+fn docx_cross_cell_edit_is_refused_and_changes_nothing() {
+    let mut session = rich_session(vec![table_of(&["left", "right"]), plain_para("end")]);
+    let text = session.doc().text().to_owned();
+    let rich = session.rich_docx().cloned();
+    for bad in ["leftright\nend", "le\nft\tright\nend", "end"] {
+        set_text(&mut session, bad).expect_err("structural table change");
+        assert_eq!(session.doc().text(), text);
+        assert!(session.rich_docx().cloned() == rich);
+        assert_eq!(session.undo_len(), 0);
+    }
+}
+
+#[test]
+fn docx_distant_edits_keep_what_lies_between_through_save_and_reopen() {
+    use craft_wordmodel::{InlineObject, Paragraph, para_block};
+    let mut para = Paragraph::new();
+    para.push_text("one two ", &Default::default());
+    para.push_object(
+        InlineObject::BookmarkStart {
+            name: "mid".to_owned(),
+        },
+        &Default::default(),
+    );
+    para.push_text("strong", &bold());
+    para.push_text(" three four", &Default::default());
+    let mut session = rich_session(vec![para_block(para), table_of(&["x", "y"])]);
+    set_text(&mut session, "ONE two strong three FOUR\nx\ty").expect("edit");
+
+    let bytes = craft_docx::write(session.rich_docx().expect("rich")).expect("write");
+    let reopened = craft_docx::read(&bytes).expect("read");
+    let first = reopened.body[0].as_para().expect("paragraph");
+    assert_eq!(first.plain_text(), "ONE two strong three FOUR");
+    assert_eq!(first.objects.len(), 1);
+    assert!(
+        first
+            .run_ranges()
+            .any(|(range, props)| props.bold == Some(true) && &first.text[range] == "strong")
+    );
+    assert!(reopened.body.iter().any(|block| block.as_table().is_some()));
+}
+
+#[test]
+fn docx_paragraphs_split_merge_and_keep_objects() {
+    use craft_wordmodel::{InlineObject, Paragraph, para_block};
+    let mut middle = Paragraph::new();
+    middle.push_object(
+        InlineObject::BookmarkStart {
+            name: "gone".to_owned(),
+        },
+        &Default::default(),
+    );
+    middle.push_text("second", &bold());
+    let mut session = rich_session(vec![
+        plain_para("first"),
+        para_block(middle),
+        plain_para("third"),
+    ]);
+    for text in [
+        "first\nthird",
+        "first\nnew line\nthird",
+        "firstnew line\nthird",
+        "first\nnew line\nthird",
+        "third",
+        "",
+    ] {
+        if set_text(&mut session, text).is_ok() {
+            let rich = session.rich_docx().expect("rich");
+            assert_eq!(rich.plain_text(craft_wordmodel::StoryRef::Body), text);
+            let objects: usize = rich
+                .body
+                .iter()
+                .filter_map(|b| b.as_para())
+                .map(|p| p.objects.len())
+                .sum();
+            assert_eq!(objects, 1, "after {text:?}");
+        } else {
+            assert!(text.is_empty(), "refused {text:?}");
+        }
+    }
+}
+
+#[test]
+fn docx_field_text_is_refused_and_an_image_survives_a_correction() {
+    use craft_wordmodel::{InlineObject, Paragraph, para_block};
+    let mut para = Paragraph::new();
+    para.push_object(
+        InlineObject::Image {
+            media: "picture".to_owned(),
+            w: 10.0,
+            h: 10.0,
+            alt: String::new(),
+            float: Default::default(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        },
+        &Default::default(),
+    );
+    para.push_text("teh page ", &Default::default());
+    para.push_object(
+        InlineObject::Field {
+            instr: "PAGE".to_owned(),
+            result: "12".to_owned(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        },
+        &Default::default(),
+    );
+    let mut session = rich_session(vec![para_block(para)]);
+    let rich = session.rich_docx().cloned();
+    for bad in ["teh page 13", "teh page "] {
+        set_text(&mut session, bad).expect_err("field text");
+        assert_eq!(session.doc().text(), "teh page 12");
+        assert!(session.rich_docx().cloned() == rich);
+    }
+    set_text(&mut session, "the page 12").expect("correction");
+    assert_eq!(body_para(&session, 0).objects.len(), 2);
+}
+
 /// Accepts reads but always fails to write back.
 #[derive(Debug)]
 struct RefusingBridge;
@@ -3330,16 +3552,7 @@ fn history_of_a_large_document_drops_the_oldest_steps_first() {
 
 #[test]
 fn every_undoable_part_round_trips_through_undo_and_redo() {
-    let mut session = Session::new();
-    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
-        "I recieve it.",
-    )));
-    run(
-        &mut session,
-        "doc.set_text",
-        json!({"text": "I recieve it."}),
-    )
-    .expect("set");
+    let mut session = rich_session(vec![plain_para("I recieve it.")]);
     let steps = [
         ("doc.set_text", json!({"text": "I recieve teh mail."})),
         (
@@ -3383,12 +3596,10 @@ fn every_undoable_part_round_trips_through_undo_and_redo() {
 
 #[test]
 fn settings_changes_share_a_large_document_instead_of_copying_it() {
-    let mut session = Session::new();
     let text = "word ".repeat(100_000);
-    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
-        &text,
-    )));
-    run(&mut session, "doc.set_text", json!({ "text": text })).expect("set");
+    let mut session = rich_session(vec![plain_para(&text)]);
+    let edited = format!("{text}end");
+    run(&mut session, "doc.set_text", json!({ "text": edited })).expect("set");
     let original = session.snapshot();
     for index in 0..50 {
         run(

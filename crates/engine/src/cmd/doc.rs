@@ -12,7 +12,7 @@ pub(super) fn doc_set_text(session: &mut Session, params: &Value) -> CmdResult {
     let text = p::req_str(params, "text")?;
     let mut candidate = Document::clone(&session.doc);
     let stats = candidate.set_text(text)?;
-    session.commit_full_text(candidate);
+    session.commit_full_text(candidate)?;
     Ok(stats_json(stats))
 }
 
