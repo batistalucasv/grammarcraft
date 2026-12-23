@@ -1372,8 +1372,7 @@ mod tests {
         let amanha_start = text
             .find("amanha")
             .ok_or_else(|| "amanha must exist".to_owned())?;
-        let key = IgnoredIssueKey::new("proof.spelling.pt_accent", amanha_start, "amanha")
-            .map_err(|e| e.to_string())?;
+        let key = IgnoredIssueKey::new("proof.spelling.pt_accent", amanha_start, "amanha");
         ignored.ignore(key).map_err(|e| e.to_string())?;
 
         let guide = StyleGuide::new();

@@ -255,10 +255,10 @@ fn personal_dictionary_validates_terms_and_bounds() {
 fn ignored_issue_set_is_bounded() {
     let mut set = IgnoredIssueSet::new();
     for i in 0..MAX_IGNORED_ISSUES {
-        let key = IgnoredIssueKey::new("rule", i, "word").expect("valid key");
+        let key = IgnoredIssueKey::new("rule", i, "word");
         assert!(set.ignore(key).expect("within MAX_IGNORED_ISSUES"));
     }
-    let extra = IgnoredIssueKey::new("rule", MAX_IGNORED_ISSUES, "word").expect("valid key");
+    let extra = IgnoredIssueKey::new("rule", MAX_IGNORED_ISSUES, "word");
     assert_eq!(
         set.ignore(extra),
         Err(CoreError::TooManyIgnoredIssues {

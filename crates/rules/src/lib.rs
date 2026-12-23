@@ -529,7 +529,7 @@ pub(crate) fn push_raw_finding(
         return Ok(());
     };
     let snippet = span.slice(text).unwrap_or("");
-    if is_suppressed(&finding, snippet, abs_start, personal_dict, ignored)? {
+    if is_suppressed(&finding, snippet, abs_start, personal_dict, ignored) {
         return Ok(());
     }
     issue_list.push(
@@ -551,14 +551,13 @@ fn is_suppressed(
     abs_start: usize,
     personal_dict: &PersonalDictionary,
     ignored: &IgnoredIssueSet,
-) -> CoreResult<bool> {
+) -> bool {
     if (finding.rule_id.starts_with("proof.spelling") || finding.rule_id == "model.gector")
         && personal_dict.contains(snippet)
     {
-        return Ok(true);
+        return true;
     }
-    let key = IgnoredIssueKey::new(finding.rule_id, abs_start, snippet)?;
-    Ok(ignored.is_ignored(&key))
+    ignored.is_ignored(&IgnoredIssueKey::new(finding.rule_id, abs_start, snippet))
 }
 
 fn hash_style_guide(style_guide: &StyleGuide) -> u64 {
