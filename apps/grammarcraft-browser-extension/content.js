@@ -88,9 +88,18 @@
   let toastTimer = null;
 
   let currentIssues = [];
+  let pendingWrite = null; // { el, abort } while a correction is being written
+  // Editors that own their model apply input after the command returns.
+  const WRITE_POLL_MS = 16;
+  const WRITE_POLLS = 25; // about 400 ms
+  const STABLE_POLLS = 5;
+  const USER_INPUT_TYPE_RE = /^(insertReplacementText|insertFromDrop|insertFromPaste|insertCompositionText|history|deleteByCut|deleteByDrag)/;
   let dismissedKeys = new Set();
   let sessionDictionaryWords = new Set();
-  let prevParagraphs = null;
+  let lastCheck = null; // { text, ok } for the last check that ended, good or bad
+  let dismissedIssues = []; // anchored like the issues, so they follow the text
+  const CHECK_TIMEOUT_MS = 20000;
+  const CHECK_FAILED_MESSAGE = "Não foi possível verificar o texto.";
   let isTyping = false;
   let analysisSeq = 0;
   let lastPasteAt = 0;
@@ -282,6 +291,26 @@
       background: var(--gc-err-hover);
       border-color: transparent;
       box-shadow: 0 6px 16px rgba(225, 29, 72, 0.42), 0 0 0 2px rgba(225, 29, 72, 0.22);
+    }
+
+    .gc-pill.gc-pill-failed {
+      border: 2px solid #b45309;
+      color: #b45309;
+    }
+
+    .gc-root.gc-dark .gc-pill.gc-pill-failed {
+      border-color: #fbbf24;
+      color: #fbbf24;
+    }
+
+    .gc-failed-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--gc-border-strong);
+      border-radius: 10px;
     }
 
     .gc-pill.gc-pill-busy {
@@ -1045,6 +1074,8 @@
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5.4A5.2 5.2 0 1 0 13 9.2H8.4"/><path d="M9.6 10.2l1.6 1.6 3-3.2"/></svg>';
   const SVG_CHECK =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.8"/></svg>';
+  const SVG_ALERT =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l6.2 11.3H1.8z"/><path d="M8 6.4v3.2M8 11.6v.1"/></svg>';
   const SVG_BOOK_PLUS =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h5.2a2 2 0 0 1 2 2v7.5H4.5A1.5 1.5 0 0 1 3 11.5v-8z"/><path d="M11.5 6.5h3M13 5v3"/></svg>';
   const SVG_DISMISS =
@@ -1071,6 +1102,60 @@
     } catch (_err) {
       return Promise.resolve(null);
     }
+  }
+
+  // The overlay answers the user only, never events made by a page script.
+  function onUser(target, type, handler) {
+    target.addEventListener(type, (event) => {
+      if (event.isTrusted) {
+        handler(event);
+      }
+    });
+  }
+
+  // A rejected, missing or late reply is a failed check.
+  async function requestCheck(msg) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, CHECK_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([sendMsg(msg), late]);
+    } catch (_err) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function recordCheck(text, ok) {
+    if (!ok && (!lastCheck || lastCheck.ok)) {
+      showFloatingToast(CHECK_FAILED_MESSAGE, 6000);
+    }
+    lastCheck = { text, ok };
+  }
+
+  // "ok" or "failed" only for exactly this text; anything else has not been checked.
+  function checkStatus(text) {
+    if (!lastCheck || lastCheck.text !== text) {
+      return "pending";
+    }
+    return lastCheck.ok ? "ok" : "failed";
+  }
+
+  function createFailureCard(onRetry) {
+    const card = document.createElement("div");
+    card.className = "gc-failed-card";
+    const message = document.createElement("div");
+    message.textContent = CHECK_FAILED_MESSAGE;
+    card.appendChild(message);
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "gc-btn-rewrite";
+    retry.textContent = "Tentar de novo";
+    onUser(retry, "click", onRetry);
+    card.appendChild(retry);
+    return card;
   }
 
   const ELIGIBLE_INPUT_TYPES = new Set(["text", "email", "url"]);
@@ -1150,7 +1235,13 @@
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
       return el.value || "";
     }
-    return (el.innerText || el.textContent || "").replace(/\u00a0/g, " ");
+    return readRichText(el).text;
+  }
+
+  function readRichText(el) {
+    return TextUtils.textModel(el, (node) =>
+      window.getComputedStyle ? window.getComputedStyle(node) : null
+    );
   }
 
   function utf8ByteToCharIndex(text, byteIndex) {
@@ -1176,80 +1267,54 @@
     return `${before}${replacement}${after}`;
   }
 
-  // Maps a character span [charStart, charEnd] across ALL text nodes of a contenteditable root.
-  function buildContentEditableRange(root, text, charStart, charEnd) {
-    if (!root || charStart >= charEnd || charStart < 0) {
-      return null;
-    }
-    const needle = text.slice(charStart, charEnd);
-    if (!needle) {
-      return null;
-    }
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const segments = [];
-    let flat = "";
-    let node;
-    while ((node = walker.nextNode())) {
-      const raw = (node.nodeValue || "").replace(/\u00a0/g, " ");
-      if (!raw.length) {
-        continue;
-      }
-      segments.push({ node, start: flat.length, end: flat.length + raw.length });
-      flat += raw;
-    }
-    if (!segments.length) {
-      return null;
-    }
-
-    // Prefer exact position match if text matches directly; otherwise find nearest occurrence of needle.
-    let matchStart = -1;
-    if (flat.slice(charStart, charEnd) === needle) {
-      matchStart = charStart;
-    } else {
-      const searchFrom = Math.max(0, charStart - 24);
-      const idx = flat.indexOf(needle, searchFrom);
-      if (idx !== -1 && Math.abs(idx - charStart) <= 64) {
-        matchStart = idx;
-      } else {
-        const firstIdx = flat.indexOf(needle);
-        if (firstIdx !== -1) {
-          matchStart = firstIdx;
-        }
-      }
-    }
-    if (matchStart === -1) {
-      return null;
-    }
-    const matchEnd = matchStart + needle.length;
-
-    let startNode = null;
-    let startOffset = 0;
-    let endNode = null;
-    let endOffset = 0;
-
-    for (const seg of segments) {
-      if (!startNode && matchStart >= seg.start && matchStart < seg.end) {
-        startNode = seg.node;
-        startOffset = matchStart - seg.start;
-      }
-      if (matchEnd > seg.start && matchEnd <= seg.end) {
-        endNode = seg.node;
-        endOffset = matchEnd - seg.start;
-        break;
-      }
-    }
-    if (!startNode || !endNode) {
+  function rangeFor(model, start, end) {
+    const at = TextUtils.locateSpan(model, start, end);
+    if (!at) {
       return null;
     }
     try {
       const range = document.createRange();
-      range.setStart(startNode, startOffset);
-      range.setEnd(endNode, endOffset);
+      range.setStart(at.startNode, at.startOffset);
+      range.setEnd(at.endNode, at.endOffset);
       return range;
     } catch (_err) {
       return null;
     }
+  }
+
+  // Ties an issue to the exact text and UTF-16 offsets it is valid for.
+  function anchorIssue(issue, snapshot, start, end) {
+    return {
+      ...issue,
+      start: TextUtils.charIndexToUtf8Byte(snapshot, start),
+      end: TextUtils.charIndexToUtf8Byte(snapshot, end),
+      at: { snapshot, start, end, expected: snapshot.slice(start, end) },
+    };
+  }
+
+  function anchorReported(issue, snapshot) {
+    return anchorIssue(
+      issue,
+      snapshot,
+      utf8ByteToCharIndex(snapshot, issue.start),
+      utf8ByteToCharIndex(snapshot, issue.end)
+    );
+  }
+
+  // Keeps only the issues whose place is provably unaffected by the change to `text`.
+  function rebaseIssues(issues, text) {
+    const kept = [];
+    for (const issue of issues) {
+      const at = issue.at;
+      if (!at) {
+        continue;
+      }
+      const start = TextUtils.rebaseOffset(at.snapshot, text, at.start, at.end);
+      if (start !== null) {
+        kept.push(anchorIssue(issue, text, start, start + at.end - at.start));
+      }
+    }
+    return kept;
   }
 
   function setInputOrTextareaValue(el, nextText, caretPos = null) {
@@ -1274,89 +1339,284 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function runProgrammaticEdit(fn) {
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // A word left selected by a write that did not happen would be replaced by the next key.
+  function releaseSelection() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && !sel.isCollapsed && typeof sel.collapseToEnd === "function") {
+      sel.collapseToEnd();
+    }
+  }
+
+  function abortWrite(why) {
+    if (pendingWrite && !pendingWrite.abort) {
+      releaseSelection();
+      pendingWrite.abort = why;
+    }
+  }
+
+  function selectionHolds(sel, expected) {
+    const flat = (text) => text.replace(/[\u00a0\r\n]/g, " ");
+    return sel.rangeCount > 0 && flat(String(sel.getRangeAt(0))) === flat(expected);
+  }
+
+  function announceInput(el, range, text) {
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      inputType: text ? "insertText" : "deleteContentBackward",
+      data: text || null,
+    };
+    if (typeof StaticRange === "function") {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      init.targetRanges = [
+        new StaticRange({ startContainer, startOffset, endContainer, endOffset }),
+      ];
+    }
+    return el.dispatchEvent(new InputEvent("beforeinput", init)) === false;
+  }
+
+  // Waits, within a bound, for the editor to show the result of the one write made.
+  async function awaitWrite(el, before, wanted, op) {
+    let last = before;
+    let stable = 0;
+    for (let poll = 0; ; poll += 1) {
+      if (!el.isConnected) {
+        return "interrupted";
+      }
+      const actual = getElementText(el);
+      if (actual === wanted) {
+        return "";
+      }
+      if (op.abort) {
+        return "interrupted";
+      }
+      stable = actual === last ? stable + 1 : 0;
+      last = actual;
+      if (poll >= WRITE_POLLS || (actual !== before && stable >= STABLE_POLLS)) {
+        return actual === before ? "rejected" : "unexpected";
+      }
+      await pause(WRITE_POLL_MS);
+    }
+  }
+
+  // Selects exactly the edit's range in a rich editor and types over it. Never writes twice.
+  async function writeRichEdit(el, edit, op) {
+    el.focus();
+    const model = readRichText(el);
+    if (!TextUtils.editMatches(model.text, edit)) {
+      return "changed";
+    }
+    const range = /[\r\n]/.test(edit.replacement) ? null : rangeFor(model, edit.start, edit.end);
+    const sel = window.getSelection();
+    if (!range || !sel || !document.execCommand) {
+      return "unmappable";
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    if (!selectionHolds(sel, edit.expected)) {
+      return "unmappable";
+    }
+    // The browser reports the selection later, and a key pressed meanwhile would replace the
+    // word. Tell the editor now and write in this same task.
+    document.dispatchEvent(new Event("selectionchange"));
+    if (getElementText(el) !== model.text) {
+      return "changed";
+    }
+    if (!selectionHolds(sel, edit.expected)) {
+      return "unmappable";
+    }
+    // Editors that own their model act on `beforeinput`, which execCommand may not send.
+    // Offer it first; type natively only if nobody claimed it, so there is one write.
+    const claimed = announceInput(el, range, edit.replacement);
+    if (!claimed && getElementText(el) === model.text) {
+      if (edit.replacement) {
+        document.execCommand("insertText", false, edit.replacement);
+      } else {
+        document.execCommand("delete", false);
+      }
+    }
+    const wanted =
+      model.text.slice(0, edit.start) +
+      edit.replacement.replace(/\u00a0/g, " ") +
+      model.text.slice(edit.end);
+    return awaitWrite(el, model.text, wanted, op);
+  }
+
+  // The only write path into a page field. `edits` carry UTF-16 offsets into `snapshot`
+  // plus the text expected there; anything that cannot be proven is refused.
+  async function applyEdits(el, snapshot, edits, op) {
+    const ordered = [];
+    for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+      if (!ordered.length || edit.end <= ordered[ordered.length - 1].start) {
+        ordered.push(edit);
+      }
+    }
+    const result = { ok: false, reason: "changed", total: ordered.length, done: [], text: snapshot };
+    if (
+      !el ||
+      !el.isConnected ||
+      !ordered.length ||
+      getElementText(el) !== snapshot ||
+      !ordered.every((edit) => TextUtils.editMatches(snapshot, edit))
+    ) {
+      return result;
+    }
+    const splice = (text, edit) =>
+      text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+
     isApplyingProgrammaticEdit = true;
     try {
-      return fn();
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const updated = ordered.reduce(splice, snapshot);
+        if (el.readOnly || el.disabled) {
+          return { ...result, reason: "rejected" };
+        }
+        if (el.maxLength >= 0 && updated.length > el.maxLength) {
+          return { ...result, reason: "rejected" };
+        }
+        typeIntoField(el, snapshot, updated, ordered);
+        if (el.value !== updated) {
+          return { ...result, reason: "unexpected" };
+        }
+        return { ...result, ok: true, reason: "", done: ordered, text: updated };
+      }
+
+      for (const edit of ordered) {
+        if (result.done.length) {
+          await pause(WRITE_POLL_MS); // Let the editor settle; nothing is selected by us here.
+        }
+        const gone = op.abort || !el.isConnected || activeElement !== el;
+        const reason = gone ? "interrupted" : await writeRichEdit(el, edit, op);
+        if (reason) {
+          if (reason !== "interrupted") {
+            releaseSelection();
+          }
+          return { ...result, reason };
+        }
+        result.done.push(edit);
+        result.text = splice(result.text, edit);
+      }
+      return { ...result, ok: true, reason: "" };
     } finally {
       isApplyingProgrammaticEdit = false;
     }
   }
 
+  const REFUSAL_MESSAGES = {
+    changed: "O texto mudou. Verificando de novo…",
+    unmappable: "Não dá para aplicar neste trecho com segurança.",
+    rejected: "O editor não aceitou a alteração.",
+    unexpected: "O editor alterou o texto de forma inesperada. Confira (Ctrl+Z desfaz).",
+    interrupted: "Aplicação interrompida. Confira o texto.",
+  };
+
+  function reportRefusal(el, snapshot, result) {
+    // "Nothing changed" is only said when the field still holds the analyzed text.
+    let prefix = el && el.isConnected && getElementText(el) === snapshot ? "Nada foi alterado. " : "";
+    if (result.total > 1) {
+      prefix = `Aplicadas ${result.done.length} de ${result.total} correções. `;
+    }
+    showFloatingToast(prefix + REFUSAL_MESSAGES[result.reason], 6000);
+  }
+
+  // Writes, then retires every offset the write (or the refusal) made stale.
+  async function commitEdits(el, snapshot, edits) {
+    if (pendingWrite) {
+      showFloatingToast("Aguarde a correção anterior terminar.");
+      return { ok: false, reason: "busy" };
+    }
+    const op = { el, abort: "" };
+    pendingWrite = op;
+    // Nothing analyzed before or during the write may be applied.
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    lastCheck = null;
+    analysisSeq += 1;
+    isAnalyzing = false;
+    clearUnderlinesWhileTyping();
+    let result;
+    try {
+      result = await applyEdits(el, snapshot, edits, op);
+    } finally {
+      pendingWrite = null;
+    }
+    if (!result.ok) {
+      reportRefusal(el, snapshot, result);
+    }
+    if (activeElement !== el) {
+      return result; // The issues on screen now belong to another field.
+    }
+    if (result.ok && !op.abort) {
+      // `done` is ordered last to first, so each shift leaves the earlier offsets intact.
+      for (const edit of result.done) {
+        const shift = edit.replacement.length - (edit.end - edit.start);
+        currentIssues = currentIssues
+          .filter((i) => i.at && (i.at.end <= edit.start || i.at.start >= edit.end))
+          .map((i) =>
+            i.at.start >= edit.end
+              ? { ...i, at: { ...i.at, start: i.at.start + shift, end: i.at.end + shift } }
+              : i
+          );
+      }
+      currentIssues = currentIssues.map((i) => anchorIssue(i, result.text, i.at.start, i.at.end));
+    } else {
+      currentIssues = [];
+    }
+    popoverIssues = currentIssues;
+    renderUnderlines();
+    renderPill();
+    // While the user types, their own debounce will run the next analysis.
+    scheduleAnalyze(FOCUS_SETTLE_MS);
+    return result;
+  }
+
+  function issueEdit(issue, replacement) {
+    const at = issue.at || {};
+    return { start: at.start, end: at.end, expected: at.expected, replacement };
+  }
+
   function replaceSingleIssue(el, issue, replacement) {
-    return runProgrammaticEdit(() => {
-      const text = getElementText(el);
-      const charStart = utf8ByteToCharIndex(text, issue.start);
-      const charEnd = utf8ByteToCharIndex(text, issue.end);
-
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-        setInputOrTextareaValue(el, updated, charStart + replacement.length);
-        return;
-      }
-
-      // Surgical Range edit preserves formatting, mentions, emojis, and undo history in Lexical/Slate/Gmail.
-      el.focus();
-      const range = buildContentEditableRange(el, text, charStart, charEnd);
-      const sel = window.getSelection();
-      if (range && sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
-          return;
-        }
-      }
-
-      const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-      if (sel) {
-        sel.selectAllChildren(el);
-        if (document.execCommand && document.execCommand("insertText", false, updated)) {
-          return;
-        }
-      }
-      el.innerText = updated;
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          inputType: "insertText",
-          data: updated,
-        })
-      );
-    });
+    return commitEdits(el, issue.at && issue.at.snapshot, [issueEdit(issue, replacement)]);
   }
 
   function applyAllFixesInElement(el, issues) {
-    return runProgrammaticEdit(() => {
-      const sorted = [...issues]
-        .filter((i) => Array.isArray(i.replacements) && i.replacements.length > 0)
-        .sort((a, b) => b.start - a.start);
-      let lastStart = Infinity;
-      const actionable = [];
-      for (const issue of sorted) {
-        if (issue.end > lastStart) {
-          continue;
-        }
-        actionable.push(issue);
-        lastStart = issue.start;
-      }
-      if (!actionable.length) {
-        return;
-      }
+    const actionable = issues.filter(
+      (i) => Array.isArray(i.replacements) && i.replacements.length > 0
+    );
+    if (!actionable.length) {
+      return;
+    }
+    const snapshot = actionable[0].at && actionable[0].at.snapshot;
+    commitEdits(
+      el,
+      snapshot,
+      actionable.map((i) => issueEdit(i, i.replacements[0]))
+    );
+  }
 
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        let updated = getElementText(el);
-        for (const issue of actionable) {
-          updated = applyUtf8ByteReplacement(updated, issue.start, issue.end, issue.replacements[0]);
-        }
-        setInputOrTextareaValue(el, updated);
-        return;
-      }
-
-      // Apply in reverse offset order surgically so earlier ranges stay valid.
-      for (const issue of actionable) {
-        replaceSingleIssue(el, issue, issue.replacements[0]);
-      }
-    });
+  // Types the change as one native edit, so the field's own undo reverts it.
+  function typeIntoField(el, before, updated, ordered) {
+    const start = ordered[ordered.length - 1].start;
+    const end = ordered[0].end;
+    const inserted = updated.slice(start, updated.length - (before.length - end));
+    let selected = false;
+    try {
+      el.focus();
+      el.setSelectionRange(start, end);
+      selected = true;
+    } catch (_err) {
+      // Some input types (e.g. email) have no selection API.
+    }
+    if (!selected || !document.execCommand) {
+      const single = ordered.length === 1;
+      setInputOrTextareaValue(el, updated, single ? start + inserted.length : null);
+      return;
+    }
+    document.execCommand(inserted ? "insertText" : "delete", false, inserted);
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function isNonTypingKeyEvent(event) {
@@ -1387,14 +1647,8 @@
     if (!text || !issue) {
       return "";
     }
-    if (
-      typeof issue.char_start === "number" &&
-      typeof issue.char_end === "number" &&
-      issue.char_start >= 0 &&
-      issue.char_end > issue.char_start &&
-      issue.char_end <= text.length
-    ) {
-      return text.slice(issue.char_start, issue.char_end).trim();
+    if (issue.at) {
+      return issue.at.expected.trim();
     }
     if (
       typeof issue.start === "number" &&
@@ -1450,23 +1704,31 @@
     if (!normalized) {
       return;
     }
-    sessionDictionaryWords.add(normalized);
-    currentIssues = currentIssues.filter((item) => {
-      const itemSnippet = getIssueSnippet(textForFiltering, item).toLowerCase();
-      return itemSnippet !== normalized;
-    });
-    popoverIssues = currentIssues;
     closePopover();
+    const reply = await sendMsg({
+      type: "addDictionaryWord",
+      action: "addDictionaryWord",
+      word: clean,
+    }).catch(() => null);
+    if (!reply || !reply.ok) {
+      showFloatingToast(
+        reply && reply.full
+          ? `Dicionário pessoal cheio: "${clean}" não foi adicionada.`
+          : `Não foi possível adicionar "${clean}" ao dicionário.`,
+        6000
+      );
+      return;
+    }
+    sessionDictionaryWords.add(normalized);
+    const text =
+      !isGoogleDocsMode && activeElement ? getElementText(activeElement) : textForFiltering;
+    currentIssues = filterIssuesAgainstSessionDict(currentIssues, text);
+    popoverIssues = currentIssues;
     if (!isGoogleDocsMode) {
       renderUnderlines();
     }
     renderPill();
     showFloatingToast(`"${clean}" adicionada ao dicionário`);
-    await sendMsg({
-      type: "addDictionaryWord",
-      action: "addDictionaryWord",
-      word: clean,
-    });
   }
 
   function extractRewriteTargetFromElement(el) {
@@ -1481,8 +1743,8 @@
     let anchorChar = fullText.length;
     if (popoverIssues && popoverIssues.length === 1) {
       const issue = popoverIssues[0];
-      if (typeof issue.char_start === "number") {
-        anchorChar = Math.max(0, Math.min(fullText.length, issue.char_start));
+      if (issue.at) {
+        anchorChar = Math.min(fullText.length, issue.at.start);
       } else if (typeof issue.start === "number") {
         anchorChar = utf8ByteToCharIndex(fullText, issue.start);
       }
@@ -1499,87 +1761,22 @@
     return { text: fullText.slice(tailStart), baseCharOffset: tailStart };
   }
 
-  function applyRewriteProposalInElement(el, baseText, proposal, baseCharOffset = 0) {
+  async function applyRewriteProposalInElement(el, snapshot, baseText, proposal, baseCharOffset = 0) {
     if (!el || !proposal || typeof proposal.rewritten !== "string") {
       return false;
     }
-    const currentText = getElementText(el);
-    let charStart =
-      typeof proposal.char_start === "number" ? proposal.char_start + baseCharOffset : -1;
-    let charEnd =
-      typeof proposal.char_end === "number" ? proposal.char_end + baseCharOffset : -1;
-
-    if (
-      (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) &&
+    // Proposal byte offsets are relative to the text that was sent for rewriting.
+    const hasSpan =
       typeof proposal.start === "number" &&
       typeof proposal.end === "number" &&
-      proposal.end > proposal.start
-    ) {
-      const localStart = utf8ByteToCharIndex(baseText, proposal.start);
-      const localEnd = utf8ByteToCharIndex(baseText, proposal.end);
-      charStart = localStart + baseCharOffset;
-      charEnd = localEnd + baseCharOffset;
-    }
-
-    if (
-      proposal.original &&
-      (charStart < 0 ||
-        charEnd <= charStart ||
-        charEnd > currentText.length ||
-        currentText.slice(charStart, charEnd) !== proposal.original)
-    ) {
-      const searchFrom = Math.max(0, (charStart >= 0 ? charStart : baseCharOffset) - 32);
-      let idx = currentText.indexOf(proposal.original, searchFrom);
-      if (idx === -1) {
-        idx = currentText.indexOf(proposal.original);
-      }
-      if (idx !== -1) {
-        charStart = idx;
-        charEnd = idx + proposal.original.length;
-      }
-    }
-
-    if (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) {
-      return false;
-    }
-
-    const replacement = proposal.rewritten;
-    return runProgrammaticEdit(() => {
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const updated =
-          currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
-        setInputOrTextareaValue(el, updated, charStart + replacement.length);
-        return true;
-      }
-
-      el.focus();
-      const range = buildContentEditableRange(el, currentText, charStart, charEnd);
-      const sel = window.getSelection();
-      if (range && sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
-          return true;
-        }
-      }
-      const updated =
-        currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
-      if (sel) {
-        sel.selectAllChildren(el);
-        if (document.execCommand && document.execCommand("insertText", false, updated)) {
-          return true;
-        }
-      }
-      el.innerText = updated;
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          inputType: "insertText",
-          data: updated,
-        })
-      );
-      return true;
-    });
+      String(snapshot).slice(baseCharOffset, baseCharOffset + baseText.length) === baseText;
+    const edit = {
+      start: hasSpan ? baseCharOffset + utf8ByteToCharIndex(baseText, proposal.start) : -1,
+      end: hasSpan ? baseCharOffset + utf8ByteToCharIndex(baseText, proposal.end) : -1,
+      expected: proposal.original,
+      replacement: proposal.rewritten,
+    };
+    return (await commitEdits(el, snapshot, [edit])).ok;
   }
 
   async function requestSentenceRewrite(targetText, baseCharOffset = 0) {
@@ -1597,6 +1794,7 @@
       return;
     }
     const reqSeq = analysisSeq;
+    const snapshot = activeElement ? getElementText(activeElement) : "";
     rewriteState = {
       status: "loading",
       proposals: [],
@@ -1628,6 +1826,7 @@
       rewriteState = {
         status: "done",
         proposals,
+        snapshot,
         baseText: clean,
         baseCharOffset,
         message: proposals.length === 0 ? "Frase já está clara e concisa!" : "",
@@ -1721,7 +1920,7 @@
       applyBtn.type = "button";
       applyBtn.className = "gc-btn-primary";
       applyBtn.textContent = "Aplicar";
-      applyBtn.addEventListener("click", () => {
+      onUser(applyBtn, "click", () => {
         onApplyProposal(proposal, rewriteState.baseText, rewriteState.baseCharOffset);
       });
       actions.appendChild(applyBtn);
@@ -1770,7 +1969,7 @@
       return;
     }
     hostEl = document.createElement("grammarcraft-overlay");
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    shadowRoot = hostEl.attachShadow({ mode: "closed" });
 
     const styleEl = document.createElement("style");
     styleEl.textContent = SHADOW_STYLES;
@@ -1791,11 +1990,11 @@
     pillEl.setAttribute("aria-label", "GrammarCraft");
     pillEl.hidden = true;
     // Prevent focus theft when clicking the badge inside chat/rich editors.
-    pillEl.addEventListener("mousedown", (ev) => {
+    onUser(pillEl, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    pillEl.addEventListener("click", (ev) => {
+    onUser(pillEl, "click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       if (!popoverEl) {
@@ -1814,14 +2013,14 @@
     popoverEl.setAttribute("role", "dialog");
     popoverEl.setAttribute("aria-label", "Sugestões do GrammarCraft");
     popoverEl.hidden = true;
-    popoverEl.addEventListener("mousedown", (ev) => {
+    onUser(popoverEl, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    popoverEl.addEventListener("mouseenter", () => {
+    onUser(popoverEl, "mouseenter", () => {
       clearTimeout(hoverCloseTimer);
     });
-    popoverEl.addEventListener("mouseleave", () => {
+    onUser(popoverEl, "mouseleave", () => {
       if (popoverMode === "issue") {
         scheduleHoverClose();
       }
@@ -2024,22 +2223,22 @@
     mark.style.width = `${Math.round(r.width)}px`;
     mark.style.height = `${Math.round(r.height)}px`;
 
-    mark.addEventListener("mousedown", (ev) => {
+    onUser(mark, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    mark.addEventListener("mouseenter", () => {
+    onUser(mark, "mouseenter", () => {
       clearTimeout(hoverCloseTimer);
       clearTimeout(hoverOpenTimer);
       hoverOpenTimer = setTimeout(() => {
         openPopover([issue], mark.getBoundingClientRect(), "issue");
       }, HOVER_OPEN_DELAY_MS);
     });
-    mark.addEventListener("mouseleave", () => {
+    onUser(mark, "mouseleave", () => {
       clearTimeout(hoverOpenTimer);
       scheduleHoverClose();
     });
-    mark.addEventListener("click", (ev) => {
+    onUser(mark, "click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       clearTimeout(hoverOpenTimer);
@@ -2075,12 +2274,13 @@
     underlineLayerEl.style.height = `${Math.round(rect.height)}px`;
     underlineLayerEl.hidden = false;
 
-    const text = getElementText(activeElement);
-    if (activeElement.isContentEditable) {
-      for (const issue of currentIssues.slice(0, 16)) {
-        const cStart = utf8ByteToCharIndex(text, issue.start);
-        const cEnd = utf8ByteToCharIndex(text, issue.end);
-        const range = buildContentEditableRange(activeElement, text, cStart, cEnd);
+    const model = activeElement.isContentEditable ? readRichText(activeElement) : null;
+    const text = model ? model.text : getElementText(activeElement);
+    // Offsets from an older text would underline the wrong words.
+    const current = currentIssues.filter((i) => i.at && i.at.snapshot === text).slice(0, 16);
+    if (model) {
+      for (const issue of current) {
+        const range = rangeFor(model, issue.at.start, issue.at.end);
         if (!range) {
           continue;
         }
@@ -2136,9 +2336,9 @@
 
     const textNode = mirror.firstChild;
     if (textNode) {
-      for (const issue of currentIssues.slice(0, 16)) {
-        const cStart = utf8ByteToCharIndex(text, issue.start);
-        const cEnd = utf8ByteToCharIndex(text, issue.end);
+      for (const issue of current) {
+        const cStart = issue.at.start;
+        const cEnd = issue.at.end;
         if (cStart >= cEnd || cEnd > text.length) {
           continue;
         }
@@ -2179,8 +2379,11 @@
       return;
     }
     const count = currentIssues.length;
+    const status = checkStatus(getElementText(activeElement));
+    const failed = !isTyping && !isAnalyzing && status === "failed";
     pillEl.classList.toggle("gc-pill-typing", isTyping);
-    pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+    pillEl.classList.toggle("gc-pill-failed", failed);
+    pillEl.classList.toggle("gc-pill-issues", !isTyping && !failed && count > 0);
     pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
     pillEl.innerHTML = "";
 
@@ -2188,18 +2391,22 @@
       // Calm, steady indicator while typing: never flash red counts or a busy spinner mid-word.
       renderTypingDots(pillEl);
       pillEl.title = "GrammarCraft: aguardando pausa na digitação…";
-    } else if (isAnalyzing && count === 0) {
+    } else if (failed) {
+      pillEl.innerHTML = SVG_ALERT;
+      pillEl.title = `GrammarCraft: ${CHECK_FAILED_MESSAGE} Clique para tentar de novo.`;
+    } else if (count > 0) {
+      pillEl.textContent = count > 99 ? "99+" : String(count);
+      pillEl.title = `GrammarCraft: ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
+    } else if (!isAnalyzing && status === "ok") {
+      pillEl.innerHTML = SVG_BRAND_MARK;
+      pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
+    } else {
       const spin = document.createElement("span");
       spin.className = "gc-spinner";
       pillEl.appendChild(spin);
       pillEl.title = "GrammarCraft: analisando…";
-    } else if (count > 0) {
-      pillEl.textContent = count > 99 ? "99+" : String(count);
-      pillEl.title = `GrammarCraft: ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
-    } else {
-      pillEl.innerHTML = SVG_BRAND_MARK;
-      pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
     }
+    pillEl.setAttribute("aria-label", pillEl.title);
     positionUi();
   }
 
@@ -2262,7 +2469,7 @@
         if (buttonTitle) {
           btn.title = buttonTitle;
         }
-        btn.addEventListener("click", () => onApply(rep));
+        onUser(btn, "click", () => onApply(rep));
         row.appendChild(btn);
       });
     }
@@ -2279,7 +2486,7 @@
     lbl.textContent = "+ Dicionário";
     dictBtn.appendChild(lbl);
     dictBtn.title = `Adicionar "${snippet}" ao dicionário pessoal`;
-    dictBtn.addEventListener("click", onAdd);
+    onUser(dictBtn, "click", onAdd);
     return dictBtn;
   }
 
@@ -2291,7 +2498,7 @@
     const lbl = document.createElement("span");
     lbl.textContent = "Ignorar";
     dismissBtn.appendChild(lbl);
-    dismissBtn.addEventListener("click", onDismiss);
+    onUser(dismissBtn, "click", onDismiss);
     return dismissBtn;
   }
 
@@ -2329,29 +2536,23 @@
       if (!activeElement) {
         return;
       }
-      const applied = applyRewriteProposalInElement(
+      const pending = applyRewriteProposalInElement(
         activeElement,
+        rewriteState.snapshot,
         baseText,
         proposal,
         baseCharOffset
       );
-      if (applied) {
-        showFloatingToast("Frase melhorada aplicada");
-        closePopover();
-        scheduleAnalyze(FOCUS_SETTLE_MS);
-      } else {
-        copyTextToClipboard(proposal.rewritten).then((copied) => {
-          showFloatingToast(
-            copied
-              ? "Frase melhorada copiada — pressione Ctrl+V"
-              : "Não foi possível aplicar a reescrita."
-          );
-        });
-      }
+      closePopover();
+      pending.then((applied) => {
+        if (applied) {
+          showFloatingToast("Frase melhorada aplicada");
+        }
+      });
     };
 
     const dismissIssue = (issue) => {
-      dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
+      dismissedIssues.push(issue);
       currentIssues = currentIssues.filter(
         (item) =>
           `${item.rule_id}:${item.start}:${item.end}` !==
@@ -2391,7 +2592,7 @@
       closeBtn.title = "Fechar";
       closeBtn.setAttribute("aria-label", "Fechar");
       closeBtn.innerHTML = SVG_CLOSE;
-      closeBtn.addEventListener("click", () => closePopover());
+      onUser(closeBtn, "click", () => closePopover());
       head.appendChild(closeBtn);
       body.appendChild(head);
 
@@ -2405,7 +2606,6 @@
           }
           replaceSingleIssue(activeElement, issue, rep);
           closePopover();
-          scheduleAnalyze(FOCUS_SETTLE_MS);
         },
         "Aplicar correção"
       );
@@ -2442,7 +2642,7 @@
         rewriteBtn.disabled = rewriteState.status === "loading";
         rewriteBtn.textContent =
           rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-        rewriteBtn.addEventListener("click", () => {
+        onUser(rewriteBtn, "click", () => {
           if (!activeElement) {
             return;
           }
@@ -2491,13 +2691,12 @@
       fixAll.type = "button";
       fixAll.className = "gc-btn-fixall";
       fixAll.textContent = "Corrigir tudo";
-      fixAll.addEventListener("click", () => {
+      onUser(fixAll, "click", () => {
         if (!activeElement) {
           return;
         }
         applyAllFixesInElement(activeElement, currentIssues);
         closePopover();
-        scheduleAnalyze(FOCUS_SETTLE_MS);
       });
       headerActions.appendChild(fixAll);
     }
@@ -2510,12 +2709,13 @@
       pauseBtn.title = `Pausar GrammarCraft em ${host}`;
       pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
       pauseBtn.innerHTML = SVG_PAUSE;
-      pauseBtn.addEventListener("click", async () => {
+      onUser(pauseBtn, "click", async () => {
         const res = await sendMsg({ type: "toggleHostDisabled", host });
         if (res && res.ok) {
           isHostDisabled = Boolean(res.disabled);
           if (isHostDisabled) {
             currentIssues = [];
+            lastCheck = null;
             hideAllOverlay();
           }
         }
@@ -2529,7 +2729,7 @@
     closeBtn.title = "Fechar";
     closeBtn.setAttribute("aria-label", "Fechar");
     closeBtn.innerHTML = SVG_CLOSE;
-    closeBtn.addEventListener("click", () => closePopover());
+    onUser(closeBtn, "click", () => closePopover());
     headerActions.appendChild(closeBtn);
 
     header.appendChild(headerActions);
@@ -2538,7 +2738,24 @@
     const body = document.createElement("div");
     body.className = "gc-popover-body";
 
-    if (!popoverIssues.length) {
+    const status = checkStatus(fieldText);
+    if (status === "failed") {
+      body.appendChild(
+        createFailureCard(() => {
+          lastCheck = null;
+          closePopover();
+          scheduleAnalyze(0);
+          renderPill();
+        })
+      );
+    }
+
+    if (!popoverIssues.length && status === "pending") {
+      const pendingCard = document.createElement("div");
+      pendingCard.className = "gc-empty-sub";
+      pendingCard.textContent = "Este texto ainda não foi verificado.";
+      body.appendChild(pendingCard);
+    } else if (!popoverIssues.length && status === "ok") {
       const emptyCard = document.createElement("div");
       emptyCard.className = "gc-empty-card";
       const iconWrap = document.createElement("span");
@@ -2556,7 +2773,7 @@
       copyWrap.appendChild(emptySub);
       emptyCard.appendChild(copyWrap);
       body.appendChild(emptyCard);
-    } else {
+    } else if (popoverIssues.length) {
       const listEl = document.createElement("div");
       listEl.className = "gc-issue-list";
 
@@ -2589,7 +2806,6 @@
             }
             replaceSingleIssue(activeElement, issue, rep);
             closePopover();
-            scheduleAnalyze(FOCUS_SETTLE_MS);
           },
           "Aplicar correção"
         );
@@ -2632,7 +2848,7 @@
       rewriteBtn.disabled = rewriteState.status === "loading";
       rewriteBtn.textContent =
         rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-      rewriteBtn.addEventListener("click", () => {
+      onUser(rewriteBtn, "click", () => {
         if (!activeElement) {
           return;
         }
@@ -2644,37 +2860,6 @@
     }
 
     popoverEl.appendChild(body);
-  }
-
-  function computeSingleParagraphDelta(text) {
-    const encoder = new TextEncoder();
-    const lines = text.split("\n");
-    if (!prevParagraphs || prevParagraphs.length !== lines.length || lines.length <= 1) {
-      prevParagraphs = lines;
-      return { text, offset: 0, char_offset: 0, isDelta: false };
-    }
-    let changedIdx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i] !== prevParagraphs[i]) {
-        if (changedIdx !== -1) {
-          prevParagraphs = lines;
-          return { text, offset: 0, char_offset: 0, isDelta: false };
-        }
-        changedIdx = i;
-      }
-    }
-    prevParagraphs = lines;
-    if (changedIdx === -1) {
-      return null;
-    }
-    const prefix = lines.slice(0, changedIdx).join("\n") + (changedIdx > 0 ? "\n" : "");
-    return {
-      text: lines[changedIdx],
-      offset: encoder.encode(prefix).length,
-      char_offset: prefix.length,
-      isDelta: true,
-      lineEndOffset: encoder.encode(prefix + lines[changedIdx]).length,
-    };
   }
 
   function attachObservers(el) {
@@ -2711,12 +2896,13 @@
     if (!el || el === activeElement) {
       return;
     }
+    abortWrite("moved");
     clearTimeout(debounceTimer);
     debounceTimer = null;
     analysisSeq += 1;
     activeElement = el;
-    prevParagraphs = null;
-    dismissedKeys.clear();
+    lastCheck = null;
+    dismissedIssues = [];
     currentIssues = [];
     isTyping = Boolean(options.typing);
     isAnalyzing = false;
@@ -2734,6 +2920,7 @@
     if (!el) {
       return;
     }
+    abortWrite("typing");
     if (el !== activeElement) {
       activateElement(el, { typing: true, skipInitialAnalyze: true });
     }
@@ -2752,7 +2939,6 @@
     const trimmed = getElementText(el).trim();
     lastTextNonEmpty = trimmed.length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isTyping = false;
       renderUnderlines();
@@ -2776,13 +2962,12 @@
   function scheduleAnalyze(delayMs = IDLE_DEBOUNCE_MS) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
-    if (!activeElement || isTyping) {
+    if (!activeElement || isTyping || pendingWrite) {
       return;
     }
     const trimmed = getElementText(activeElement).trim();
     lastTextNonEmpty = trimmed.length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isAnalyzing = false;
       renderUnderlines();
@@ -2811,6 +2996,7 @@
   async function runAnalysis(targetSnapshot, seq) {
     if (
       seq !== analysisSeq ||
+      pendingWrite ||
       isTyping ||
       !activeElement ||
       activeElement !== targetSnapshot ||
@@ -2822,7 +3008,6 @@
     const text = getElementText(activeElement);
     lastTextNonEmpty = text.trim().length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isAnalyzing = false;
       renderUnderlines();
@@ -2830,16 +3015,15 @@
       return;
     }
 
+    // While the check runs, and if it fails, keep only what this text still proves.
+    currentIssues = rebaseIssues(currentIssues, text);
+    dismissedIssues = rebaseIssues(dismissedIssues, text);
     isAnalyzing = true;
     renderPill();
 
-    const delta = computeSingleParagraphDelta(text);
-    const payload = delta || { text, offset: 0, char_offset: 0, isDelta: false };
-    const report = await sendMsg({
+    const report = await requestCheck({
       type: "analyze",
-      text: payload.text,
-      offset: payload.offset,
-      char_offset: payload.char_offset,
+      text,
       fast_only: true,
       host: window.location.hostname || "",
     });
@@ -2851,27 +3035,35 @@
       return;
     }
     isAnalyzing = false;
-    if (!report || !report.ok || report.disabled) {
-      isHostDisabled = Boolean(report && report.disabled);
+    if (pendingWrite) {
+      return;
+    }
+    // A page can change the field without an input event; that text needs its own check.
+    if (getElementText(activeElement) !== text) {
+      renderPill();
+      scheduleAnalyze();
+      return;
+    }
+    isHostDisabled = Boolean(report && report.disabled);
+    if (isHostDisabled) {
       currentIssues = [];
       renderUnderlines();
       renderPill();
       return;
     }
-    isHostDisabled = false;
-    const incoming = filterIssuesAgainstSessionDict(
-      (report.issues || []).filter(
-        (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
-      ),
-      text
-    );
-    if (payload.isDelta) {
-      const kept = currentIssues.filter(
-        (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
+    const ok = Boolean(report && report.ok);
+    recordCheck(text, ok);
+    if (ok) {
+      const dismissed = (issue) =>
+        dismissedIssues.some(
+          (d) => d.rule_id === issue.rule_id && d.start === issue.start && d.end === issue.end
+        );
+      currentIssues = filterIssuesAgainstSessionDict(
+        (report.issues || [])
+          .map((issue) => anchorReported(issue, text))
+          .filter((issue) => !dismissed(issue)),
+        text
       );
-      currentIssues = [...kept, ...incoming];
-    } else {
-      currentIssues = incoming;
     }
     if (currentIssues.length === 0 && popoverMode === "issue") {
       closePopover();
@@ -3334,8 +3526,8 @@
       return;
     }
     clearTimeout(toastTimer);
-    toastEl.textContent = message;
     toastEl.hidden = false;
+    toastEl.textContent = message;
 
     const anchor = pillEl.getBoundingClientRect();
     const toastW = toastEl.offsetWidth || 260;
@@ -3707,7 +3899,9 @@
             return;
           }
           if (ev.key === "Escape") {
-            closePopover();
+            if (ev.isTrusted) {
+              closePopover();
+            }
             return;
           }
           if (!isNonTypingKeyEvent(ev)) {
@@ -3877,6 +4071,7 @@
       lastTextNonEmpty = trimmed.length >= 2;
       if (!lastTextNonEmpty) {
         analyzedText = "";
+        lastCheck = null;
         sourceMode = "idle";
         currentIssues = [];
         isTyping = false;
@@ -3897,7 +4092,7 @@
         isAnalyzing = true;
         renderGoogleDocsPill();
 
-        const report = await sendMsg({
+        const report = await requestCheck({
           type: "analyze",
           text: candidate,
           offset: 0,
@@ -3912,13 +4107,23 @@
           return;
         }
         isAnalyzing = false;
-        if (!report || !report.ok || report.disabled) {
-          isHostDisabled = Boolean(report && report.disabled);
+        isHostDisabled = Boolean(report && report.disabled);
+        if (isHostDisabled) {
           currentIssues = [];
           renderGoogleDocsPill();
           return;
         }
-        isHostDisabled = false;
+        const ok = Boolean(report && report.ok);
+        recordCheck(candidate, ok);
+        if (!ok) {
+          if (analyzedText !== candidate) {
+            currentIssues = [];
+          }
+          popoverIssues = currentIssues;
+          renderPopoverContent();
+          renderGoogleDocsPill();
+          return;
+        }
         analyzedText = candidate;
         currentIssues = filterIssuesAgainstSessionDict(
           (report.issues || []).filter(
@@ -4026,14 +4231,19 @@
         return;
       }
       const count = currentIssues.length;
+      const failed = !isTyping && !isAnalyzing && lastCheck !== null && !lastCheck.ok;
       pillEl.classList.toggle("gc-pill-typing", isTyping);
-      pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+      pillEl.classList.toggle("gc-pill-failed", failed);
+      pillEl.classList.toggle("gc-pill-issues", !isTyping && !failed && count > 0);
       pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
       pillEl.innerHTML = "";
 
       if (isTyping) {
         renderTypingDots(pillEl);
         pillEl.title = "GrammarCraft (Google Docs): aguardando pausa na digitação…";
+      } else if (failed) {
+        pillEl.innerHTML = SVG_ALERT;
+        pillEl.title = `GrammarCraft (Google Docs): ${CHECK_FAILED_MESSAGE} Clique para tentar de novo.`;
       } else if (isAnalyzing && count === 0) {
         const spin = document.createElement("span");
         spin.className = "gc-spinner";
@@ -4049,6 +4259,7 @@
             ? "GrammarCraft (Google Docs): pronto — clique para revisar"
             : "GrammarCraft (Google Docs): tudo certo — clique para melhorar frases";
       }
+      pillEl.setAttribute("aria-label", pillEl.title);
       positionGoogleDocsUi();
     }
 
@@ -4226,7 +4437,7 @@
         copyAllBtn.className = "gc-btn-fixall";
         copyAllBtn.textContent = "Copiar tudo";
         copyAllBtn.title = "Copia o texto com todas as correções aplicadas";
-        copyAllBtn.addEventListener("click", () => {
+        onUser(copyAllBtn, "click", () => {
           copyAllCorrectedText();
         });
         headerActions.appendChild(copyAllBtn);
@@ -4239,7 +4450,7 @@
       pauseBtn.title = `Pausar GrammarCraft em ${host}`;
       pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
       pauseBtn.innerHTML = SVG_PAUSE;
-      pauseBtn.addEventListener("click", async () => {
+      onUser(pauseBtn, "click", async () => {
         const res = await sendMsg({ type: "toggleHostDisabled", host });
         if (res && res.ok) {
           isHostDisabled = Boolean(res.disabled);
@@ -4257,7 +4468,7 @@
       closeBtn.title = "Fechar";
       closeBtn.setAttribute("aria-label", "Fechar");
       closeBtn.innerHTML = SVG_CLOSE;
-      closeBtn.addEventListener("click", () => closePopover());
+      onUser(closeBtn, "click", () => closePopover());
       headerActions.appendChild(closeBtn);
 
       header.appendChild(headerActions);
@@ -4279,7 +4490,18 @@
       body.appendChild(statusEl);
 
       const list = popoverIssues && popoverIssues.length ? popoverIssues : currentIssues;
-      if (!list.length) {
+      const failed = lastCheck !== null && !lastCheck.ok;
+      if (failed) {
+        body.appendChild(
+          createFailureCard(() => {
+            const { text } = lastCheck;
+            lastCheck = null;
+            closePopover();
+            scheduleGoogleDocsAnalyze(text, sourceMode, true);
+          })
+        );
+      }
+      if (!list.length && !failed) {
         const emptyCard = document.createElement("div");
         emptyCard.className = "gc-empty-card";
         const iconWrap = document.createElement("span");
@@ -4301,7 +4523,7 @@
         copyWrap.appendChild(emptySub);
         emptyCard.appendChild(copyWrap);
         body.appendChild(emptyCard);
-      } else {
+      } else if (list.length) {
         const listEl = document.createElement("div");
         listEl.className = "gc-issue-list";
 
@@ -4395,7 +4617,7 @@
       rewriteBtn.disabled = rewriteState.status === "loading";
       rewriteBtn.textContent =
         rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-      rewriteBtn.addEventListener("click", () => {
+      onUser(rewriteBtn, "click", () => {
         const candidateText =
           analyzedText ||
           readAnySelectionText() ||
@@ -4409,7 +4631,7 @@
       reviewBtn.type = "button";
       reviewBtn.className = "gc-btn-secondary";
       reviewBtn.textContent = "Revisar texto selecionado / colado";
-      reviewBtn.addEventListener("click", () => {
+      onUser(reviewBtn, "click", () => {
         reviewSelectionOrClipboard();
       });
       footer.appendChild(reviewBtn);
@@ -4426,7 +4648,9 @@
           return;
         }
         if (ev.key === "Escape") {
-          closePopover();
+          if (ev.isTrusted) {
+            closePopover();
+          }
           return;
         }
         if (!isNonTypingKeyEvent(ev)) {
@@ -4515,7 +4739,7 @@
     document.addEventListener(
       "keyup",
       (ev) => {
-        if (ev && ev.key === "Escape") {
+        if (ev && ev.key === "Escape" && ev.isTrusted) {
           closePopover();
         }
       },
@@ -4529,7 +4753,7 @@
         if (path.includes(hostEl)) {
           return;
         }
-        if (popoverEl && !popoverEl.hidden) {
+        if (ev.isTrusted && popoverEl && !popoverEl.hidden) {
           closePopover();
         }
       },
@@ -4639,7 +4863,9 @@
         return;
       }
       if (event.key === "Escape") {
-        closePopover();
+        if (event.isTrusted) {
+          closePopover();
+        }
         return;
       }
       const editable = findEditableFromEvent(event);
@@ -4665,7 +4891,8 @@
   document.addEventListener(
     "input",
     (event) => {
-      if (isApplyingProgrammaticEdit) {
+      // Our own write (and the editor's echo of it) is not typing; anything else is.
+      if (isApplyingProgrammaticEdit && !USER_INPUT_TYPE_RE.test((event && event.inputType) || "")) {
         return;
       }
       const editable = findEditableFromEvent(event);
@@ -4678,6 +4905,10 @@
     },
     true
   );
+
+  for (const type of ["cut", "drop", "compositionstart"]) {
+    document.addEventListener(type, () => abortWrite("typing"), true);
+  }
 
   document.addEventListener(
     "focusout",
@@ -4698,7 +4929,11 @@
         clearTimeout(debounceTimer);
         debounceTimer = null;
         analysisSeq += 1;
+        // Issues from before the typing are stale: drop them and check the final text.
+        const text = getElementText(activeElement);
+        currentIssues = currentIssues.filter((i) => i.at && i.at.snapshot === text);
         renderPill();
+        scheduleAnalyze(FOCUS_SETTLE_MS);
       }
     },
     true
@@ -4708,7 +4943,9 @@
     "keyup",
     (event) => {
       if (event.key === "Escape") {
-        closePopover();
+        if (event.isTrusted) {
+          closePopover();
+        }
         return;
       }
       if (!activeElement) {
@@ -4728,7 +4965,7 @@
       if (path.includes(hostEl)) {
         return;
       }
-      if (popoverEl && !popoverEl.hidden) {
+      if (event.isTrusted && popoverEl && !popoverEl.hidden) {
         closePopover();
       }
       const editable = findEditableFromEvent(event);

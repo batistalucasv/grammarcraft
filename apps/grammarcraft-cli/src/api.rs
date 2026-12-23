@@ -18,6 +18,13 @@ pub const MAX_API_LINE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of concurrent client connections served by `grammarcraft-cli api --listen`.
 pub(crate) const MAX_CONCURRENT_HTTP_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
+/// Total time a client may take to deliver a complete HTTP request head.
+const HTTP_HEAD_DEADLINE: Duration = Duration::from_secs(10);
+/// Total time a client may take to deliver a complete HTTP request (head + body).
+const HTTP_TOTAL_DEADLINE: Duration = Duration::from_secs(30);
+/// Time allowed to receive enough bytes to tell HTTP from NDJSON.
+const SNIFF_DEADLINE: Duration = Duration::from_secs(10);
+const MIN_CLI_TOKEN_CHARS: usize = 16;
 const MAX_TOKEN_FILE_BYTES: u64 = 4_096;
 const MAX_DICT_ADD_WORD_CHARS: usize = 128;
 const API_VERSION: &str = "1";
@@ -52,7 +59,6 @@ const ALLOWED_METHODS: &[&str] = &[
     "translate.live",
     "translate.status",
     "ai.selectModel",
-    "model.quantize",
 ];
 
 struct ApiConfig {
@@ -361,7 +367,7 @@ impl ParsedApiArgs {
                 Ok(i + 2)
             }
             other => Err(format!(
-                "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> --token <TOKEN> [--model <PROFILE>] [--model-file <PATH>] [--dict-file <PATH> | --no-persist-dict]`)"
+                "unknown api option `{other}` (expected `--stdio` or `--listen <127.0.0.1:PORT> (--token-file <PATH> | --token <TOKEN, min 16 chars>) [--model <PROFILE>] [--model-file <PATH>] [--dict-file <PATH> | --no-persist-dict]`)"
             )),
         }
     }
@@ -425,7 +431,17 @@ fn resolve_api_mode(
         (Some(_), Some(_)) => {
             return Err("cannot specify both `--token` and `--token-file`".to_owned());
         }
-        (Some(t), None) => t,
+        (Some(t), None) => {
+            if t.chars().count() < MIN_CLI_TOKEN_CHARS {
+                return Err(format!(
+                    "`--token` must be at least {MIN_CLI_TOKEN_CHARS} characters; prefer `--token-file <PATH>`"
+                ));
+            }
+            eprintln!(
+                "warning: `--token` is visible to other local users in the process list; prefer `--token-file <PATH>`"
+            );
+            t
+        }
         (None, Some(path)) => read_token_file(Path::new(&path))?,
         (None, None) => {
             return Err(
@@ -545,14 +561,13 @@ fn handle_tcp_client(
     state: &ApiState,
     expected_token: &str,
 ) -> Result<(), String> {
+    let started = Instant::now();
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut peek = [0u8; 8];
-    let peeked = stream
-        .peek(&mut peek)
-        .map_err(|e| format!("failed to peek api tcp stream: {e}"))?;
-    if is_http_request_prefix(&peek[..peeked]) {
-        return handle_http_request(stream, state, expected_token);
+    match sniff_protocol(&stream, started + SNIFF_DEADLINE)? {
+        Sniffed::Closed => return Ok(()),
+        Sniffed::Http => return handle_http_request(stream, state, expected_token, started),
+        Sniffed::Ndjson => {}
     }
     let read_stream = stream
         .try_clone()
@@ -569,8 +584,120 @@ fn handle_tcp_client(
     Ok(())
 }
 
+const HTTP_METHOD_PREFIXES: [&[u8]; 3] = [b"POST ", b"GET ", b"OPTIONS "];
+
 fn is_http_request_prefix(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"POST ") || bytes.starts_with(b"GET ") || bytes.starts_with(b"OPTIONS ")
+    HTTP_METHOD_PREFIXES.iter().any(|p| bytes.starts_with(p))
+}
+
+/// True while `bytes` could still grow into one of the HTTP method prefixes.
+fn could_become_http_prefix(bytes: &[u8]) -> bool {
+    HTTP_METHOD_PREFIXES
+        .iter()
+        .any(|p| p.starts_with(bytes) || bytes.starts_with(p))
+}
+
+enum Sniffed {
+    Http,
+    Ndjson,
+    Closed,
+}
+
+/// Peek until the first bytes identify the protocol. A single `peek` may return fewer bytes than
+/// requested, so loop until the prefix is decided, the peer closes, or the deadline passes.
+///
+/// The caller's read timeout is restored afterwards: it is a property of the socket, so leaving the
+/// shortened one in place would drop idle NDJSON clients early.
+fn sniff_protocol(stream: &TcpStream, deadline: Instant) -> Result<Sniffed, String> {
+    let read_timeout = stream
+        .read_timeout()
+        .map_err(|e| format!("failed to read api tcp timeout: {e}"))?;
+    let sniffed = peek_protocol(stream, deadline);
+    stream
+        .set_read_timeout(read_timeout)
+        .map_err(|e| format!("failed to restore api tcp timeout: {e}"))?;
+    sniffed
+}
+
+fn peek_protocol(stream: &TcpStream, deadline: Instant) -> Result<Sniffed, String> {
+    let mut peek = [0u8; 8];
+    let mut last_len = 0usize;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("timed out waiting for the first request bytes".to_owned());
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
+        let peeked = stream
+            .peek(&mut peek)
+            .map_err(|e| format!("failed to peek api tcp stream: {e}"))?;
+        let seen = peek.get(..peeked).unwrap_or(&[]);
+        if peeked == 0 {
+            return Ok(Sniffed::Closed);
+        }
+        if is_http_request_prefix(seen) {
+            return Ok(Sniffed::Http);
+        }
+        if !could_become_http_prefix(seen) {
+            return Ok(Sniffed::Ndjson);
+        }
+        if peeked == last_len {
+            // No new bytes yet: `peek` returns immediately while data is buffered.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        last_len = peeked;
+    }
+}
+
+/// A reader that enforces an absolute deadline across every `read`, so a slow client cannot
+/// reset the timeout by trickling one byte at a time.
+struct DeadlineReader {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "request deadline exceeded",
+            ));
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf)
+    }
+}
+
+fn is_timeout(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+/// An HTTP request that cannot be served; reported to the client with `status`.
+struct HttpError {
+    status: &'static str,
+    message: String,
+}
+
+impl HttpError {
+    fn new(status: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    fn from_io(context: &str, err: &io::Error) -> Self {
+        if is_timeout(err) {
+            Self::new("408 Request Timeout", format!("{context}: timed out"))
+        } else {
+            Self::new("400 Bad Request", format!("{context}: {err}"))
+        }
+    }
 }
 
 fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
@@ -621,6 +748,7 @@ fn handle_http_request(
     mut stream: TcpStream,
     state: &ApiState,
     expected_token: &str,
+    started: Instant,
 ) -> Result<(), String> {
     if let Ok(peer) = stream.peer_addr()
         && !peer.ip().is_loopback()
@@ -632,12 +760,24 @@ fn handle_http_request(
             None,
         );
     }
-    let mut reader = BufReader::new(
-        stream
+    let mut reader = BufReader::new(DeadlineReader {
+        stream: stream
             .try_clone()
             .map_err(|e| format!("failed to clone http stream: {e}"))?,
-    );
-    let head = read_http_head(&mut reader)?;
+        deadline: started + HTTP_HEAD_DEADLINE,
+    });
+    let head = match read_http_head(&mut reader) {
+        Ok(head) => head,
+        Err(err) => {
+            return write_http_response(
+                &mut stream,
+                err.status,
+                &json!({ "ok": false, "error": err.message }),
+                None,
+            );
+        }
+    };
+    reader.get_mut().deadline = started + HTTP_TOTAL_DEADLINE;
     let allowed_origin = allowed_cors_origin(head.origin.as_deref());
 
     if !is_known_http_path(&head.path) {
@@ -710,9 +850,15 @@ fn handle_http_request(
         );
     }
     let mut body = vec![0u8; head.content_length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|e| format!("failed reading http body: {e}"))?;
+    if let Err(e) = reader.read_exact(&mut body) {
+        let err = HttpError::from_io("failed reading http body", &e);
+        return write_http_response(
+            &mut stream,
+            err.status,
+            &json!({ "ok": false, "error": err.message }),
+            allowed_origin,
+        );
+    }
     let Ok(params) = serde_json::from_slice::<Value>(&body) else {
         return write_http_response(
             &mut stream,
@@ -751,23 +897,27 @@ struct HttpHead {
     origin: Option<String>,
 }
 
-fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
+fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, HttpError> {
     let mut raw = Vec::new();
     loop {
         if raw.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err("HTTP headers exceed maximum size".to_owned());
+            return Err(HttpError::new(
+                "431 Request Header Fields Too Large",
+                "HTTP headers exceed maximum size",
+            ));
         }
         let mut line = Vec::new();
         let n = reader
             .take((MAX_HTTP_HEADER_BYTES - raw.len()) as u64)
             .read_until(b'\n', &mut line)
-            .map_err(|e| format!("failed reading HTTP headers: {e}"))?;
+            .map_err(|e| HttpError::from_io("failed reading HTTP headers", &e))?;
         if n == 0 || line == b"\r\n" || line == b"\n" {
             break;
         }
         raw.extend_from_slice(&line);
     }
-    let text = String::from_utf8(raw).map_err(|_| "HTTP headers are not UTF-8".to_owned())?;
+    let text = String::from_utf8(raw)
+        .map_err(|_| HttpError::new("400 Bad Request", "HTTP headers are not UTF-8"))?;
     let mut lines = text.lines();
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
@@ -775,6 +925,7 @@ fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
     let raw_path = parts.next().unwrap_or("");
     let path = raw_path.split('?').next().unwrap_or(raw_path).to_owned();
     let mut content_length = 0usize;
+    let mut saw_content_length = false;
     let mut token = None;
     let mut origin = None;
     for line in lines {
@@ -782,7 +933,19 @@ fn read_http_head<R: BufRead>(reader: &mut R) -> Result<HttpHead, String> {
             let key = name.trim().to_ascii_lowercase();
             let v = val.trim();
             if key == "content-length" {
+                if saw_content_length {
+                    return Err(HttpError::new(
+                        "400 Bad Request",
+                        "duplicate Content-Length header",
+                    ));
+                }
+                saw_content_length = true;
                 content_length = v.parse::<usize>().unwrap_or(usize::MAX);
+            } else if key == "transfer-encoding" {
+                return Err(HttpError::new(
+                    "501 Not Implemented",
+                    "Transfer-Encoding is not supported; send Content-Length",
+                ));
             } else if key == "x-grammarcraft-token" {
                 token = Some(v.to_owned());
             } else if key == "authorization"
@@ -955,6 +1118,9 @@ fn dispatch_request(
         return err_reply(id, format!("method `{raw_method}` is not allowed in api"));
     }
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    if let Err(error) = crate::host_guard::reject_filesystem_params(method, &params) {
+        return err_reply(id, error);
+    }
     match session.run(method, &params) {
         Ok(result) => {
             if matches!(method, "dict.add" | "dict.remove")
@@ -1174,15 +1340,15 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use grammarcraft_engine::Session;
     use serde_json::{Value, json};
 
     use super::{
-        ActiveConnGuard, ApiState, MAX_CONCURRENT_HTTP_CLIENTS, allowed_cors_origin, build_session,
-        dispatch_incoming_tcp, handle_tcp_client, parse_args, resolve_xdg_dict_path,
-        serve_ndjson_with_session,
+        ActiveConnGuard, ApiState, MAX_CONCURRENT_HTTP_CLIENTS, Sniffed, allowed_cors_origin,
+        build_session, dispatch_incoming_tcp, handle_tcp_client, parse_args, resolve_xdg_dict_path,
+        serve_ndjson_with_session, sniff_protocol,
     };
 
     fn send_raw_http_with_state(state: ApiState, raw_request: &str, token: &str) -> String {
@@ -1715,5 +1881,125 @@ mod tests {
             "  ".to_owned(),
         ]);
         assert!(empty.is_err());
+    }
+
+    fn scratch_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!("gc-api-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn style_export_and_import_with_path_are_refused_and_create_no_file() {
+        let export_target = scratch_path("export");
+        let import_target = scratch_path("import");
+        std::fs::write(&import_target, "{}").unwrap();
+        let input = format!(
+            "{}\n{}\n",
+            json!({ "id": 1, "method": "style.export", "params": { "path": export_target } }),
+            json!({ "id": 2, "method": "v1.style.import", "params": { "path": import_target } }),
+        );
+        let mut reader = Cursor::new(input.into_bytes());
+        let mut out = Vec::new();
+        serve_ndjson_with_session(Session::new(), &mut reader, &mut out, None, None).unwrap();
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        for reply in &replies {
+            assert_eq!(reply["ok"], false);
+            assert!(reply["error"].as_str().unwrap().contains("path"));
+        }
+        assert!(!export_target.exists());
+        let _ = std::fs::remove_file(&import_target);
+    }
+
+    #[test]
+    fn model_quantize_is_not_reachable_over_api() {
+        let input = format!("{}\n", json!({ "id": 1, "method": "model.quantize" }));
+        let mut reader = Cursor::new(input.into_bytes());
+        let mut out = Vec::new();
+        serve_ndjson_with_session(Session::new(), &mut reader, &mut out, None, None).unwrap();
+        let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("not allowed"));
+    }
+
+    #[test]
+    fn http_rejects_duplicate_content_length_and_transfer_encoding_and_bad_utf8() {
+        let dup = send_raw_http(
+            "POST /v1/check HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "t",
+        );
+        assert!(dup.starts_with("HTTP/1.1 400"), "{dup}");
+        let te = send_raw_http(
+            "POST /v1/check HTTP/1.1\r\nAuthorization: Bearer t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "t",
+        );
+        assert!(te.starts_with("HTTP/1.1 501"), "{te}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = ApiState::new(Session::new(), None);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_tcp_client(stream, &state, "t").unwrap();
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .write_all(b"POST /v1/check HTTP/1.1\r\nX-Bad: \xff\xfe\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+
+    #[test]
+    fn http_method_split_across_packets_is_still_sniffed_as_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = ApiState::new(Session::new(), None);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_tcp_client(stream, &state, "t").unwrap();
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_nodelay(true).unwrap();
+        client.write_all(b"GE").unwrap();
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        client
+            .write_all(b"T /v1/health HTTP/1.1\r\nAuthorization: Bearer t\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    #[test]
+    fn sniffing_ndjson_keeps_the_connection_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let idle_timeout = Some(Duration::from_secs(30));
+        stream.set_read_timeout(idle_timeout).unwrap();
+        client.write_all(b"{\"id\":1}\n").unwrap();
+        let sniffed = sniff_protocol(&stream, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(matches!(sniffed, Sniffed::Ndjson));
+        assert_eq!(stream.read_timeout().unwrap(), idle_timeout);
+    }
+
+    #[test]
+    fn short_cli_token_is_rejected() {
+        let args: Vec<String> = ["--listen", "127.0.0.1:0", "--token", "short"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(parse_args(&args).is_err());
     }
 }

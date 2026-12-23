@@ -759,6 +759,562 @@ test("content.js boots cleanly after lib/text_utils.js and enforces 850ms idle d
 });
 
 // ---------------------------------------------------------------------------
+// Safe edits: a correction is written only where it was computed
+// ---------------------------------------------------------------------------
+
+const BLOCKS = new Set(["DIV", "P"]);
+
+/** Smallest DOM that content.js needs: elements, text nodes, ranges and insertText. */
+class FakeNode {
+  constructor(tagName, text = null) {
+    this.tagName = tagName;
+    this.nodeType = text === null ? 1 : 3;
+    this.nodeValue = text;
+    this.childNodes = [];
+    this.parentElement = null;
+    this.attrs = {};
+    this.listeners = {};
+    this.style = {};
+    this.dataset = {};
+    this.className = "";
+    this.hidden = false;
+    this.isConnected = true;
+    this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false };
+  }
+  appendChild(child) {
+    child.parentElement = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  remove() {}
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
+  get isContentEditable() {
+    if (this.attrs.contenteditable) {
+      return this.attrs.contenteditable !== "false";
+    }
+    return Boolean(this.parentElement && this.parentElement.isContentEditable);
+  }
+  getAttribute(name) {
+    return this.attrs[name] ?? null;
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+  }
+  get textContent() {
+    return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(value) {
+    this.childNodes = [];
+    if (value) {
+      this.appendChild(new FakeNode("#text", String(value)));
+    }
+  }
+  // Like a browser: blocks are separated by newlines that no text node holds.
+  get innerText() {
+    if (this.nodeType === 3) {
+      return this.nodeValue;
+    }
+    return this.childNodes.reduce((out, child) => {
+      const sep = out && BLOCKS.has(child.tagName) ? "\n" : "";
+      return out + sep + child.innerText;
+    }, "");
+  }
+  set innerText(value) {
+    this.textContent = value;
+  }
+  set innerHTML(_value) {
+    this.childNodes = [];
+  }
+  addEventListener(type, fn) {
+    this.listeners[type] = fn;
+  }
+  // isTrusted is what a browser sets on real input and never on a script's events.
+  fire(type, isTrusted = true) {
+    this.listeners[type]?.({ isTrusted, preventDefault() {}, stopPropagation() {} });
+  }
+  dispatchEvent() {}
+  focus() {}
+  contains() {
+    return false;
+  }
+  attachShadow({ mode }) {
+    const root = new FakeNode("#shadow");
+    this.shadowRoot = mode === "open" ? root : null;
+    return root;
+  }
+  getBoundingClientRect() {
+    return { left: 10, top: 10, width: 320, height: 120, right: 330, bottom: 130 };
+  }
+}
+
+function h(tagName, attrs, ...children) {
+  const el = new FakeNode(tagName);
+  Object.assign(el.attrs, attrs);
+  for (const child of children) {
+    el.appendChild(typeof child === "string" ? new FakeNode("#text", child) : child);
+  }
+  return el;
+}
+
+function textNodes(node) {
+  return node.nodeType === 3 ? [node] : node.childNodes.flatMap(textNodes);
+}
+
+function markup(node) {
+  if (node.nodeType === 3) {
+    return node.nodeValue;
+  }
+  return `<${node.tagName}>${node.childNodes.map(markup).join("")}</${node.tagName}>`;
+}
+
+/** An issue as the WASM engine reports it: UTF-8 byte offsets into the analyzed text. */
+function issueAt(text, word, nth, replacement) {
+  let at = -1;
+  for (let i = 0; i <= nth; i += 1) {
+    at = text.indexOf(word, at + 1);
+  }
+  const start = Buffer.byteLength(text.slice(0, at));
+  return {
+    rule_id: `test.${word}.${nth}`,
+    category: "Spelling",
+    start,
+    end: start + Buffer.byteLength(word),
+    replacements: [replacement],
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `editor` decides when typed text reaches the DOM: now, later, or never. */
+async function openField(
+  field,
+  analyzed,
+  issues,
+  proposals = [],
+  editor = (apply) => apply(),
+  check,
+  location = { hostname: "example.com", pathname: "/editor" }
+) {
+  const sent = [];
+  const docListeners = {};
+  const timers = [];
+  const created = [];
+  let range = null;
+
+  const makeRange = () => ({
+    setStart(node, offset) {
+      Object.assign(this, { startNode: node, startOffset: offset });
+    },
+    setEnd(node, offset) {
+      Object.assign(this, { endNode: node, endOffset: offset });
+    },
+    getClientRects: () => [],
+    toString() {
+      const all = textNodes(field);
+      const from = all.indexOf(this.startNode);
+      const to = all.indexOf(this.endNode);
+      return all
+        .slice(from, to + 1)
+        .map((n, i) =>
+          n.nodeValue.slice(
+            i === 0 ? this.startOffset : 0,
+            i === to - from ? this.endOffset : undefined
+          )
+        )
+        .join("");
+    },
+  });
+  const selection = {
+    get rangeCount() {
+      return range ? 1 : 0;
+    },
+    getRangeAt: () => range,
+    removeAllRanges() {
+      range = null;
+    },
+    addRange(next) {
+      range = next;
+    },
+    selectAllChildren() {
+      range = "all";
+    },
+    toString: () => "",
+  };
+  let writes = 0;
+  const execCommand = (command, _ui, value = "") => {
+    if (field.tagName === "TEXTAREA") {
+      const [start, end] = field.selected;
+      writes += 1;
+      field.value = field.value.slice(0, start) + value + field.value.slice(end);
+      return true;
+    }
+    if (range === "all") {
+      field.textContent = value;
+      return true;
+    }
+    if (!range) {
+      return false;
+    }
+    writes += 1;
+    const target = { ...range };
+    editor(() => type(target, value));
+    return true;
+  };
+  const type = (range, value) => {
+    const all = textNodes(field);
+    const from = all.indexOf(range.startNode);
+    const to = all.indexOf(range.endNode);
+    const tail = range.endNode.nodeValue.slice(range.endOffset);
+    for (const node of all.slice(from + 1, to + 1)) {
+      node.nodeValue = "";
+    }
+    const head = range.startNode.nodeValue.slice(0, range.startOffset);
+    range.startNode.nodeValue = head + value + (from === to ? tail : "");
+    if (from !== to) {
+      range.endNode.nodeValue = tail;
+    }
+    return true;
+  };
+
+  const document = {
+    activeElement: field,
+    documentElement: new FakeNode("HTML"),
+    body: new FakeNode("BODY"),
+    createElement(tag) {
+      const el = new FakeNode(tag.toUpperCase());
+      created.push(el);
+      return el;
+    },
+    createRange: makeRange,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    dispatchEvent() {},
+    createTreeWalker(root) {
+      const all = textNodes(root);
+      return { nextNode: () => all.shift() || null };
+    },
+    execCommand,
+    addEventListener(type, fn) {
+      (docListeners[type] ||= []).push(fn);
+    },
+  };
+  const window = {
+    location,
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({}),
+    getSelection: () => selection,
+    addEventListener() {},
+    HTMLTextAreaElement: { prototype: {} },
+    HTMLInputElement: { prototype: {} },
+  };
+  window.top = window;
+
+  const sandbox = {
+    window,
+    document,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    Event: class {},
+    InputEvent: class {},
+    browser: {
+      runtime: {
+        sendMessage: async (msg) => {
+          sent.push(msg.type);
+          if (msg.type === "rewrite") {
+            return { ok: true, proposals };
+          }
+          return check ? check(msg) : { ok: true, issues };
+        },
+      },
+    },
+    TextEncoder,
+    TextDecoder,
+    URL,
+    // Short waits (the write poll) run by themselves; debounces are fired by hand.
+    setTimeout: (fn, ms) => {
+      const timer = { fn, ms };
+      if (ms <= 50) {
+        setTimeout(() => timer.fn?.(), ms);
+      }
+      return timers.push(timer);
+    },
+    clearTimeout: (id) => {
+      if (timers[id - 1]) {
+        timers[id - 1].fn = null;
+      }
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setInterval: () => 0,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(TEXT_UTILS_SRC, ctx);
+  vm.runInContext(CONTENT_SRC, ctx);
+
+  // The initial focus schedules the first analysis; run it.
+  assert.equal(field.tagName === "TEXTAREA" ? field.value : field.innerText, analyzed);
+  timers[0]?.fn?.();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const withClass = (name) => created.filter((el) => el.className.split(" ").includes(name));
+  const textOf = (el) => el.textContent;
+  return {
+    writes: () => writes,
+    sent,
+    created,
+    host: () => created.find((el) => el.tagName === "GRAMMARCRAFT-OVERLAY"),
+    /** Fires the pending debounce, if any, and lets the reply arrive. */
+    async runCheck() {
+      const timer = timers.findLast((t) => t.fn && t.ms > 50 && t.ms <= 850);
+      assert.ok(timer, "no check is scheduled");
+      const { fn } = timer;
+      timer.fn = null;
+      fn();
+      await sleep(5);
+    },
+    /** Lets the longest wait run out, as when a reply never comes. */
+    async expire() {
+      timers.findLast((t) => t.fn && t.ms >= 10000)?.fn();
+      await sleep(5);
+    },
+    pill: () => {
+      const pill = withClass("gc-pill")[0];
+      return { text: pill.textContent, name: pill.getAttribute("aria-label"), title: pill.title };
+    },
+    panel: () => withClass("gc-popover")[0].textContent,
+    /** A keystroke reaching the field, real unless said otherwise. */
+    pressKey(key = "a", isTrusted = true) {
+      for (const fn of docListeners.keydown) {
+        fn({ key, isTrusted, target: field, composedPath: () => [field] });
+      }
+    },
+    outsideClick(isTrusted = true) {
+      for (const fn of docListeners.mousedown) {
+        fn({ isTrusted, composedPath: () => [] });
+      }
+    },
+    openPanel: () => withClass("gc-pill")[0].fire("click"),
+    /** Clicks the newest button with this label (replacement, "apply all", "rewrite"…). */
+    async click(label, { settle = 120 } = {}) {
+      const button = created.findLast((el) => el.tagName === "BUTTON" && textOf(el) === label);
+      assert.ok(button, `no button labelled ${label}`);
+      button.fire("click");
+      if (settle !== null) {
+        await sleep(settle);
+      }
+    },
+    notice: () => {
+      const toast = withClass("gc-toast")[0];
+      if (!toast.textContent) {
+        return null;
+      }
+      return { role: toast.getAttribute("role"), text: toast.textContent };
+    },
+  };
+}
+
+function textarea(value) {
+  const el = h("TEXTAREA", {});
+  el.value = value;
+  el.focus = () => {};
+  el.setSelectionRange = (start, end) => {
+    el.selected = [start, end];
+  };
+  return el;
+}
+
+test("a repeated word in a multi-block editor is fixed at the flagged occurrence", async () => {
+  const paragraphs = ["a teh", "b", "c", "d teh"];
+  const editor = h("DIV", { contenteditable: "true" }, ...paragraphs.map((t) => h("P", {}, t)));
+  const text = paragraphs.join("\n");
+  const ui = await openField(editor, text, [issueAt(text, "teh", 1, "the")]);
+
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.deepEqual(editor.childNodes.map((p) => p.textContent), ["a teh", "b", "c", "d the"]);
+});
+
+test("a fix is refused, and announced, when the text changed since analysis", async () => {
+  const field = textarea("I saw teh cat");
+  const ui = await openField(field, field.value, [issueAt(field.value, "teh", 0, "the")]);
+  ui.openPanel();
+  field.value = "Yesterday I saw teh cat";
+
+  await ui.click("the");
+
+  assert.equal(field.value, "Yesterday I saw teh cat");
+  assert.equal(ui.notice().role, "status");
+  assert.match(ui.notice().text, /O texto mudou/);
+});
+
+test("a span that cannot be edited in place leaves the rich editor untouched", async () => {
+  const cases = [
+    // across two blocks
+    [h("DIV", { contenteditable: "true" }, h("P", {}, h("B", {}, "one")), h("P", {}, "two")),
+      "one\ntwo", "one\ntwo"],
+    // into a non-editable mention
+    [h("DIV", { contenteditable: "true" }, "hi ", h("SPAN", { contenteditable: "false" }, "@ana"), "!"),
+      "hi @ana!", "@ana"],
+  ];
+  for (const [editor, text, word] of cases) {
+    const before = markup(editor);
+    const ui = await openField(editor, text, [issueAt(text, word, 0, "x")]);
+    ui.openPanel();
+    await ui.click("x");
+    assert.equal(markup(editor), before);
+    assert.match(ui.notice().text, /com segurança/);
+  }
+});
+
+test("a second issue still lands correctly after a first fix of different length", async () => {
+  const field = textarea("Ths is teh end");
+  const ui = await openField(field, field.value, [
+    issueAt(field.value, "Ths", 0, "This here"),
+    issueAt(field.value, "teh", 0, "the"),
+  ]);
+  ui.openPanel();
+  await ui.click("This here");
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(field.value, "This here is the end");
+});
+
+test("apply-all with one stale edit changes nothing and says how many applied", async () => {
+  const editor = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+  const text = "teh a\nrecieve b";
+  const ui = await openField(editor, text, [
+    issueAt(text, "teh", 0, "the"),
+    issueAt(text, "recieve", 0, "receive"),
+  ]);
+  ui.openPanel();
+  textNodes(editor)[1].nodeValue = "believe b";
+  const before = markup(editor);
+
+  await ui.click("Corrigir tudo");
+
+  assert.equal(markup(editor), before);
+  assert.match(ui.notice().text, /Aplicadas 0 de 2/);
+});
+
+test("a rewrite whose original is gone does not overwrite what is there now", async () => {
+  const field = textarea("In order to win, train.");
+  const ui = await openField(field, field.value, [], [
+    { original: "In order to", rewritten: "To", start: 0, end: 11, char_start: 0, char_end: 11 },
+  ]);
+  ui.openPanel();
+  await ui.click("✨ Melhorar frase");
+  field.value = "Completely different words.";
+
+  await ui.click("Aplicar");
+
+  assert.equal(field.value, "Completely different words.");
+});
+
+test("a rich-editor fix is written within the click, leaving no word selected to type over", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  ui.openPanel();
+  await ui.click("the", { settle: null });
+
+  assert.equal(field.innerText, "the a");
+});
+
+test("textarea fixes are typed natively, apply-all as a single undo step", async () => {
+  const field = textarea("teh a, recieve b");
+  const ui = await openField(field, field.value, [
+    issueAt(field.value, "teh", 0, "the"),
+    issueAt(field.value, "recieve", 0, "receive"),
+  ]);
+  ui.openPanel();
+  await ui.click("Corrigir tudo");
+
+  assert.equal(field.value, "the a, receive b");
+  assert.equal(ui.writes(), 1);
+});
+
+const lateEditors = {
+  microtask: (apply) => queueMicrotask(apply),
+  timer: (apply) => setTimeout(apply, 30),
+};
+
+for (const [name, editor] of Object.entries(lateEditors)) {
+  test(`apply-all reaches an editor that applies each change late (${name})`, async () => {
+    const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+    const text = "teh a\nrecieve b";
+    const issues = [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")];
+    const ui = await openField(field, text, issues, [], editor);
+    ui.openPanel();
+    await ui.click("Corrigir tudo", { settle: 200 });
+
+    assert.equal(field.innerText, "the a\nreceive b");
+    assert.equal(ui.notice(), null);
+  });
+}
+
+test("an editor that claims beforeinput is not typed into a second time", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  field.dispatchEvent = () => {
+    queueMicrotask(() => {
+      textNodes(field)[0].nodeValue = "the a";
+    });
+    return false;
+  };
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(ui.writes(), 0);
+  assert.equal(field.innerText, "the a");
+  assert.equal(ui.notice(), null);
+});
+
+test("an editor that never applies the change is written once and reported as unchanged", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")], [], () => {});
+  ui.openPanel();
+  await ui.click("the", { settle: 700 });
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(field.innerText, "teh a");
+  assert.match(ui.notice().text, /^Nada foi alterado/);
+});
+
+test("typing during the wait ends apply-all without claiming nothing changed", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+  const text = "teh a\nrecieve b";
+  let applyLate;
+  const ui = await openField(
+    field,
+    text,
+    [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")],
+    [],
+    (apply) => {
+      applyLate = apply;
+    }
+  );
+  ui.openPanel();
+  await ui.click("Corrigir tudo", { settle: 0 });
+  while (!applyLate) {
+    await sleep(5);
+  }
+  textNodes(field)[0].nodeValue = "teh a!";
+  ui.pressKey();
+  await sleep(100);
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(textNodes(field)[0].nodeValue, "teh a!");
+  assert.doesNotMatch(ui.notice().text, /Nada foi alterado/);
+});
+
+// ---------------------------------------------------------------------------
 // Sender validation, token redaction, loopback-only daemon URL
 // ---------------------------------------------------------------------------
 
@@ -820,4 +1376,276 @@ test("updateSettings only accepts loopback http daemon URLs", async () => {
     const res = await harness.send({ type: "updateSettings", settings: { daemonUrl: url } });
     assert.equal(res.ok, true, url);
   }
+});
+
+// ---------------------------------------------------------------------------
+// A failed check is not clean text
+// ---------------------------------------------------------------------------
+
+/** Behaves like the engine: refuses empty text and flags every "teh" it is sent. */
+function fakeEngine(msg) {
+  if (!msg.text) {
+    return { ok: false, error: "empty text" };
+  }
+  const issues = [...msg.text.matchAll(/teh/g)].map((_m, nth) => {
+    const issue = issueAt(msg.text, "teh", nth, "the");
+    const offset = msg.offset || 0;
+    return { ...issue, rule_id: "test.teh", start: issue.start + offset, end: issue.end + offset };
+  });
+  return { ok: true, issues };
+}
+
+async function openChecked(value, check) {
+  const field = textarea(value);
+  const ui = await openField(field, value, [], [], undefined, check);
+  await sleep(5);
+  const edit = async (next) => {
+    field.value = next;
+    ui.pressKey();
+    await ui.runCheck();
+  };
+  return { field, ui, edit };
+}
+
+test("emptying one line keeps the issues of the other lines", async () => {
+  const { ui, edit } = await openChecked("teh a\nb\nteh c", fakeEngine);
+  assert.equal(ui.pill().text, "2");
+
+  await edit("teh a\n\nteh c");
+
+  assert.equal(ui.pill().text, "2");
+});
+
+const failures = {
+  "an ok:false report": () => ({ ok: false, error: "boom" }),
+  "a rejected message": () => Promise.reject(new Error("no background")),
+  "a missing reply": () => undefined,
+  "a reply that never comes": () => new Promise(() => {}),
+};
+
+for (const [name, failure] of Object.entries(failures)) {
+  test(`${name} shows that the text was not checked, and retry works`, async () => {
+    let broken = true;
+    const { ui } = await openChecked("all good here", (msg) =>
+      broken ? failure() : fakeEngine(msg)
+    );
+    await ui.expire();
+
+    assert.match(ui.pill().name || "", /Não foi possível verificar/);
+    assert.doesNotMatch(ui.pill().title, /tudo certo/);
+    assert.match(ui.notice().text, /Não foi possível verificar/);
+    ui.openPanel();
+    assert.doesNotMatch(ui.panel(), /Tudo certo/);
+
+    broken = false;
+    await ui.click("Tentar de novo");
+
+    assert.match(ui.pill().name, /tudo certo/);
+  });
+}
+
+test("a failed check keeps the issues the new text still proves, and no others", async () => {
+  let broken = false;
+  const { ui, edit } = await openChecked("teh a\nteh b", (msg) =>
+    broken ? { ok: false } : fakeEngine(msg)
+  );
+  broken = true;
+
+  await edit("teh a\nxx b");
+  ui.openPanel();
+
+  assert.match(ui.panel(), /Não foi possível verificar/);
+  assert.equal(ui.panel().match(/Ignorar/g)?.length, 1);
+});
+
+test("a reply for an older text is ignored and the newer text is checked", async () => {
+  const sent = [];
+  let release;
+  const field = textarea("teh old");
+  const ui = await openField(field, field.value, [], [], undefined, (msg) => {
+    sent.push(msg.text);
+    return sent.length === 1 ? new Promise((resolve) => (release = resolve)) : fakeEngine(msg);
+  });
+  field.value = "new and clean"; // changed by the page: no input event
+
+  release(fakeEngine({ text: "teh old" }));
+  await sleep(5);
+  assert.notEqual(ui.pill().text, "1");
+  assert.doesNotMatch(ui.pill().title, /tudo certo/);
+
+  await ui.runCheck();
+
+  assert.equal(sent.at(-1), "new and clean");
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("offsets stay right after accents and emoji are edited on an earlier line", async () => {
+  const { field, ui, edit } = await openChecked("Olá\nAção 🎉 teh fim", fakeEngine);
+
+  await edit("Olá 😀 você\nAção 🎉 teh fim");
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(field.value, "Olá 😀 você\nAção 🎉 the fim");
+});
+
+test("a dismissed issue stays dismissed after an edit earlier in the text", async () => {
+  const { ui, edit } = await openChecked("a\nteh b", fakeEngine);
+  ui.openPanel();
+  await ui.click("Ignorar");
+
+  await edit("a longer line\nteh b");
+
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("background.js matches dictionary words by byte offsets when emoji come first", async () => {
+  const harness = createBackgroundHarness({
+    storage: { personalDictionary: ["teh"] },
+    onWasmAnalyze: () => ({
+      ok: true,
+      // The engine counts characters; a JavaScript string counts each emoji twice.
+      issues: [{ rule_id: "r", start: 9, end: 12, char_start: 3, char_end: 6 }],
+    }),
+  });
+
+  const report = await harness.send({ type: "analyze", text: "🎉🎉 teh" });
+
+  assert.equal(report.issues.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Overlay controls react only to real user input
+// ---------------------------------------------------------------------------
+
+/** Every click a script could make on the overlay; returns how many it tried. */
+function scriptClicksEverything(ui) {
+  const targets = ui.created.filter((el) => el.listeners.click);
+  targets.forEach((el) => el.fire("click", false));
+  return targets.length;
+}
+
+function buttons(ui) {
+  return ui.created.filter((el) => el.tagName === "BUTTON" && el.listeners.click);
+}
+
+async function assertScriptIsIgnored(ui, field) {
+  const before = { text: field.value, panel: ui.panel(), sent: ui.sent.length, notice: ui.notice() };
+  assert.ok(scriptClicksEverything(ui) > 0);
+  await sleep(20);
+  assert.deepEqual(
+    { text: field.value, panel: ui.panel(), sent: ui.sent.length, notice: ui.notice() },
+    before
+  );
+}
+
+test("the overlay host exposes no open shadow root", async () => {
+  const { ui } = await openChecked("teh a", fakeEngine);
+  assert.ok(ui.host(), "the overlay is mounted");
+  assert.ok(!ui.host().shadowRoot);
+});
+
+test("script clicks on the pill and on every panel control do nothing", async () => {
+  const proposals = [{ original: "teh a teh", rewritten: "The a.", label: "Clear" }];
+  const field = textarea("teh a teh");
+  const issues = fakeEngine({ text: field.value }).issues;
+  const ui = await openField(field, field.value, issues, proposals);
+
+  await assertScriptIsIgnored(ui, field);
+  assert.equal(ui.panel(), "", "a script cannot open the panel");
+
+  ui.openPanel();
+  const labels = buttons(ui).map((b) => b.textContent || b.getAttribute("aria-label"));
+  for (const label of ["the", "Corrigir tudo", "+ Dicionário", "Ignorar", "Fechar", "✨ Melhorar frase"]) {
+    assert.ok(labels.includes(label), `the panel has ${label}`);
+  }
+  assert.ok(labels.some((l) => l?.startsWith("Pausar")));
+  await assertScriptIsIgnored(ui, field);
+
+  await ui.click("✨ Melhorar frase");
+  assert.ok(ui.sent.includes("rewrite"), "a real click still works");
+  await assertScriptIsIgnored(ui, field);
+});
+
+test("script events cannot close the panel, and real ones can", async () => {
+  const { ui } = await openChecked("teh a", fakeEngine);
+  ui.openPanel();
+  const popover = ui.created.find((el) => el.className === "gc-popover");
+  ui.pressKey("Escape", false);
+  ui.outsideClick(false);
+  assert.equal(popover.hidden, false);
+  ui.pressKey("Escape");
+  assert.equal(popover.hidden, true);
+});
+
+test("a script cannot retry a failed check", async () => {
+  const { field, ui } = await openChecked("all good here", () => ({ ok: false }));
+  ui.openPanel();
+  await assertScriptIsIgnored(ui, field);
+});
+
+test("text a page puts in a field is checked but stores nothing", async () => {
+  const { field, ui } = await openChecked("fine", fakeEngine);
+  field.value = "teh word"; // set by script
+  ui.pressKey("a", false);
+  await ui.runCheck();
+  scriptClicksEverything(ui);
+  await sleep(20);
+  assert.equal(ui.pill().text, "1");
+  assert.deepEqual([...new Set(ui.sent)], ["analyze"]);
+});
+
+test("a word is reported as added only when the dictionary took it", async () => {
+  const replies = [{ ok: false, full: true }, { ok: true }];
+  const { ui } = await openChecked("teh a", (msg) =>
+    msg.type === "addDictionaryWord" ? replies.shift() : fakeEngine(msg)
+  );
+  ui.openPanel();
+  await ui.click("+ Dicionário");
+  assert.match(ui.notice().text, /cheio/);
+  assert.equal(ui.pill().text, "1");
+
+  ui.openPanel();
+  await ui.click("+ Dicionário");
+  assert.match(ui.notice().text, /adicionada ao dicionário/);
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("online document controls ignore script clicks", async () => {
+  const field = textarea("");
+  const ui = await openField(field, "", [], [], undefined, () => ({ ok: true, issues: [] }), {
+    hostname: "docs.google.com",
+    pathname: "/document/d/x/edit",
+  });
+  await sleep(5);
+  scriptClicksEverything(ui);
+  assert.equal(ui.panel(), "");
+
+  ui.openPanel();
+  await assertScriptIsIgnored(ui, field);
+
+  buttons(ui).findLast((b) => b.getAttribute("aria-label") === "Fechar").fire("click");
+  assert.equal(ui.created.find((el) => el.className === "gc-popover").hidden, true);
+});
+
+test("background.js keeps both words when two tabs add at the same time", async () => {
+  const harness = createBackgroundHarness({ storage: { personalDictionary: ["old"] } });
+  await Promise.all([
+    harness.send({ type: "addDictionaryWord", word: "first" }, CONTENT_SENDER),
+    harness.send({ type: "toggleHostDisabled", host: "example.com" }, CONTENT_SENDER),
+    harness.send({ type: "addDictionaryWord", word: "second" }, CONTENT_SENDER),
+  ]);
+  assert.deepEqual([...harness.storageState.personalDictionary].sort(), ["first", "old", "second"]);
+});
+
+test("background.js refuses a word when the dictionary is full and keeps the old ones", async () => {
+  const full = Array.from({ length: 2000 }, (_, i) => `word${i}`);
+  const harness = createBackgroundHarness({ storage: { personalDictionary: full } });
+  const reply = await harness.send({ type: "addDictionaryWord", word: "extra" }, CONTENT_SENDER);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.full, true);
+  assert.deepEqual([...harness.storageState.personalDictionary], full);
+
+  const known = await harness.send({ type: "addDictionaryWord", word: "word0" }, CONTENT_SENDER);
+  assert.equal(known.ok, true);
 });

@@ -94,7 +94,7 @@ cargo run -p grammarcraft-cli -- commands                  # list all 57 command
 cargo run -p grammarcraft-cli -- quick-review --text "Their going to the office." --apply-all
 cargo run -p grammarcraft-cli -- check path/to/document.docx --format sarif
 cargo run -p grammarcraft-cli -- translate --target en --text "Olá, bom dia." --format json
-cargo run -p grammarcraft-cli -- api --listen 127.0.0.1:7985 --token local-dev-token
+cargo run -p grammarcraft-cli -- api --listen 127.0.0.1:7985 --token-file ~/.config/grammarcraft/api.token
 cargo xtask ci                                             # fmt, clippy, tests, layers, assets
 ```
 

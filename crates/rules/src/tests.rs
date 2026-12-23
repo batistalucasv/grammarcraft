@@ -147,7 +147,7 @@ fn personal_dictionary_and_ignored_set_stay_document_scoped() {
     dict.add("Xylophonia").expect("valid word");
 
     let mut ignored = IgnoredIssueSet::new();
-    let key = IgnoredIssueKey::new("clarity.redundancy", 14, "in order to").expect("valid key");
+    let key = IgnoredIssueKey::new("clarity.redundancy", 14, "in order to");
     ignored.ignore(key).expect("ignored");
 
     let report = engine
