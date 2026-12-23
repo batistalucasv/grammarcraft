@@ -605,7 +605,21 @@ enum Sniffed {
 
 /// Peek until the first bytes identify the protocol. A single `peek` may return fewer bytes than
 /// requested, so loop until the prefix is decided, the peer closes, or the deadline passes.
+///
+/// The caller's read timeout is restored afterwards: it is a property of the socket, so leaving the
+/// shortened one in place would drop idle NDJSON clients early.
 fn sniff_protocol(stream: &TcpStream, deadline: Instant) -> Result<Sniffed, String> {
+    let read_timeout = stream
+        .read_timeout()
+        .map_err(|e| format!("failed to read api tcp timeout: {e}"))?;
+    let sniffed = peek_protocol(stream, deadline);
+    stream
+        .set_read_timeout(read_timeout)
+        .map_err(|e| format!("failed to restore api tcp timeout: {e}"))?;
+    sniffed
+}
+
+fn peek_protocol(stream: &TcpStream, deadline: Instant) -> Result<Sniffed, String> {
     let mut peek = [0u8; 8];
     let mut last_len = 0usize;
     loop {
@@ -1326,15 +1340,15 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use grammarcraft_engine::Session;
     use serde_json::{Value, json};
 
     use super::{
-        ActiveConnGuard, ApiState, MAX_CONCURRENT_HTTP_CLIENTS, allowed_cors_origin, build_session,
-        dispatch_incoming_tcp, handle_tcp_client, parse_args, resolve_xdg_dict_path,
-        serve_ndjson_with_session,
+        ActiveConnGuard, ApiState, MAX_CONCURRENT_HTTP_CLIENTS, Sniffed, allowed_cors_origin,
+        build_session, dispatch_incoming_tcp, handle_tcp_client, parse_args, resolve_xdg_dict_path,
+        serve_ndjson_with_session, sniff_protocol,
     };
 
     fn send_raw_http_with_state(state: ApiState, raw_request: &str, token: &str) -> String {
@@ -1925,6 +1939,19 @@ mod tests {
         client.read_to_string(&mut response).unwrap();
         server.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    #[test]
+    fn sniffing_ndjson_keeps_the_connection_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let idle_timeout = Some(Duration::from_secs(30));
+        stream.set_read_timeout(idle_timeout).unwrap();
+        client.write_all(b"{\"id\":1}\n").unwrap();
+        let sniffed = sniff_protocol(&stream, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(matches!(sniffed, Sniffed::Ndjson));
+        assert_eq!(stream.read_timeout().unwrap(), idle_timeout);
     }
 
     #[test]
