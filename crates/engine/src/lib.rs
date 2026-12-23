@@ -20,6 +20,7 @@ mod docx_sync;
 mod error;
 pub mod file_access;
 pub mod gector_onnx;
+mod history;
 pub mod hotkey;
 mod io;
 mod onnx_manifest;
@@ -53,46 +54,37 @@ pub use os_bridge::{
 };
 pub use wordcraft_bridge::WordCraftControlBridge;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use grammarcraft_core::{
-    AiProposal, CitationValidationIssue, Document, IgnoredIssueSet, MAX_UNDO_STEPS,
-    PersonalDictionary, SimilarityReport, SnippetCatalog, StyleGuide, WritingGoals,
+    AiProposal, CitationValidationIssue, Document, IgnoredIssueSet, PersonalDictionary,
+    SimilarityReport, SnippetCatalog, StyleGuide, WritingGoals,
 };
 use grammarcraft_rules::AnalysisEngine;
 use serde_json::Value;
 
 use crate::ai::AiSessionState;
-
-#[derive(Debug, Clone, PartialEq)]
-struct HistorySnapshot {
-    doc: Document,
-    rich_docx: Option<craft_wordmodel::Document>,
-    goals: WritingGoals,
-    language_tag: String,
-    personal_dict: PersonalDictionary,
-    ignored: IgnoredIssueSet,
-    style_guide: StyleGuide,
-    snippets: SnippetCatalog,
-}
+use crate::history::{History, State};
 
 /// One editing session: the document, goals, dictionary, style guide, snippets,
 /// bounded history and analysis cache.
 #[derive(Debug)]
 pub struct Session {
-    doc: Document,
-    rich_docx: Option<craft_wordmodel::Document>,
+    doc: Arc<Document>,
+    rich_docx: Option<Arc<craft_wordmodel::Document>>,
     goals: WritingGoals,
     language_tag: String,
-    personal_dict: PersonalDictionary,
-    ignored: IgnoredIssueSet,
-    style_guide: StyleGuide,
-    snippets: SnippetCatalog,
+    personal_dict: Arc<PersonalDictionary>,
+    ignored: Arc<IgnoredIssueSet>,
+    style_guide: Arc<StyleGuide>,
+    snippets: Arc<SnippetCatalog>,
     engine: AnalysisEngine,
     clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer,
     onnx_specialists: BTreeMap<String, gector_onnx::GectorOnnxSpecialist>,
-    undo_stack: VecDeque<HistorySnapshot>,
-    redo_stack: VecDeque<HistorySnapshot>,
+    history: History,
+    /// States replaced by the running command, recorded only if it succeeds.
+    replaced: Vec<State>,
     last_report: Option<AnalysisReport>,
     pub(crate) ai: AiSessionState,
     last_similarity: Option<SimilarityReport>,
@@ -106,19 +98,19 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            doc: Document::new(),
+            doc: Arc::default(),
             rich_docx: None,
             goals: WritingGoals::default(),
             language_tag: "en-US".to_owned(),
-            personal_dict: PersonalDictionary::new(),
-            ignored: IgnoredIssueSet::new(),
-            style_guide: StyleGuide::new(),
-            snippets: SnippetCatalog::new(),
+            personal_dict: Arc::default(),
+            ignored: Arc::default(),
+            style_guide: Arc::default(),
+            snippets: Arc::default(),
             engine: AnalysisEngine::new(),
             clarity_tone: grammarcraft_rules::clarity_tone::ClarityToneAnalyzer::new(),
             onnx_specialists: BTreeMap::new(),
-            undo_stack: VecDeque::new(),
-            redo_stack: VecDeque::new(),
+            history: History::default(),
+            replaced: Vec::new(),
             last_report: None,
             ai: AiSessionState::default(),
             last_similarity: None,
@@ -157,7 +149,7 @@ impl Session {
     }
 
     pub fn rich_docx(&self) -> Option<&craft_wordmodel::Document> {
-        self.rich_docx.as_ref()
+        self.rich_docx.as_deref()
     }
 
     pub fn goals(&self) -> &WritingGoals {
@@ -439,26 +431,39 @@ impl Session {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo_stack.is_empty()
+        self.history.undo_len() > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo_stack.is_empty()
+        self.history.redo_len() > 0
     }
 
     pub fn undo_len(&self) -> usize {
-        self.undo_stack.len()
+        self.history.undo_len()
     }
 
     pub fn redo_len(&self) -> usize {
-        self.redo_stack.len()
+        self.history.redo_len()
+    }
+
+    /// Adds the words in a `CUSTOM.DIC` file to the personal dictionary without
+    /// an undo step, for loading the stored dictionary at start-up. Returns the
+    /// number of words added.
+    pub fn load_personal_dictionary(&mut self, path: &str) -> Result<usize, CmdError> {
+        let stored = io::import_custom_dictionary(path)?;
+        let mut merged = PersonalDictionary::clone(&self.personal_dict);
+        let added = merged.merge(&stored)?;
+        self.personal_dict = Arc::new(merged);
+        self.invalidate_report();
+        Ok(added)
     }
 
     /// Runs a command by id.
     ///
     /// Unknown ids, disabled commands and bad parameters are errors, never
     /// panics: the id and the parameters can both come from a file, a socket
-    /// or an agent.
+    /// or an agent. A command that fails leaves the document and history as
+    /// they were.
     pub fn run(&mut self, id: &str, params: &Value) -> CmdResult {
         let spec = registry()
             .get(id)
@@ -466,43 +471,65 @@ impl Session {
         if let Some(reason) = (spec.enabled)(self) {
             return Err(CmdError::Disabled(reason.to_owned()));
         }
-        (spec.run)(self, params)
+        let result = (spec.run)(self, params);
+        let mut replaced = std::mem::take(&mut self.replaced).into_iter();
+        if result.is_ok() {
+            replaced.for_each(|before| self.history.record(before));
+        } else if let Some(before) = replaced.next() {
+            self.restore(before);
+        }
+        result
     }
 
-    fn snapshot(&self) -> HistorySnapshot {
-        HistorySnapshot {
-            doc: self.doc.clone(),
+    pub(crate) fn snapshot(&self) -> State {
+        State {
+            doc: Arc::clone(&self.doc),
             rich_docx: self.rich_docx.clone(),
             goals: self.goals,
             language_tag: self.language_tag.clone(),
-            personal_dict: self.personal_dict.clone(),
-            ignored: self.ignored.clone(),
-            style_guide: self.style_guide.clone(),
-            snippets: self.snippets.clone(),
+            personal_dict: Arc::clone(&self.personal_dict),
+            ignored: Arc::clone(&self.ignored),
+            style_guide: Arc::clone(&self.style_guide),
+            snippets: Arc::clone(&self.snippets),
         }
     }
 
-    fn restore(&mut self, snap: HistorySnapshot) {
-        self.doc = snap.doc;
-        self.rich_docx = snap.rich_docx;
-        self.goals = snap.goals;
-        self.language_tag = snap.language_tag;
-        self.personal_dict = snap.personal_dict;
-        self.ignored = snap.ignored;
-        self.style_guide = snap.style_guide;
-        self.snippets = snap.snippets;
+    fn restore(&mut self, state: State) {
+        self.doc = state.doc;
+        self.rich_docx = state.rich_docx;
+        self.goals = state.goals;
+        self.language_tag = state.language_tag;
+        self.personal_dict = state.personal_dict;
+        self.ignored = state.ignored;
+        self.style_guide = state.style_guide;
+        self.snippets = state.snippets;
         self.last_report = None;
     }
 
-    pub(crate) fn commit_full_text(&mut self, candidate: Document) -> Result<(), CmdError> {
-        let mut next_docx = self.rich_docx.clone();
-        if let Some(ref mut word_doc) = next_docx {
-            docx_sync::sync_full_text(word_doc, self.doc.text(), candidate.text())?;
+    /// The one way a command changes undoable state. Does nothing when `next`
+    /// equals the current state. Do all fallible work before calling it.
+    pub(crate) fn commit(&mut self, mut next: State) {
+        let current = self.snapshot();
+        next.share_unchanged(&current);
+        if next == current {
+            // Equal, but maybe freshly read from a file: keep its markup.
+            self.rich_docx = next.rich_docx;
+            return;
         }
-        self.push_undo();
-        self.doc = candidate;
-        self.rich_docx = next_docx;
-        self.invalidate_report();
+        self.restore(next);
+        self.replaced.push(current);
+    }
+
+    pub(crate) fn commit_full_text(&mut self, candidate: Document) -> Result<(), CmdError> {
+        if candidate == *self.doc {
+            return Ok(());
+        }
+        let mut next = self.snapshot();
+        if let Some(word_doc) = next.rich_docx.as_mut() {
+            docx_sync::sync_full_text(Arc::make_mut(word_doc), self.doc.text(), candidate.text())?;
+        }
+        next.doc = Arc::new(candidate);
+        self.commit(next);
         Ok(())
     }
 
@@ -513,47 +540,38 @@ impl Session {
         end: usize,
         replacement: &str,
     ) -> Result<(), CmdError> {
-        let mut next_docx = self.rich_docx.clone();
-        if let Some(ref mut word_doc) = next_docx {
-            docx_sync::sync_spans(word_doc, self.doc.text(), &[(start, end, replacement)])?;
+        if candidate == *self.doc {
+            return Ok(());
         }
-        self.push_undo();
-        self.doc = candidate;
-        self.rich_docx = next_docx;
-        self.invalidate_report();
+        let mut next = self.snapshot();
+        if let Some(word_doc) = next.rich_docx.as_mut() {
+            docx_sync::sync_spans(
+                Arc::make_mut(word_doc),
+                self.doc.text(),
+                &[(start, end, replacement)],
+            )?;
+        }
+        next.doc = Arc::new(candidate);
+        self.commit(next);
         Ok(())
     }
 
-    fn push_undo(&mut self) {
-        if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(self.snapshot());
-        self.redo_stack.clear();
-    }
-
     fn undo(&mut self) -> Result<(), CmdError> {
-        let prev = self
-            .undo_stack
-            .pop_back()
+        let current = self.snapshot();
+        let previous = self
+            .history
+            .undo(current)
             .ok_or_else(|| CmdError::Disabled("nothing to undo".to_owned()))?;
-        if self.redo_stack.len() >= MAX_UNDO_STEPS {
-            self.redo_stack.pop_front();
-        }
-        self.redo_stack.push_back(self.snapshot());
-        self.restore(prev);
+        self.restore(previous);
         Ok(())
     }
 
     fn redo(&mut self) -> Result<(), CmdError> {
+        let current = self.snapshot();
         let next = self
-            .redo_stack
-            .pop_back()
+            .history
+            .redo(current)
             .ok_or_else(|| CmdError::Disabled("nothing to redo".to_owned()))?;
-        if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(self.snapshot());
         self.restore(next);
         Ok(())
     }

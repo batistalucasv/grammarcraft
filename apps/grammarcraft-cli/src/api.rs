@@ -152,15 +152,15 @@ fn load_persisted_dictionary(session: &mut Session, path: &Path) -> Result<(), S
             path.display()
         )
     })?;
-    grammarcraft_engine::file_access::unconfined(|| {
-        session.run("dict.import", &json!({ "path": path_str }))
-    })
-    .map_err(|e| {
-        format!(
-            "failed to load personal dictionary `{}`: {e}",
-            path.display()
-        )
-    })?;
+    // Not the `dict.import` command: that would be an undo step, and undoing it empties the
+    // dictionary that the next `dict.add` writes back to this file.
+    grammarcraft_engine::file_access::unconfined(|| session.load_personal_dictionary(path_str))
+        .map_err(|e| {
+            format!(
+                "failed to load personal dictionary `{}`: {e}",
+                path.display()
+            )
+        })?;
     Ok(())
 }
 
@@ -1543,6 +1543,46 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn undo_after_start_does_not_erase_the_stored_dictionary() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dict_path = std::env::temp_dir().join(format!(
+            "grammarcraft-api-dict-undo-{}-{nanos}.dic",
+            std::process::id()
+        ));
+        std::fs::write(&dict_path, "xylophonia\n").expect("write stored dictionary");
+        let args = [
+            "--stdio".to_owned(),
+            "--dict-file".to_owned(),
+            dict_path.to_string_lossy().into_owned(),
+        ];
+        let cfg = parse_args(&args).expect("parse --dict-file");
+        let session = build_session(&cfg).expect("build session");
+        assert!(session.personal_dict().contains("xylophonia"));
+
+        let input = format!(
+            "{}\n{}\n",
+            json!({ "id": 1, "method": "v1.history.undo" }),
+            json!({ "id": 2, "method": "v1.dict.add", "params": { "word": "Quuxorama" } }),
+        );
+        let mut out = Vec::new();
+        serve_ndjson_with_session(
+            session,
+            &mut Cursor::new(input.into_bytes()),
+            &mut out,
+            None,
+            cfg.dict_file.clone(),
+        )
+        .expect("serve");
+        let stored = std::fs::read_to_string(&dict_path).expect("read stored dictionary");
+        let _ = std::fs::remove_file(&dict_path);
+        assert!(stored.contains("xylophonia"), "stored words lost: {stored}");
+        assert!(stored.to_lowercase().contains("quuxorama"));
     }
 
     #[test]
