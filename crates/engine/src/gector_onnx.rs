@@ -1980,9 +1980,7 @@ fn push_onnx_edit(
     {
         return false;
     }
-    if let Ok(key) = IgnoredIssueKey::new("model.gector.onnx", start, snippet)
-        && ignored.is_ignored(&key)
-    {
+    if ignored.is_ignored(&IgnoredIssueKey::new("model.gector.onnx", start, snippet)) {
         return false;
     }
     let confidence = if conf_p >= 0.80 {
