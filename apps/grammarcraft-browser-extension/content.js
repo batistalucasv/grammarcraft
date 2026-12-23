@@ -88,6 +88,12 @@
   let toastTimer = null;
 
   let currentIssues = [];
+  let pendingWrite = null; // { el, abort } while a correction is being written
+  // Editors that own their model apply input after the command returns.
+  const WRITE_POLL_MS = 16;
+  const WRITE_POLLS = 25; // about 400 ms
+  const STABLE_POLLS = 5;
+  const USER_INPUT_TYPE_RE = /^(insertReplacementText|insertFromDrop|insertFromPaste|insertCompositionText|history|deleteByCut|deleteByDrag)/;
   let dismissedKeys = new Set();
   let sessionDictionaryWords = new Set();
   let prevParagraphs = null;
@@ -1150,7 +1156,13 @@
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
       return el.value || "";
     }
-    return (el.innerText || el.textContent || "").replace(/\u00a0/g, " ");
+    return readRichText(el).text;
+  }
+
+  function readRichText(el) {
+    return TextUtils.textModel(el, (node) =>
+      window.getComputedStyle ? window.getComputedStyle(node) : null
+    );
   }
 
   function utf8ByteToCharIndex(text, byteIndex) {
@@ -1176,80 +1188,54 @@
     return `${before}${replacement}${after}`;
   }
 
-  // Maps a character span [charStart, charEnd] across ALL text nodes of a contenteditable root.
-  function buildContentEditableRange(root, text, charStart, charEnd) {
-    if (!root || charStart >= charEnd || charStart < 0) {
-      return null;
-    }
-    const needle = text.slice(charStart, charEnd);
-    if (!needle) {
-      return null;
-    }
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const segments = [];
-    let flat = "";
-    let node;
-    while ((node = walker.nextNode())) {
-      const raw = (node.nodeValue || "").replace(/\u00a0/g, " ");
-      if (!raw.length) {
-        continue;
-      }
-      segments.push({ node, start: flat.length, end: flat.length + raw.length });
-      flat += raw;
-    }
-    if (!segments.length) {
-      return null;
-    }
-
-    // Prefer exact position match if text matches directly; otherwise find nearest occurrence of needle.
-    let matchStart = -1;
-    if (flat.slice(charStart, charEnd) === needle) {
-      matchStart = charStart;
-    } else {
-      const searchFrom = Math.max(0, charStart - 24);
-      const idx = flat.indexOf(needle, searchFrom);
-      if (idx !== -1 && Math.abs(idx - charStart) <= 64) {
-        matchStart = idx;
-      } else {
-        const firstIdx = flat.indexOf(needle);
-        if (firstIdx !== -1) {
-          matchStart = firstIdx;
-        }
-      }
-    }
-    if (matchStart === -1) {
-      return null;
-    }
-    const matchEnd = matchStart + needle.length;
-
-    let startNode = null;
-    let startOffset = 0;
-    let endNode = null;
-    let endOffset = 0;
-
-    for (const seg of segments) {
-      if (!startNode && matchStart >= seg.start && matchStart < seg.end) {
-        startNode = seg.node;
-        startOffset = matchStart - seg.start;
-      }
-      if (matchEnd > seg.start && matchEnd <= seg.end) {
-        endNode = seg.node;
-        endOffset = matchEnd - seg.start;
-        break;
-      }
-    }
-    if (!startNode || !endNode) {
+  function rangeFor(model, start, end) {
+    const at = TextUtils.locateSpan(model, start, end);
+    if (!at) {
       return null;
     }
     try {
       const range = document.createRange();
-      range.setStart(startNode, startOffset);
-      range.setEnd(endNode, endOffset);
+      range.setStart(at.startNode, at.startOffset);
+      range.setEnd(at.endNode, at.endOffset);
       return range;
     } catch (_err) {
       return null;
     }
+  }
+
+  // Ties an issue to the exact text and UTF-16 offsets it is valid for.
+  function anchorIssue(issue, snapshot, start, end) {
+    return {
+      ...issue,
+      start: TextUtils.charIndexToUtf8Byte(snapshot, start),
+      end: TextUtils.charIndexToUtf8Byte(snapshot, end),
+      at: { snapshot, start, end, expected: snapshot.slice(start, end) },
+    };
+  }
+
+  function anchorReported(issue, snapshot) {
+    return anchorIssue(
+      issue,
+      snapshot,
+      utf8ByteToCharIndex(snapshot, issue.start),
+      utf8ByteToCharIndex(snapshot, issue.end)
+    );
+  }
+
+  // Keeps only the issues whose place is provably unaffected by the change to `text`.
+  function rebaseIssues(issues, text) {
+    const kept = [];
+    for (const issue of issues) {
+      const at = issue.at;
+      if (!at) {
+        continue;
+      }
+      const start = TextUtils.rebaseOffset(at.snapshot, text, at.start, at.end);
+      if (start !== null) {
+        kept.push(anchorIssue(issue, text, start, start + at.end - at.start));
+      }
+    }
+    return kept;
   }
 
   function setInputOrTextareaValue(el, nextText, caretPos = null) {
@@ -1274,89 +1260,284 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function runProgrammaticEdit(fn) {
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // A word left selected by a write that did not happen would be replaced by the next key.
+  function releaseSelection() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && !sel.isCollapsed && typeof sel.collapseToEnd === "function") {
+      sel.collapseToEnd();
+    }
+  }
+
+  function abortWrite(why) {
+    if (pendingWrite && !pendingWrite.abort) {
+      releaseSelection();
+      pendingWrite.abort = why;
+    }
+  }
+
+  function selectionHolds(sel, expected) {
+    const flat = (text) => text.replace(/[\u00a0\r\n]/g, " ");
+    return sel.rangeCount > 0 && flat(String(sel.getRangeAt(0))) === flat(expected);
+  }
+
+  function announceInput(el, range, text) {
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      inputType: text ? "insertText" : "deleteContentBackward",
+      data: text || null,
+    };
+    if (typeof StaticRange === "function") {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      init.targetRanges = [
+        new StaticRange({ startContainer, startOffset, endContainer, endOffset }),
+      ];
+    }
+    return el.dispatchEvent(new InputEvent("beforeinput", init)) === false;
+  }
+
+  // Waits, within a bound, for the editor to show the result of the one write made.
+  async function awaitWrite(el, before, wanted, op) {
+    let last = before;
+    let stable = 0;
+    for (let poll = 0; ; poll += 1) {
+      if (!el.isConnected) {
+        return "interrupted";
+      }
+      const actual = getElementText(el);
+      if (actual === wanted) {
+        return "";
+      }
+      if (op.abort) {
+        return "interrupted";
+      }
+      stable = actual === last ? stable + 1 : 0;
+      last = actual;
+      if (poll >= WRITE_POLLS || (actual !== before && stable >= STABLE_POLLS)) {
+        return actual === before ? "rejected" : "unexpected";
+      }
+      await pause(WRITE_POLL_MS);
+    }
+  }
+
+  // Selects exactly the edit's range in a rich editor and types over it. Never writes twice.
+  async function writeRichEdit(el, edit, op) {
+    el.focus();
+    const model = readRichText(el);
+    if (!TextUtils.editMatches(model.text, edit)) {
+      return "changed";
+    }
+    const range = /[\r\n]/.test(edit.replacement) ? null : rangeFor(model, edit.start, edit.end);
+    const sel = window.getSelection();
+    if (!range || !sel || !document.execCommand) {
+      return "unmappable";
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    if (!selectionHolds(sel, edit.expected)) {
+      return "unmappable";
+    }
+    // The browser reports the selection later, and a key pressed meanwhile would replace the
+    // word. Tell the editor now and write in this same task.
+    document.dispatchEvent(new Event("selectionchange"));
+    if (getElementText(el) !== model.text) {
+      return "changed";
+    }
+    if (!selectionHolds(sel, edit.expected)) {
+      return "unmappable";
+    }
+    // Editors that own their model act on `beforeinput`, which execCommand may not send.
+    // Offer it first; type natively only if nobody claimed it, so there is one write.
+    const claimed = announceInput(el, range, edit.replacement);
+    if (!claimed && getElementText(el) === model.text) {
+      if (edit.replacement) {
+        document.execCommand("insertText", false, edit.replacement);
+      } else {
+        document.execCommand("delete", false);
+      }
+    }
+    const wanted =
+      model.text.slice(0, edit.start) +
+      edit.replacement.replace(/\u00a0/g, " ") +
+      model.text.slice(edit.end);
+    return awaitWrite(el, model.text, wanted, op);
+  }
+
+  // The only write path into a page field. `edits` carry UTF-16 offsets into `snapshot`
+  // plus the text expected there; anything that cannot be proven is refused.
+  async function applyEdits(el, snapshot, edits, op) {
+    const ordered = [];
+    for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+      if (!ordered.length || edit.end <= ordered[ordered.length - 1].start) {
+        ordered.push(edit);
+      }
+    }
+    const result = { ok: false, reason: "changed", total: ordered.length, done: [], text: snapshot };
+    if (
+      !el ||
+      !el.isConnected ||
+      !ordered.length ||
+      getElementText(el) !== snapshot ||
+      !ordered.every((edit) => TextUtils.editMatches(snapshot, edit))
+    ) {
+      return result;
+    }
+    const splice = (text, edit) =>
+      text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+
     isApplyingProgrammaticEdit = true;
     try {
-      return fn();
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const updated = ordered.reduce(splice, snapshot);
+        if (el.readOnly || el.disabled) {
+          return { ...result, reason: "rejected" };
+        }
+        if (el.maxLength >= 0 && updated.length > el.maxLength) {
+          return { ...result, reason: "rejected" };
+        }
+        typeIntoField(el, snapshot, updated, ordered);
+        if (el.value !== updated) {
+          return { ...result, reason: "unexpected" };
+        }
+        return { ...result, ok: true, reason: "", done: ordered, text: updated };
+      }
+
+      for (const edit of ordered) {
+        if (result.done.length) {
+          await pause(WRITE_POLL_MS); // Let the editor settle; nothing is selected by us here.
+        }
+        const gone = op.abort || !el.isConnected || activeElement !== el;
+        const reason = gone ? "interrupted" : await writeRichEdit(el, edit, op);
+        if (reason) {
+          if (reason !== "interrupted") {
+            releaseSelection();
+          }
+          return { ...result, reason };
+        }
+        result.done.push(edit);
+        result.text = splice(result.text, edit);
+      }
+      return { ...result, ok: true, reason: "" };
     } finally {
       isApplyingProgrammaticEdit = false;
     }
   }
 
+  const REFUSAL_MESSAGES = {
+    changed: "O texto mudou. Verificando de novo…",
+    unmappable: "Não dá para aplicar neste trecho com segurança.",
+    rejected: "O editor não aceitou a alteração.",
+    unexpected: "O editor alterou o texto de forma inesperada. Confira (Ctrl+Z desfaz).",
+    interrupted: "Aplicação interrompida. Confira o texto.",
+  };
+
+  function reportRefusal(el, snapshot, result) {
+    // "Nothing changed" is only said when the field still holds the analyzed text.
+    let prefix = el && el.isConnected && getElementText(el) === snapshot ? "Nada foi alterado. " : "";
+    if (result.total > 1) {
+      prefix = `Aplicadas ${result.done.length} de ${result.total} correções. `;
+    }
+    showFloatingToast(prefix + REFUSAL_MESSAGES[result.reason], 6000);
+  }
+
+  // Writes, then retires every offset the write (or the refusal) made stale.
+  async function commitEdits(el, snapshot, edits) {
+    if (pendingWrite) {
+      showFloatingToast("Aguarde a correção anterior terminar.");
+      return { ok: false, reason: "busy" };
+    }
+    const op = { el, abort: "" };
+    pendingWrite = op;
+    // Nothing analyzed before or during the write may be applied.
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    prevParagraphs = null;
+    analysisSeq += 1;
+    isAnalyzing = false;
+    clearUnderlinesWhileTyping();
+    let result;
+    try {
+      result = await applyEdits(el, snapshot, edits, op);
+    } finally {
+      pendingWrite = null;
+    }
+    if (!result.ok) {
+      reportRefusal(el, snapshot, result);
+    }
+    if (activeElement !== el) {
+      return result; // The issues on screen now belong to another field.
+    }
+    if (result.ok && !op.abort) {
+      // `done` is ordered last to first, so each shift leaves the earlier offsets intact.
+      for (const edit of result.done) {
+        const shift = edit.replacement.length - (edit.end - edit.start);
+        currentIssues = currentIssues
+          .filter((i) => i.at && (i.at.end <= edit.start || i.at.start >= edit.end))
+          .map((i) =>
+            i.at.start >= edit.end
+              ? { ...i, at: { ...i.at, start: i.at.start + shift, end: i.at.end + shift } }
+              : i
+          );
+      }
+      currentIssues = currentIssues.map((i) => anchorIssue(i, result.text, i.at.start, i.at.end));
+    } else {
+      currentIssues = [];
+    }
+    popoverIssues = currentIssues;
+    renderUnderlines();
+    renderPill();
+    // While the user types, their own debounce will run the next analysis.
+    scheduleAnalyze(FOCUS_SETTLE_MS);
+    return result;
+  }
+
+  function issueEdit(issue, replacement) {
+    const at = issue.at || {};
+    return { start: at.start, end: at.end, expected: at.expected, replacement };
+  }
+
   function replaceSingleIssue(el, issue, replacement) {
-    return runProgrammaticEdit(() => {
-      const text = getElementText(el);
-      const charStart = utf8ByteToCharIndex(text, issue.start);
-      const charEnd = utf8ByteToCharIndex(text, issue.end);
-
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-        setInputOrTextareaValue(el, updated, charStart + replacement.length);
-        return;
-      }
-
-      // Surgical Range edit preserves formatting, mentions, emojis, and undo history in Lexical/Slate/Gmail.
-      el.focus();
-      const range = buildContentEditableRange(el, text, charStart, charEnd);
-      const sel = window.getSelection();
-      if (range && sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
-          return;
-        }
-      }
-
-      const updated = applyUtf8ByteReplacement(text, issue.start, issue.end, replacement);
-      if (sel) {
-        sel.selectAllChildren(el);
-        if (document.execCommand && document.execCommand("insertText", false, updated)) {
-          return;
-        }
-      }
-      el.innerText = updated;
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          inputType: "insertText",
-          data: updated,
-        })
-      );
-    });
+    return commitEdits(el, issue.at && issue.at.snapshot, [issueEdit(issue, replacement)]);
   }
 
   function applyAllFixesInElement(el, issues) {
-    return runProgrammaticEdit(() => {
-      const sorted = [...issues]
-        .filter((i) => Array.isArray(i.replacements) && i.replacements.length > 0)
-        .sort((a, b) => b.start - a.start);
-      let lastStart = Infinity;
-      const actionable = [];
-      for (const issue of sorted) {
-        if (issue.end > lastStart) {
-          continue;
-        }
-        actionable.push(issue);
-        lastStart = issue.start;
-      }
-      if (!actionable.length) {
-        return;
-      }
+    const actionable = issues.filter(
+      (i) => Array.isArray(i.replacements) && i.replacements.length > 0
+    );
+    if (!actionable.length) {
+      return;
+    }
+    const snapshot = actionable[0].at && actionable[0].at.snapshot;
+    commitEdits(
+      el,
+      snapshot,
+      actionable.map((i) => issueEdit(i, i.replacements[0]))
+    );
+  }
 
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        let updated = getElementText(el);
-        for (const issue of actionable) {
-          updated = applyUtf8ByteReplacement(updated, issue.start, issue.end, issue.replacements[0]);
-        }
-        setInputOrTextareaValue(el, updated);
-        return;
-      }
-
-      // Apply in reverse offset order surgically so earlier ranges stay valid.
-      for (const issue of actionable) {
-        replaceSingleIssue(el, issue, issue.replacements[0]);
-      }
-    });
+  // Types the change as one native edit, so the field's own undo reverts it.
+  function typeIntoField(el, before, updated, ordered) {
+    const start = ordered[ordered.length - 1].start;
+    const end = ordered[0].end;
+    const inserted = updated.slice(start, updated.length - (before.length - end));
+    let selected = false;
+    try {
+      el.focus();
+      el.setSelectionRange(start, end);
+      selected = true;
+    } catch (_err) {
+      // Some input types (e.g. email) have no selection API.
+    }
+    if (!selected || !document.execCommand) {
+      const single = ordered.length === 1;
+      setInputOrTextareaValue(el, updated, single ? start + inserted.length : null);
+      return;
+    }
+    document.execCommand(inserted ? "insertText" : "delete", false, inserted);
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function isNonTypingKeyEvent(event) {
@@ -1386,6 +1567,9 @@
   function getIssueSnippet(text, issue) {
     if (!text || !issue) {
       return "";
+    }
+    if (issue.at) {
+      return issue.at.expected.trim();
     }
     if (
       typeof issue.char_start === "number" &&
@@ -1499,87 +1683,22 @@
     return { text: fullText.slice(tailStart), baseCharOffset: tailStart };
   }
 
-  function applyRewriteProposalInElement(el, baseText, proposal, baseCharOffset = 0) {
+  async function applyRewriteProposalInElement(el, snapshot, baseText, proposal, baseCharOffset = 0) {
     if (!el || !proposal || typeof proposal.rewritten !== "string") {
       return false;
     }
-    const currentText = getElementText(el);
-    let charStart =
-      typeof proposal.char_start === "number" ? proposal.char_start + baseCharOffset : -1;
-    let charEnd =
-      typeof proposal.char_end === "number" ? proposal.char_end + baseCharOffset : -1;
-
-    if (
-      (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) &&
+    // Proposal byte offsets are relative to the text that was sent for rewriting.
+    const hasSpan =
       typeof proposal.start === "number" &&
       typeof proposal.end === "number" &&
-      proposal.end > proposal.start
-    ) {
-      const localStart = utf8ByteToCharIndex(baseText, proposal.start);
-      const localEnd = utf8ByteToCharIndex(baseText, proposal.end);
-      charStart = localStart + baseCharOffset;
-      charEnd = localEnd + baseCharOffset;
-    }
-
-    if (
-      proposal.original &&
-      (charStart < 0 ||
-        charEnd <= charStart ||
-        charEnd > currentText.length ||
-        currentText.slice(charStart, charEnd) !== proposal.original)
-    ) {
-      const searchFrom = Math.max(0, (charStart >= 0 ? charStart : baseCharOffset) - 32);
-      let idx = currentText.indexOf(proposal.original, searchFrom);
-      if (idx === -1) {
-        idx = currentText.indexOf(proposal.original);
-      }
-      if (idx !== -1) {
-        charStart = idx;
-        charEnd = idx + proposal.original.length;
-      }
-    }
-
-    if (charStart < 0 || charEnd <= charStart || charEnd > currentText.length) {
-      return false;
-    }
-
-    const replacement = proposal.rewritten;
-    return runProgrammaticEdit(() => {
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const updated =
-          currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
-        setInputOrTextareaValue(el, updated, charStart + replacement.length);
-        return true;
-      }
-
-      el.focus();
-      const range = buildContentEditableRange(el, currentText, charStart, charEnd);
-      const sel = window.getSelection();
-      if (range && sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (document.execCommand && document.execCommand("insertText", false, replacement)) {
-          return true;
-        }
-      }
-      const updated =
-        currentText.slice(0, charStart) + replacement + currentText.slice(charEnd);
-      if (sel) {
-        sel.selectAllChildren(el);
-        if (document.execCommand && document.execCommand("insertText", false, updated)) {
-          return true;
-        }
-      }
-      el.innerText = updated;
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          inputType: "insertText",
-          data: updated,
-        })
-      );
-      return true;
-    });
+      String(snapshot).slice(baseCharOffset, baseCharOffset + baseText.length) === baseText;
+    const edit = {
+      start: hasSpan ? baseCharOffset + utf8ByteToCharIndex(baseText, proposal.start) : -1,
+      end: hasSpan ? baseCharOffset + utf8ByteToCharIndex(baseText, proposal.end) : -1,
+      expected: proposal.original,
+      replacement: proposal.rewritten,
+    };
+    return (await commitEdits(el, snapshot, [edit])).ok;
   }
 
   async function requestSentenceRewrite(targetText, baseCharOffset = 0) {
@@ -1597,6 +1716,7 @@
       return;
     }
     const reqSeq = analysisSeq;
+    const snapshot = activeElement ? getElementText(activeElement) : "";
     rewriteState = {
       status: "loading",
       proposals: [],
@@ -1628,6 +1748,7 @@
       rewriteState = {
         status: "done",
         proposals,
+        snapshot,
         baseText: clean,
         baseCharOffset,
         message: proposals.length === 0 ? "Frase já está clara e concisa!" : "",
@@ -2075,12 +2196,13 @@
     underlineLayerEl.style.height = `${Math.round(rect.height)}px`;
     underlineLayerEl.hidden = false;
 
-    const text = getElementText(activeElement);
-    if (activeElement.isContentEditable) {
-      for (const issue of currentIssues.slice(0, 16)) {
-        const cStart = utf8ByteToCharIndex(text, issue.start);
-        const cEnd = utf8ByteToCharIndex(text, issue.end);
-        const range = buildContentEditableRange(activeElement, text, cStart, cEnd);
+    const model = activeElement.isContentEditable ? readRichText(activeElement) : null;
+    const text = model ? model.text : getElementText(activeElement);
+    // Offsets from an older text would underline the wrong words.
+    const current = currentIssues.filter((i) => i.at && i.at.snapshot === text).slice(0, 16);
+    if (model) {
+      for (const issue of current) {
+        const range = rangeFor(model, issue.at.start, issue.at.end);
         if (!range) {
           continue;
         }
@@ -2136,9 +2258,9 @@
 
     const textNode = mirror.firstChild;
     if (textNode) {
-      for (const issue of currentIssues.slice(0, 16)) {
-        const cStart = utf8ByteToCharIndex(text, issue.start);
-        const cEnd = utf8ByteToCharIndex(text, issue.end);
+      for (const issue of current) {
+        const cStart = issue.at.start;
+        const cEnd = issue.at.end;
         if (cStart >= cEnd || cEnd > text.length) {
           continue;
         }
@@ -2329,25 +2451,19 @@
       if (!activeElement) {
         return;
       }
-      const applied = applyRewriteProposalInElement(
+      const pending = applyRewriteProposalInElement(
         activeElement,
+        rewriteState.snapshot,
         baseText,
         proposal,
         baseCharOffset
       );
-      if (applied) {
-        showFloatingToast("Frase melhorada aplicada");
-        closePopover();
-        scheduleAnalyze(FOCUS_SETTLE_MS);
-      } else {
-        copyTextToClipboard(proposal.rewritten).then((copied) => {
-          showFloatingToast(
-            copied
-              ? "Frase melhorada copiada — pressione Ctrl+V"
-              : "Não foi possível aplicar a reescrita."
-          );
-        });
-      }
+      closePopover();
+      pending.then((applied) => {
+        if (applied) {
+          showFloatingToast("Frase melhorada aplicada");
+        }
+      });
     };
 
     const dismissIssue = (issue) => {
@@ -2405,7 +2521,6 @@
           }
           replaceSingleIssue(activeElement, issue, rep);
           closePopover();
-          scheduleAnalyze(FOCUS_SETTLE_MS);
         },
         "Aplicar correção"
       );
@@ -2497,7 +2612,6 @@
         }
         applyAllFixesInElement(activeElement, currentIssues);
         closePopover();
-        scheduleAnalyze(FOCUS_SETTLE_MS);
       });
       headerActions.appendChild(fixAll);
     }
@@ -2589,7 +2703,6 @@
             }
             replaceSingleIssue(activeElement, issue, rep);
             closePopover();
-            scheduleAnalyze(FOCUS_SETTLE_MS);
           },
           "Aplicar correção"
         );
@@ -2711,6 +2824,7 @@
     if (!el || el === activeElement) {
       return;
     }
+    abortWrite("moved");
     clearTimeout(debounceTimer);
     debounceTimer = null;
     analysisSeq += 1;
@@ -2734,6 +2848,7 @@
     if (!el) {
       return;
     }
+    abortWrite("typing");
     if (el !== activeElement) {
       activateElement(el, { typing: true, skipInitialAnalyze: true });
     }
@@ -2776,7 +2891,7 @@
   function scheduleAnalyze(delayMs = IDLE_DEBOUNCE_MS) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
-    if (!activeElement || isTyping) {
+    if (!activeElement || isTyping || pendingWrite) {
       return;
     }
     const trimmed = getElementText(activeElement).trim();
@@ -2811,6 +2926,7 @@
   async function runAnalysis(targetSnapshot, seq) {
     if (
       seq !== analysisSeq ||
+      pendingWrite ||
       isTyping ||
       !activeElement ||
       activeElement !== targetSnapshot ||
@@ -2851,6 +2967,9 @@
       return;
     }
     isAnalyzing = false;
+    if (pendingWrite) {
+      return;
+    }
     if (!report || !report.ok || report.disabled) {
       isHostDisabled = Boolean(report && report.disabled);
       currentIssues = [];
@@ -2860,13 +2979,19 @@
     }
     isHostDisabled = false;
     const incoming = filterIssuesAgainstSessionDict(
-      (report.issues || []).filter(
-        (issue) => !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`)
-      ),
+      (report.issues || [])
+        .filter(
+          (issue) =>
+            !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`) &&
+            // A delta reply outside the line it was asked about has unusable offsets.
+            (!payload.isDelta ||
+              (issue.start >= payload.offset && issue.end <= payload.lineEndOffset))
+        )
+        .map((issue) => anchorReported(issue, text)),
       text
     );
     if (payload.isDelta) {
-      const kept = currentIssues.filter(
+      const kept = rebaseIssues(currentIssues, text).filter(
         (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
       );
       currentIssues = [...kept, ...incoming];
@@ -3334,8 +3459,8 @@
       return;
     }
     clearTimeout(toastTimer);
-    toastEl.textContent = message;
     toastEl.hidden = false;
+    toastEl.textContent = message;
 
     const anchor = pillEl.getBoundingClientRect();
     const toastW = toastEl.offsetWidth || 260;
@@ -4665,7 +4790,8 @@
   document.addEventListener(
     "input",
     (event) => {
-      if (isApplyingProgrammaticEdit) {
+      // Our own write (and the editor's echo of it) is not typing; anything else is.
+      if (isApplyingProgrammaticEdit && !USER_INPUT_TYPE_RE.test((event && event.inputType) || "")) {
         return;
       }
       const editable = findEditableFromEvent(event);
@@ -4678,6 +4804,10 @@
     },
     true
   );
+
+  for (const type of ["cut", "drop", "compositionstart"]) {
+    document.addEventListener(type, () => abortWrite("typing"), true);
+  }
 
   document.addEventListener(
     "focusout",
@@ -4698,7 +4828,12 @@
         clearTimeout(debounceTimer);
         debounceTimer = null;
         analysisSeq += 1;
+        // Issues from before the typing are stale: drop them and check the final text.
+        const text = getElementText(activeElement);
+        currentIssues = currentIssues.filter((i) => i.at && i.at.snapshot === text);
+        prevParagraphs = null;
         renderPill();
+        scheduleAnalyze(FOCUS_SETTLE_MS);
       }
     },
     true

@@ -759,6 +759,514 @@ test("content.js boots cleanly after lib/text_utils.js and enforces 850ms idle d
 });
 
 // ---------------------------------------------------------------------------
+// Safe edits: a correction is written only where it was computed
+// ---------------------------------------------------------------------------
+
+const BLOCKS = new Set(["DIV", "P"]);
+
+/** Smallest DOM that content.js needs: elements, text nodes, ranges and insertText. */
+class FakeNode {
+  constructor(tagName, text = null) {
+    this.tagName = tagName;
+    this.nodeType = text === null ? 1 : 3;
+    this.nodeValue = text;
+    this.childNodes = [];
+    this.parentElement = null;
+    this.attrs = {};
+    this.listeners = {};
+    this.style = {};
+    this.dataset = {};
+    this.className = "";
+    this.hidden = false;
+    this.isConnected = true;
+    this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false };
+  }
+  appendChild(child) {
+    child.parentElement = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  remove() {}
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
+  get isContentEditable() {
+    if (this.attrs.contenteditable) {
+      return this.attrs.contenteditable !== "false";
+    }
+    return Boolean(this.parentElement && this.parentElement.isContentEditable);
+  }
+  getAttribute(name) {
+    return this.attrs[name] ?? null;
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+  }
+  get textContent() {
+    return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(value) {
+    this.childNodes = [];
+    if (value) {
+      this.appendChild(new FakeNode("#text", String(value)));
+    }
+  }
+  // Like a browser: blocks are separated by newlines that no text node holds.
+  get innerText() {
+    if (this.nodeType === 3) {
+      return this.nodeValue;
+    }
+    return this.childNodes.reduce((out, child) => {
+      const sep = out && BLOCKS.has(child.tagName) ? "\n" : "";
+      return out + sep + child.innerText;
+    }, "");
+  }
+  set innerText(value) {
+    this.textContent = value;
+  }
+  set innerHTML(_value) {
+    this.childNodes = [];
+  }
+  addEventListener(type, fn) {
+    this.listeners[type] = fn;
+  }
+  fire(type) {
+    this.listeners[type]?.({ preventDefault() {}, stopPropagation() {} });
+  }
+  dispatchEvent() {}
+  focus() {}
+  contains() {
+    return false;
+  }
+  attachShadow() {
+    return new FakeNode("#shadow");
+  }
+  getBoundingClientRect() {
+    return { left: 10, top: 10, width: 320, height: 120, right: 330, bottom: 130 };
+  }
+}
+
+function h(tagName, attrs, ...children) {
+  const el = new FakeNode(tagName);
+  Object.assign(el.attrs, attrs);
+  for (const child of children) {
+    el.appendChild(typeof child === "string" ? new FakeNode("#text", child) : child);
+  }
+  return el;
+}
+
+function textNodes(node) {
+  return node.nodeType === 3 ? [node] : node.childNodes.flatMap(textNodes);
+}
+
+function markup(node) {
+  if (node.nodeType === 3) {
+    return node.nodeValue;
+  }
+  return `<${node.tagName}>${node.childNodes.map(markup).join("")}</${node.tagName}>`;
+}
+
+/** An issue as the WASM engine reports it: UTF-8 byte offsets into the analyzed text. */
+function issueAt(text, word, nth, replacement) {
+  let at = -1;
+  for (let i = 0; i <= nth; i += 1) {
+    at = text.indexOf(word, at + 1);
+  }
+  const start = Buffer.byteLength(text.slice(0, at));
+  return {
+    rule_id: `test.${word}.${nth}`,
+    category: "Spelling",
+    start,
+    end: start + Buffer.byteLength(word),
+    replacements: [replacement],
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `editor` decides when typed text reaches the DOM: now, later, or never. */
+async function openField(field, analyzed, issues, proposals = [], editor = (apply) => apply()) {
+  const docListeners = {};
+  const timers = [];
+  const created = [];
+  let range = null;
+
+  const makeRange = () => ({
+    setStart(node, offset) {
+      Object.assign(this, { startNode: node, startOffset: offset });
+    },
+    setEnd(node, offset) {
+      Object.assign(this, { endNode: node, endOffset: offset });
+    },
+    getClientRects: () => [],
+    toString() {
+      const all = textNodes(field);
+      const from = all.indexOf(this.startNode);
+      const to = all.indexOf(this.endNode);
+      return all
+        .slice(from, to + 1)
+        .map((n, i) =>
+          n.nodeValue.slice(
+            i === 0 ? this.startOffset : 0,
+            i === to - from ? this.endOffset : undefined
+          )
+        )
+        .join("");
+    },
+  });
+  const selection = {
+    get rangeCount() {
+      return range ? 1 : 0;
+    },
+    getRangeAt: () => range,
+    removeAllRanges() {
+      range = null;
+    },
+    addRange(next) {
+      range = next;
+    },
+    selectAllChildren() {
+      range = "all";
+    },
+  };
+  let writes = 0;
+  const execCommand = (command, _ui, value = "") => {
+    if (field.tagName === "TEXTAREA") {
+      const [start, end] = field.selected;
+      writes += 1;
+      field.value = field.value.slice(0, start) + value + field.value.slice(end);
+      return true;
+    }
+    if (range === "all") {
+      field.textContent = value;
+      return true;
+    }
+    if (!range) {
+      return false;
+    }
+    writes += 1;
+    const target = { ...range };
+    editor(() => type(target, value));
+    return true;
+  };
+  const type = (range, value) => {
+    const all = textNodes(field);
+    const from = all.indexOf(range.startNode);
+    const to = all.indexOf(range.endNode);
+    const tail = range.endNode.nodeValue.slice(range.endOffset);
+    for (const node of all.slice(from + 1, to + 1)) {
+      node.nodeValue = "";
+    }
+    const head = range.startNode.nodeValue.slice(0, range.startOffset);
+    range.startNode.nodeValue = head + value + (from === to ? tail : "");
+    if (from !== to) {
+      range.endNode.nodeValue = tail;
+    }
+    return true;
+  };
+
+  const document = {
+    activeElement: field,
+    documentElement: new FakeNode("HTML"),
+    body: new FakeNode("BODY"),
+    createElement(tag) {
+      const el = new FakeNode(tag.toUpperCase());
+      created.push(el);
+      return el;
+    },
+    createRange: makeRange,
+    dispatchEvent() {},
+    createTreeWalker(root) {
+      const all = textNodes(root);
+      return { nextNode: () => all.shift() || null };
+    },
+    execCommand,
+    addEventListener(type, fn) {
+      (docListeners[type] ||= []).push(fn);
+    },
+  };
+  const window = {
+    location: { hostname: "example.com", pathname: "/editor" },
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({}),
+    getSelection: () => selection,
+    addEventListener() {},
+    HTMLTextAreaElement: { prototype: {} },
+    HTMLInputElement: { prototype: {} },
+  };
+  window.top = window;
+
+  const sandbox = {
+    window,
+    document,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    Event: class {},
+    InputEvent: class {},
+    browser: {
+      runtime: {
+        sendMessage: async (msg) =>
+          msg.type === "rewrite" ? { ok: true, proposals } : { ok: true, issues },
+      },
+    },
+    TextEncoder,
+    TextDecoder,
+    URL,
+    // Short waits (the write poll) run by themselves; debounces are fired by hand.
+    setTimeout: (fn, ms) => {
+      const timer = { fn, ms };
+      if (ms <= 50) {
+        setTimeout(() => timer.fn?.(), ms);
+      }
+      return timers.push(timer);
+    },
+    clearTimeout: (id) => {
+      if (timers[id - 1]) {
+        timers[id - 1].fn = null;
+      }
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(TEXT_UTILS_SRC, ctx);
+  vm.runInContext(CONTENT_SRC, ctx);
+
+  // The initial focus schedules the first analysis; run it.
+  assert.equal(field.tagName === "TEXTAREA" ? field.value : field.innerText, analyzed);
+  timers[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const withClass = (name) => created.filter((el) => el.className.split(" ").includes(name));
+  const textOf = (el) => el.textContent;
+  return {
+    writes: () => writes,
+    /** A real keystroke reaching the field. */
+    pressKey() {
+      for (const fn of docListeners.keydown) {
+        fn({ key: "a", target: field, composedPath: () => [field] });
+      }
+    },
+    openPanel: () => withClass("gc-pill")[0].fire("click"),
+    /** Clicks the newest button with this label (replacement, "apply all", "rewrite"…). */
+    async click(label, { settle = 120 } = {}) {
+      const button = created.findLast((el) => el.tagName === "BUTTON" && textOf(el) === label);
+      assert.ok(button, `no button labelled ${label}`);
+      button.fire("click");
+      if (settle !== null) {
+        await sleep(settle);
+      }
+    },
+    notice: () => {
+      const toast = withClass("gc-toast")[0];
+      if (!toast.textContent) {
+        return null;
+      }
+      return { role: toast.getAttribute("role"), text: toast.textContent };
+    },
+  };
+}
+
+function textarea(value) {
+  const el = h("TEXTAREA", {});
+  el.value = value;
+  el.focus = () => {};
+  el.setSelectionRange = (start, end) => {
+    el.selected = [start, end];
+  };
+  return el;
+}
+
+test("a repeated word in a multi-block editor is fixed at the flagged occurrence", async () => {
+  const paragraphs = ["a teh", "b", "c", "d teh"];
+  const editor = h("DIV", { contenteditable: "true" }, ...paragraphs.map((t) => h("P", {}, t)));
+  const text = paragraphs.join("\n");
+  const ui = await openField(editor, text, [issueAt(text, "teh", 1, "the")]);
+
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.deepEqual(editor.childNodes.map((p) => p.textContent), ["a teh", "b", "c", "d the"]);
+});
+
+test("a fix is refused, and announced, when the text changed since analysis", async () => {
+  const field = textarea("I saw teh cat");
+  const ui = await openField(field, field.value, [issueAt(field.value, "teh", 0, "the")]);
+  ui.openPanel();
+  field.value = "Yesterday I saw teh cat";
+
+  await ui.click("the");
+
+  assert.equal(field.value, "Yesterday I saw teh cat");
+  assert.equal(ui.notice().role, "status");
+  assert.match(ui.notice().text, /O texto mudou/);
+});
+
+test("a span that cannot be edited in place leaves the rich editor untouched", async () => {
+  const cases = [
+    // across two blocks
+    [h("DIV", { contenteditable: "true" }, h("P", {}, h("B", {}, "one")), h("P", {}, "two")),
+      "one\ntwo", "one\ntwo"],
+    // into a non-editable mention
+    [h("DIV", { contenteditable: "true" }, "hi ", h("SPAN", { contenteditable: "false" }, "@ana"), "!"),
+      "hi @ana!", "@ana"],
+  ];
+  for (const [editor, text, word] of cases) {
+    const before = markup(editor);
+    const ui = await openField(editor, text, [issueAt(text, word, 0, "x")]);
+    ui.openPanel();
+    await ui.click("x");
+    assert.equal(markup(editor), before);
+    assert.match(ui.notice().text, /com segurança/);
+  }
+});
+
+test("a second issue still lands correctly after a first fix of different length", async () => {
+  const field = textarea("Ths is teh end");
+  const ui = await openField(field, field.value, [
+    issueAt(field.value, "Ths", 0, "This here"),
+    issueAt(field.value, "teh", 0, "the"),
+  ]);
+  ui.openPanel();
+  await ui.click("This here");
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(field.value, "This here is the end");
+});
+
+test("apply-all with one stale edit changes nothing and says how many applied", async () => {
+  const editor = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+  const text = "teh a\nrecieve b";
+  const ui = await openField(editor, text, [
+    issueAt(text, "teh", 0, "the"),
+    issueAt(text, "recieve", 0, "receive"),
+  ]);
+  ui.openPanel();
+  textNodes(editor)[1].nodeValue = "believe b";
+  const before = markup(editor);
+
+  await ui.click("Corrigir tudo");
+
+  assert.equal(markup(editor), before);
+  assert.match(ui.notice().text, /Aplicadas 0 de 2/);
+});
+
+test("a rewrite whose original is gone does not overwrite what is there now", async () => {
+  const field = textarea("In order to win, train.");
+  const ui = await openField(field, field.value, [], [
+    { original: "In order to", rewritten: "To", start: 0, end: 11, char_start: 0, char_end: 11 },
+  ]);
+  ui.openPanel();
+  await ui.click("✨ Melhorar frase");
+  field.value = "Completely different words.";
+
+  await ui.click("Aplicar");
+
+  assert.equal(field.value, "Completely different words.");
+});
+
+test("a rich-editor fix is written within the click, leaving no word selected to type over", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  ui.openPanel();
+  await ui.click("the", { settle: null });
+
+  assert.equal(field.innerText, "the a");
+});
+
+test("textarea fixes are typed natively, apply-all as a single undo step", async () => {
+  const field = textarea("teh a, recieve b");
+  const ui = await openField(field, field.value, [
+    issueAt(field.value, "teh", 0, "the"),
+    issueAt(field.value, "recieve", 0, "receive"),
+  ]);
+  ui.openPanel();
+  await ui.click("Corrigir tudo");
+
+  assert.equal(field.value, "the a, receive b");
+  assert.equal(ui.writes(), 1);
+});
+
+const lateEditors = {
+  microtask: (apply) => queueMicrotask(apply),
+  timer: (apply) => setTimeout(apply, 30),
+};
+
+for (const [name, editor] of Object.entries(lateEditors)) {
+  test(`apply-all reaches an editor that applies each change late (${name})`, async () => {
+    const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+    const text = "teh a\nrecieve b";
+    const issues = [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")];
+    const ui = await openField(field, text, issues, [], editor);
+    ui.openPanel();
+    await ui.click("Corrigir tudo", { settle: 200 });
+
+    assert.equal(field.innerText, "the a\nreceive b");
+    assert.equal(ui.notice(), null);
+  });
+}
+
+test("an editor that claims beforeinput is not typed into a second time", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  field.dispatchEvent = () => {
+    queueMicrotask(() => {
+      textNodes(field)[0].nodeValue = "the a";
+    });
+    return false;
+  };
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(ui.writes(), 0);
+  assert.equal(field.innerText, "the a");
+  assert.equal(ui.notice(), null);
+});
+
+test("an editor that never applies the change is written once and reported as unchanged", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")], [], () => {});
+  ui.openPanel();
+  await ui.click("the", { settle: 700 });
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(field.innerText, "teh a");
+  assert.match(ui.notice().text, /^Nada foi alterado/);
+});
+
+test("typing during the wait ends apply-all without claiming nothing changed", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+  const text = "teh a\nrecieve b";
+  let applyLate;
+  const ui = await openField(
+    field,
+    text,
+    [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")],
+    [],
+    (apply) => {
+      applyLate = apply;
+    }
+  );
+  ui.openPanel();
+  await ui.click("Corrigir tudo", { settle: 0 });
+  while (!applyLate) {
+    await sleep(5);
+  }
+  textNodes(field)[0].nodeValue = "teh a!";
+  ui.pressKey();
+  await sleep(100);
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(textNodes(field)[0].nodeValue, "teh a!");
+  assert.doesNotMatch(ui.notice().text, /Nada foi alterado/);
+});
+
+// ---------------------------------------------------------------------------
 // Sender validation, token redaction, loopback-only daemon URL
 // ---------------------------------------------------------------------------
 
