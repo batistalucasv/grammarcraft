@@ -1262,8 +1262,17 @@
 
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  // A word left selected by a write that did not happen would be replaced by the next key.
+  function releaseSelection() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && !sel.isCollapsed && typeof sel.collapseToEnd === "function") {
+      sel.collapseToEnd();
+    }
+  }
+
   function abortWrite(why) {
     if (pendingWrite && !pendingWrite.abort) {
+      releaseSelection();
       pendingWrite.abort = why;
     }
   }
@@ -1331,11 +1340,9 @@
     if (!selectionHolds(sel, edit.expected)) {
       return "unmappable";
     }
-    // `selectionchange` is asynchronous: let the editor see the selection before typing.
-    await pause(WRITE_POLL_MS);
-    if (op.abort || !el.isConnected || activeElement !== el) {
-      return "interrupted";
-    }
+    // The browser reports the selection later, and a key pressed meanwhile would replace the
+    // word. Tell the editor now and write in this same task.
+    document.dispatchEvent(new Event("selectionchange"));
     if (getElementText(el) !== model.text) {
       return "changed";
     }
@@ -1388,8 +1395,10 @@
         if (el.readOnly || el.disabled) {
           return { ...result, reason: "rejected" };
         }
-        const caret = ordered.length === 1 ? ordered[0].start + ordered[0].replacement.length : null;
-        setInputOrTextareaValue(el, updated, caret);
+        if (el.maxLength >= 0 && updated.length > el.maxLength) {
+          return { ...result, reason: "rejected" };
+        }
+        typeIntoField(el, snapshot, updated, ordered);
         if (el.value !== updated) {
           return { ...result, reason: "unexpected" };
         }
@@ -1397,8 +1406,15 @@
       }
 
       for (const edit of ordered) {
-        const reason = op.abort ? "interrupted" : await writeRichEdit(el, edit, op);
+        if (result.done.length) {
+          await pause(WRITE_POLL_MS); // Let the editor settle; nothing is selected by us here.
+        }
+        const gone = op.abort || !el.isConnected || activeElement !== el;
+        const reason = gone ? "interrupted" : await writeRichEdit(el, edit, op);
         if (reason) {
+          if (reason !== "interrupted") {
+            releaseSelection();
+          }
           return { ...result, reason };
         }
         result.done.push(edit);
@@ -1500,6 +1516,28 @@
       snapshot,
       actionable.map((i) => issueEdit(i, i.replacements[0]))
     );
+  }
+
+  // Types the change as one native edit, so the field's own undo reverts it.
+  function typeIntoField(el, before, updated, ordered) {
+    const start = ordered[ordered.length - 1].start;
+    const end = ordered[0].end;
+    const inserted = updated.slice(start, updated.length - (before.length - end));
+    let selected = false;
+    try {
+      el.focus();
+      el.setSelectionRange(start, end);
+      selected = true;
+    } catch (_err) {
+      // Some input types (e.g. email) have no selection API.
+    }
+    if (!selected || !document.execCommand) {
+      const single = ordered.length === 1;
+      setInputOrTextareaValue(el, updated, single ? start + inserted.length : null);
+      return;
+    }
+    document.execCommand(inserted ? "insertText" : "delete", false, inserted);
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function isNonTypingKeyEvent(event) {

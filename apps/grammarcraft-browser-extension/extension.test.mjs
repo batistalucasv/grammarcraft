@@ -931,6 +931,12 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
   };
   let writes = 0;
   const execCommand = (command, _ui, value = "") => {
+    if (field.tagName === "TEXTAREA") {
+      const [start, end] = field.selected;
+      writes += 1;
+      field.value = field.value.slice(0, start) + value + field.value.slice(end);
+      return true;
+    }
     if (range === "all") {
       field.textContent = value;
       return true;
@@ -969,6 +975,7 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
       return el;
     },
     createRange: makeRange,
+    dispatchEvent() {},
     createTreeWalker(root) {
       const all = textNodes(root);
       return { nextNode: () => all.shift() || null };
@@ -1050,7 +1057,9 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
       const button = created.findLast((el) => el.tagName === "BUTTON" && textOf(el) === label);
       assert.ok(button, `no button labelled ${label}`);
       button.fire("click");
-      await sleep(settle);
+      if (settle !== null) {
+        await sleep(settle);
+      }
     },
     notice: () => {
       const toast = withClass("gc-toast")[0];
@@ -1065,6 +1074,10 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
 function textarea(value) {
   const el = h("TEXTAREA", {});
   el.value = value;
+  el.focus = () => {};
+  el.setSelectionRange = (start, end) => {
+    el.selected = [start, end];
+  };
   return el;
 }
 
@@ -1155,6 +1168,28 @@ test("a rewrite whose original is gone does not overwrite what is there now", as
   await ui.click("Aplicar");
 
   assert.equal(field.value, "Completely different words.");
+});
+
+test("a rich-editor fix is written within the click, leaving no word selected to type over", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  ui.openPanel();
+  await ui.click("the", { settle: null });
+
+  assert.equal(field.innerText, "the a");
+});
+
+test("textarea fixes are typed natively, apply-all as a single undo step", async () => {
+  const field = textarea("teh a, recieve b");
+  const ui = await openField(field, field.value, [
+    issueAt(field.value, "teh", 0, "the"),
+    issueAt(field.value, "recieve", 0, "receive"),
+  ]);
+  ui.openPanel();
+  await ui.click("Corrigir tudo");
+
+  assert.equal(field.value, "the a, receive b");
+  assert.equal(ui.writes(), 1);
 });
 
 const lateEditors = {
