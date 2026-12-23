@@ -830,16 +830,19 @@ class FakeNode {
   addEventListener(type, fn) {
     this.listeners[type] = fn;
   }
-  fire(type) {
-    this.listeners[type]?.({ preventDefault() {}, stopPropagation() {} });
+  // isTrusted is what a browser sets on real input and never on a script's events.
+  fire(type, isTrusted = true) {
+    this.listeners[type]?.({ isTrusted, preventDefault() {}, stopPropagation() {} });
   }
   dispatchEvent() {}
   focus() {}
   contains() {
     return false;
   }
-  attachShadow() {
-    return new FakeNode("#shadow");
+  attachShadow({ mode }) {
+    const root = new FakeNode("#shadow");
+    this.shadowRoot = mode === "open" ? root : null;
+    return root;
   }
   getBoundingClientRect() {
     return { left: 10, top: 10, width: 320, height: 120, right: 330, bottom: 130 };
@@ -885,7 +888,16 @@ function issueAt(text, word, nth, replacement) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `editor` decides when typed text reaches the DOM: now, later, or never. */
-async function openField(field, analyzed, issues, proposals = [], editor = (apply) => apply(), check) {
+async function openField(
+  field,
+  analyzed,
+  issues,
+  proposals = [],
+  editor = (apply) => apply(),
+  check,
+  location = { hostname: "example.com", pathname: "/editor" }
+) {
+  const sent = [];
   const docListeners = {};
   const timers = [];
   const created = [];
@@ -928,6 +940,7 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
     selectAllChildren() {
       range = "all";
     },
+    toString: () => "",
   };
   let writes = 0;
   const execCommand = (command, _ui, value = "") => {
@@ -975,6 +988,8 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
       return el;
     },
     createRange: makeRange,
+    querySelector: () => null,
+    querySelectorAll: () => [],
     dispatchEvent() {},
     createTreeWalker(root) {
       const all = textNodes(root);
@@ -986,7 +1001,7 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
     },
   };
   const window = {
-    location: { hostname: "example.com", pathname: "/editor" },
+    location,
     innerWidth: 1280,
     innerHeight: 800,
     matchMedia: () => ({ matches: false }),
@@ -1008,6 +1023,7 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
     browser: {
       runtime: {
         sendMessage: async (msg) => {
+          sent.push(msg.type);
           if (msg.type === "rewrite") {
             return { ok: true, proposals };
           }
@@ -1033,6 +1049,7 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
     },
     requestAnimationFrame: () => 1,
     cancelAnimationFrame() {},
+    setInterval: () => 0,
     console,
   };
   sandbox.globalThis = sandbox;
@@ -1042,13 +1059,16 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
 
   // The initial focus schedules the first analysis; run it.
   assert.equal(field.tagName === "TEXTAREA" ? field.value : field.innerText, analyzed);
-  timers[0].fn();
+  timers[0]?.fn?.();
   await new Promise((resolve) => setImmediate(resolve));
 
   const withClass = (name) => created.filter((el) => el.className.split(" ").includes(name));
   const textOf = (el) => el.textContent;
   return {
     writes: () => writes,
+    sent,
+    created,
+    host: () => created.find((el) => el.tagName === "GRAMMARCRAFT-OVERLAY"),
     /** Fires the pending debounce, if any, and lets the reply arrive. */
     async runCheck() {
       const timer = timers.findLast((t) => t.fn && t.ms > 50 && t.ms <= 850);
@@ -1068,10 +1088,15 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
       return { text: pill.textContent, name: pill.getAttribute("aria-label"), title: pill.title };
     },
     panel: () => withClass("gc-popover")[0].textContent,
-    /** A real keystroke reaching the field. */
-    pressKey() {
+    /** A keystroke reaching the field, real unless said otherwise. */
+    pressKey(key = "a", isTrusted = true) {
       for (const fn of docListeners.keydown) {
-        fn({ key: "a", target: field, composedPath: () => [field] });
+        fn({ key, isTrusted, target: field, composedPath: () => [field] });
+      }
+    },
+    outsideClick(isTrusted = true) {
+      for (const fn of docListeners.mousedown) {
+        fn({ isTrusted, composedPath: () => [] });
       }
     },
     openPanel: () => withClass("gc-pill")[0].fire("click"),
@@ -1487,4 +1512,140 @@ test("background.js matches dictionary words by byte offsets when emoji come fir
   const report = await harness.send({ type: "analyze", text: "🎉🎉 teh" });
 
   assert.equal(report.issues.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Overlay controls react only to real user input
+// ---------------------------------------------------------------------------
+
+/** Every click a script could make on the overlay; returns how many it tried. */
+function scriptClicksEverything(ui) {
+  const targets = ui.created.filter((el) => el.listeners.click);
+  targets.forEach((el) => el.fire("click", false));
+  return targets.length;
+}
+
+function buttons(ui) {
+  return ui.created.filter((el) => el.tagName === "BUTTON" && el.listeners.click);
+}
+
+async function assertScriptIsIgnored(ui, field) {
+  const before = { text: field.value, panel: ui.panel(), sent: ui.sent.length, notice: ui.notice() };
+  assert.ok(scriptClicksEverything(ui) > 0);
+  await sleep(20);
+  assert.deepEqual(
+    { text: field.value, panel: ui.panel(), sent: ui.sent.length, notice: ui.notice() },
+    before
+  );
+}
+
+test("the overlay host exposes no open shadow root", async () => {
+  const { ui } = await openChecked("teh a", fakeEngine);
+  assert.ok(ui.host(), "the overlay is mounted");
+  assert.ok(!ui.host().shadowRoot);
+});
+
+test("script clicks on the pill and on every panel control do nothing", async () => {
+  const proposals = [{ original: "teh a teh", rewritten: "The a.", label: "Clear" }];
+  const field = textarea("teh a teh");
+  const issues = fakeEngine({ text: field.value }).issues;
+  const ui = await openField(field, field.value, issues, proposals);
+
+  await assertScriptIsIgnored(ui, field);
+  assert.equal(ui.panel(), "", "a script cannot open the panel");
+
+  ui.openPanel();
+  const labels = buttons(ui).map((b) => b.textContent || b.getAttribute("aria-label"));
+  for (const label of ["the", "Corrigir tudo", "+ Dicionário", "Ignorar", "Fechar", "✨ Melhorar frase"]) {
+    assert.ok(labels.includes(label), `the panel has ${label}`);
+  }
+  assert.ok(labels.some((l) => l?.startsWith("Pausar")));
+  await assertScriptIsIgnored(ui, field);
+
+  await ui.click("✨ Melhorar frase");
+  assert.ok(ui.sent.includes("rewrite"), "a real click still works");
+  await assertScriptIsIgnored(ui, field);
+});
+
+test("script events cannot close the panel, and real ones can", async () => {
+  const { ui } = await openChecked("teh a", fakeEngine);
+  ui.openPanel();
+  const popover = ui.created.find((el) => el.className === "gc-popover");
+  ui.pressKey("Escape", false);
+  ui.outsideClick(false);
+  assert.equal(popover.hidden, false);
+  ui.pressKey("Escape");
+  assert.equal(popover.hidden, true);
+});
+
+test("a script cannot retry a failed check", async () => {
+  const { field, ui } = await openChecked("all good here", () => ({ ok: false }));
+  ui.openPanel();
+  await assertScriptIsIgnored(ui, field);
+});
+
+test("text a page puts in a field is checked but stores nothing", async () => {
+  const { field, ui } = await openChecked("fine", fakeEngine);
+  field.value = "teh word"; // set by script
+  ui.pressKey("a", false);
+  await ui.runCheck();
+  scriptClicksEverything(ui);
+  await sleep(20);
+  assert.equal(ui.pill().text, "1");
+  assert.deepEqual([...new Set(ui.sent)], ["analyze"]);
+});
+
+test("a word is reported as added only when the dictionary took it", async () => {
+  const replies = [{ ok: false, full: true }, { ok: true }];
+  const { ui } = await openChecked("teh a", (msg) =>
+    msg.type === "addDictionaryWord" ? replies.shift() : fakeEngine(msg)
+  );
+  ui.openPanel();
+  await ui.click("+ Dicionário");
+  assert.match(ui.notice().text, /cheio/);
+  assert.equal(ui.pill().text, "1");
+
+  ui.openPanel();
+  await ui.click("+ Dicionário");
+  assert.match(ui.notice().text, /adicionada ao dicionário/);
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("online document controls ignore script clicks", async () => {
+  const field = textarea("");
+  const ui = await openField(field, "", [], [], undefined, () => ({ ok: true, issues: [] }), {
+    hostname: "docs.google.com",
+    pathname: "/document/d/x/edit",
+  });
+  await sleep(5);
+  scriptClicksEverything(ui);
+  assert.equal(ui.panel(), "");
+
+  ui.openPanel();
+  await assertScriptIsIgnored(ui, field);
+
+  buttons(ui).findLast((b) => b.getAttribute("aria-label") === "Fechar").fire("click");
+  assert.equal(ui.created.find((el) => el.className === "gc-popover").hidden, true);
+});
+
+test("background.js keeps both words when two tabs add at the same time", async () => {
+  const harness = createBackgroundHarness({ storage: { personalDictionary: ["old"] } });
+  await Promise.all([
+    harness.send({ type: "addDictionaryWord", word: "first" }, CONTENT_SENDER),
+    harness.send({ type: "toggleHostDisabled", host: "example.com" }, CONTENT_SENDER),
+    harness.send({ type: "addDictionaryWord", word: "second" }, CONTENT_SENDER),
+  ]);
+  assert.deepEqual([...harness.storageState.personalDictionary].sort(), ["first", "old", "second"]);
+});
+
+test("background.js refuses a word when the dictionary is full and keeps the old ones", async () => {
+  const full = Array.from({ length: 2000 }, (_, i) => `word${i}`);
+  const harness = createBackgroundHarness({ storage: { personalDictionary: full } });
+  const reply = await harness.send({ type: "addDictionaryWord", word: "extra" }, CONTENT_SENDER);
+  assert.equal(reply.ok, false);
+  assert.equal(reply.full, true);
+  assert.deepEqual([...harness.storageState.personalDictionary], full);
+
+  const known = await harness.send({ type: "addDictionaryWord", word: "word0" }, CONTENT_SENDER);
+  assert.equal(known.ok, true);
 });

@@ -554,6 +554,15 @@ function redactSettings(settings) {
   return { ...rest, daemonToken: "", daemonTokenSet: Boolean(daemonToken) };
 }
 
+let dictionaryWrites = Promise.resolve();
+
+// One read-modify-write of the word list at a time, so two tabs cannot undo each other.
+function withDictionary(task) {
+  const run = dictionaryWrites.then(task);
+  dictionaryWrites = run.catch(() => {});
+  return run;
+}
+
 async function handleMessage(message, sender) {
   if (!isTrustedSender(sender)) {
     return { ok: false, error: "Untrusted message sender" };
@@ -645,12 +654,21 @@ async function handleMessage(message, sender) {
     if (!word) {
       return { ok: false, error: "Empty dictionary word" };
     }
-    const current = normalizePersonalDictionary(settings.personalDictionary);
-    const nextDict = current.includes(word)
-      ? current
-      : [...current, word].slice(-MAX_PERSONAL_DICTIONARY_WORDS);
-    const next = { ...settings, personalDictionary: nextDict };
-    await api.storage.local.set(next);
+    const nextDict = await withDictionary(async () => {
+      const current = (await getSettings()).personalDictionary;
+      if (current.includes(word)) {
+        return current;
+      }
+      if (current.length >= MAX_PERSONAL_DICTIONARY_WORDS) {
+        return null;
+      }
+      const next = [...current, word];
+      await api.storage.local.set({ personalDictionary: next });
+      return next;
+    });
+    if (!nextDict) {
+      return { ok: false, full: true, error: "Personal dictionary is full" };
+    }
 
     if (settings.engineMode === "daemon" && String(settings.daemonToken || "").trim()) {
       daemonFetchJson(
@@ -669,8 +687,7 @@ async function handleMessage(message, sender) {
     };
   }
   if (msgType === "clearDictionary") {
-    const next = { ...settings, personalDictionary: [] };
-    await api.storage.local.set(next);
+    await withDictionary(() => api.storage.local.set({ personalDictionary: [] }));
     return { ok: true, count: 0, personalDictionary: [] };
   }
   if (msgType === "analyzeClarityTone") {
@@ -782,7 +799,7 @@ async function handleMessage(message, sender) {
       patch.personalDictionary = normalizePersonalDictionary(patch.personalDictionary);
     }
     const next = { ...settings, ...patch };
-    await api.storage.local.set(next);
+    await api.storage.local.set(patch);
     return { ok: true, settings: next };
   }
   if (msgType === "toggleHostDisabled") {
@@ -797,7 +814,7 @@ async function handleMessage(message, sender) {
       disabled.add(host);
     }
     const next = { ...settings, disabledHosts: [...disabled] };
-    await api.storage.local.set(next);
+    await api.storage.local.set({ disabledHosts: next.disabledHosts });
     return {
       ok: true,
       disabled: disabled.has(host),
