@@ -494,15 +494,16 @@ impl Session {
         self.last_report = None;
     }
 
-    pub(crate) fn commit_full_text(&mut self, candidate: Document) {
+    pub(crate) fn commit_full_text(&mut self, candidate: Document) -> Result<(), CmdError> {
         let mut next_docx = self.rich_docx.clone();
         if let Some(ref mut word_doc) = next_docx {
-            docx_sync::sync_full_text(word_doc, candidate.text());
+            docx_sync::sync_full_text(word_doc, self.doc.text(), candidate.text())?;
         }
         self.push_undo();
         self.doc = candidate;
         self.rich_docx = next_docx;
         self.invalidate_report();
+        Ok(())
     }
 
     pub(crate) fn commit_span_replace(
@@ -511,15 +512,16 @@ impl Session {
         start: usize,
         end: usize,
         replacement: &str,
-    ) {
+    ) -> Result<(), CmdError> {
         let mut next_docx = self.rich_docx.clone();
         if let Some(ref mut word_doc) = next_docx {
-            docx_sync::sync_span_replace(word_doc, self.doc.text(), start, end, replacement);
+            docx_sync::sync_spans(word_doc, self.doc.text(), &[(start, end, replacement)])?;
         }
         self.push_undo();
         self.doc = candidate;
         self.rich_docx = next_docx;
         self.invalidate_report();
+        Ok(())
     }
 
     fn push_undo(&mut self) {

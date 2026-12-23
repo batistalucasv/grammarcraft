@@ -153,7 +153,7 @@ pub(super) fn ai_apply_result(session: &mut Session, params: &Value) -> CmdResul
     }
     let mut candidate = session.doc.clone();
     let stats = candidate.set_text(&proposal.proposed)?;
-    session.commit_full_text(candidate);
+    session.commit_full_text(candidate)?;
     session.ai.pending_proposal = None;
     Ok(json!({
         "applied_proposal_id": proposal.id,

@@ -83,7 +83,7 @@ pub(super) fn review_apply(session: &mut Session, params: &Value) -> CmdResult {
         issue.span.start(),
         issue.span.end(),
         &replacement,
-    );
+    )?;
     Ok(json!({
         "applied_issue_id": raw_id,
         "replacement": replacement,
@@ -163,17 +163,14 @@ pub(super) fn review_apply_all(session: &mut Session, params: &Value) -> CmdResu
     let mut next_docx = session.rich_docx.clone();
     let mut stats = candidate.stats();
     for (issue, replacement) in &chosen {
-        let before = next_docx.as_ref().map(|_| candidate.text().to_owned());
         stats = candidate.replace_span(issue.span, replacement)?;
-        if let (Some(word_doc), Some(before_text)) = (next_docx.as_mut(), before.as_deref()) {
-            crate::docx_sync::sync_span_replace(
-                word_doc,
-                before_text,
-                issue.span.start(),
-                issue.span.end(),
-                replacement,
-            );
-        }
+    }
+    if let Some(word_doc) = next_docx.as_mut() {
+        let spans: Vec<(usize, usize, &str)> = chosen
+            .iter()
+            .map(|(issue, text)| (issue.span.start(), issue.span.end(), text.as_str()))
+            .collect();
+        crate::docx_sync::sync_spans(word_doc, session.doc.text(), &spans)?;
     }
 
     session.push_undo();
