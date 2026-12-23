@@ -1,10 +1,11 @@
 //! Custom dictionary, style guide, snippets, similarity, and citations command handlers.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use grammarcraft_core::{
-    CitationStyle, StyleGuide, StyleRule, StyleRuleKind, format_bibliography, parse_bibtex_entries,
-    validate_citations,
+    CitationStyle, PersonalDictionary, SnippetCatalog, StyleGuide, StyleRule, StyleRuleKind,
+    format_bibliography, parse_bibtex_entries, validate_citations,
 };
 use grammarcraft_rules::{check_local_similarity, validate_style_rule};
 use serde_json::{Value, json};
@@ -15,11 +16,11 @@ use crate::{CmdError, CmdResult, Session, io};
 pub(super) fn dict_add(session: &mut Session, params: &Value) -> CmdResult {
     let word = p::req_str(params, "word")?;
     let case_sensitive = p::opt_bool(params, "case_sensitive")?.unwrap_or(false);
-    let mut candidate = session.personal_dict.clone();
+    let mut candidate = PersonalDictionary::clone(&session.personal_dict);
     let added = candidate.add_with_case(word, case_sensitive)?;
-    session.push_undo();
-    session.personal_dict = candidate;
-    session.invalidate_report();
+    let mut next = session.snapshot();
+    next.personal_dict = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "word": word.trim(),
         "case_sensitive": case_sensitive,
@@ -30,13 +31,11 @@ pub(super) fn dict_add(session: &mut Session, params: &Value) -> CmdResult {
 
 pub(super) fn dict_remove(session: &mut Session, params: &Value) -> CmdResult {
     let word = p::req_str(params, "word")?;
-    let mut candidate = session.personal_dict.clone();
+    let mut candidate = PersonalDictionary::clone(&session.personal_dict);
     let removed = candidate.remove(word)?;
-    if removed {
-        session.push_undo();
-        session.personal_dict = candidate;
-        session.invalidate_report();
-    }
+    let mut next = session.snapshot();
+    next.personal_dict = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "word": word.trim(),
         "removed": removed,
@@ -47,11 +46,11 @@ pub(super) fn dict_remove(session: &mut Session, params: &Value) -> CmdResult {
 pub(super) fn dict_import(session: &mut Session, params: &Value) -> CmdResult {
     let path = p::req_str(params, "path")?;
     let imported = io::import_custom_dictionary(path)?;
-    let mut candidate = session.personal_dict.clone();
+    let mut candidate = PersonalDictionary::clone(&session.personal_dict);
     let added = candidate.merge(&imported)?;
-    session.push_undo();
-    session.personal_dict = candidate;
-    session.invalidate_report();
+    let mut next = session.snapshot();
+    next.personal_dict = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "path": path,
         "imported": imported.len(),
@@ -88,13 +87,11 @@ pub(super) fn style_add_rule(session: &mut Session, params: &Value) -> CmdResult
     let rule = StyleRule::new(id, kind)?;
     validate_style_rule(&rule)?;
 
-    let mut candidate = session.style_guide.clone();
+    let mut candidate = StyleGuide::clone(&session.style_guide);
     let added = candidate.add_rule(rule)?;
-    if added {
-        session.push_undo();
-        session.style_guide = candidate;
-        session.invalidate_report();
-    }
+    let mut next = session.snapshot();
+    next.style_guide = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "id": id.trim(),
         "added": added,
@@ -126,13 +123,11 @@ fn parse_style_kind(kind_tag: &str, params: &Value) -> Result<StyleRuleKind, Cmd
 
 pub(super) fn style_remove_rule(session: &mut Session, params: &Value) -> CmdResult {
     let id = p::req_str(params, "id")?;
-    let mut candidate = session.style_guide.clone();
+    let mut candidate = StyleGuide::clone(&session.style_guide);
     let removed = candidate.remove_rule(id)?;
-    if removed {
-        session.push_undo();
-        session.style_guide = candidate;
-        session.invalidate_report();
-    }
+    let mut next = session.snapshot();
+    next.style_guide = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "id": id.trim(),
         "removed": removed,
@@ -194,9 +189,9 @@ pub(super) fn style_import(session: &mut Session, params: &Value) -> CmdResult {
         }
     };
     let imported_count = imported.len();
-    session.push_undo();
-    session.style_guide = imported;
-    session.invalidate_report();
+    let mut next = session.snapshot();
+    next.style_guide = Arc::new(imported);
+    session.commit(next);
 
     let mut result = json!({
         "imported": imported_count,
@@ -215,9 +210,9 @@ pub(super) fn style_preset(session: &mut Session, params: &Value) -> CmdResult {
     p::require_object(params)?;
     let raw_preset = p::req_str(params, "preset")?;
     let (preset_name, guide) = build_preset_style_guide(raw_preset)?;
-    session.push_undo();
-    session.style_guide = guide;
-    session.invalidate_report();
+    let mut next = session.snapshot();
+    next.style_guide = Arc::new(guide);
+    session.commit(next);
     let rules = serde_json::to_value(session.style_guide.rules())
         .map_err(|e| CmdError::Failed(format!("failed to serialize style rules: {e}")))?;
     Ok(json!({
@@ -443,12 +438,11 @@ pub(super) fn snippet_add(session: &mut Session, params: &Value) -> CmdResult {
     let prefix = p::req_str(params, "prefix")?;
     let title = p::req_str(params, "title")?;
     let body = p::req_str(params, "body")?;
-    let mut candidate = session.snippets.clone();
+    let mut candidate = SnippetCatalog::clone(&session.snippets);
     let added = candidate.add(prefix, title, body)?;
-    if added {
-        session.push_undo();
-        session.snippets = candidate;
-    }
+    let mut next = session.snapshot();
+    next.snippets = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "prefix": prefix.trim().to_ascii_lowercase(),
         "added": added,
@@ -458,12 +452,11 @@ pub(super) fn snippet_add(session: &mut Session, params: &Value) -> CmdResult {
 
 pub(super) fn snippet_remove(session: &mut Session, params: &Value) -> CmdResult {
     let prefix = p::req_str(params, "prefix")?;
-    let mut candidate = session.snippets.clone();
+    let mut candidate = SnippetCatalog::clone(&session.snippets);
     let removed = candidate.remove(prefix)?;
-    if removed {
-        session.push_undo();
-        session.snippets = candidate;
-    }
+    let mut next = session.snapshot();
+    next.snippets = Arc::new(candidate);
+    session.commit(next);
     Ok(json!({
         "prefix": prefix.trim().to_ascii_lowercase(),
         "removed": removed,
