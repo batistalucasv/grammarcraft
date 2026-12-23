@@ -1,6 +1,8 @@
 //! OS overlay bridge command handlers.
 
-use grammarcraft_core::{CoreError, MAX_DOCUMENT_BYTES};
+use std::sync::Arc;
+
+use grammarcraft_core::{CoreError, Document, MAX_DOCUMENT_BYTES};
 use serde_json::{Value, json};
 
 use super::p;
@@ -44,14 +46,12 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
         ));
     }
 
-    let mut candidate = session.doc.clone();
+    let mut candidate = Document::clone(&session.doc);
     candidate.set_text(&selection.text)?;
-    session.push_undo();
-    session.doc = candidate;
-    session.rich_docx = None;
-    session.invalidate_report();
-    session.last_overlay_anchor = selection.anchor;
-    session.last_overlay_app = selection.app_name.clone();
+    let mut next = session.snapshot();
+    next.doc = Arc::new(candidate);
+    next.rich_docx = None;
+    session.commit(next);
 
     let mut translation_json = Value::Null;
     let mut translated = false;
@@ -78,6 +78,8 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
 
     let (report, doc_text) = session.analyze(None)?;
     let report_val = report_json(report, doc_text);
+    session.last_overlay_anchor = selection.anchor;
+    session.last_overlay_app = selection.app_name.clone();
     Ok(json!({
         "captured": true,
         "adapter": session.os_bridge.adapter_name(),

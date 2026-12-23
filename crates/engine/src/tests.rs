@@ -134,6 +134,28 @@ fn undo_and_redo_restore_exact_state_and_bound_history() {
     assert_eq!(session.undo_len(), MAX_UNDO_STEPS);
 }
 
+/// A finding can span a whole sentence; one of more than 1 KiB used to make every check fail.
+#[test]
+fn very_long_sentence_is_reported_and_can_be_dismissed() {
+    let mut session = Session::new();
+    let sentence = format!("The committee met {}today.", "again and again ".repeat(100));
+    run(&mut session, "doc.set_text", json!({ "text": sentence })).expect("set text");
+
+    let long_sentence_id = |report: &Value| {
+        report["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .find(|issue| issue["rule_id"] == "clarity.long_sentence")
+            .map(|issue| issue["id"].clone())
+    };
+    let report = run(&mut session, "review.check", json!({})).expect("check long sentence");
+    let id = long_sentence_id(&report).expect("long sentence is reported");
+    run(&mut session, "review.dismiss", json!({ "issue_id": id })).expect("dismiss");
+    let report = run(&mut session, "review.check", json!({})).expect("recheck");
+    assert!(long_sentence_id(&report).is_none());
+}
+
 #[test]
 fn review_check_apply_dismiss_and_dict_round_trip() {
     let mut session = Session::new();
@@ -3128,4 +3150,273 @@ fn translate_live_marks_partial_and_identity_results() {
     assert_eq!(res["backend"], "identity");
     assert_eq!(res["unchanged"], true);
     assert_eq!(res["translated_text"], "Bom dia.");
+}
+
+/// Accepts reads but always fails to write back.
+#[derive(Debug)]
+struct RefusingBridge;
+
+impl crate::OsTextBridge for RefusingBridge {
+    fn adapter_name(&self) -> &'static str {
+        "refusing"
+    }
+    fn capabilities(&self) -> crate::OsOverlayCapabilities {
+        crate::MockOsTextBridge::new(None).capabilities()
+    }
+    fn capture_selection(&self) -> Result<Option<crate::OsSelection>, String> {
+        Ok(None)
+    }
+    fn replace_selection(&self, _text: &str) -> Result<(), String> {
+        Err("refused".to_owned())
+    }
+}
+
+fn session_with_redo(dir: &std::path::Path, text: Option<&str>) -> Session {
+    let mut session = Session::new();
+    session.set_os_bridge(std::sync::Arc::new(crate::MockOsTextBridge::new(None)));
+    let mut setup = vec![
+        ("style.preset", json!({"preset": "concise"})),
+        (
+            "snippet.add",
+            json!({"prefix": "/hi", "title": "Hi", "body": "Hello"}),
+        ),
+        ("dict.add", json!({"word": "alpha"})),
+    ];
+    if let Some(text) = text {
+        setup.push(("doc.set_text", json!({ "text": text })));
+    }
+    setup.push(("dict.add", json!({"word": "beta"})));
+    for (id, params) in setup {
+        run(&mut session, id, params).expect(id);
+    }
+    run(&mut session, "history.undo", json!({})).expect("undo");
+    std::fs::write(dir.join("same.dic"), "alpha\n").expect("write dictionary");
+    session
+}
+
+#[test]
+fn redo_survives_every_command_that_changes_nothing_or_fails() {
+    let dir = std::env::temp_dir().join(format!("gc-engine-redo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let text = "The cat sat.";
+    let same_dic = dir.join("same.dic").to_string_lossy().into_owned();
+    let guide = {
+        let mut session = session_with_redo(&dir, None);
+        let exported = run(&mut session, "style.export", json!({})).expect("export");
+        exported["json"].as_str().expect("guide json").to_owned()
+    };
+    let missing = json!({"path": "/nonexistent/nowhere/foo.txt"});
+    let cases = [
+        ("doc.set_text", json!({ "text": text })),
+        ("doc.set_text", json!({"text": ""})),
+        ("doc.open", missing.clone()),
+        ("goals.set", json!({})),
+        ("goals.set", json!({"audience": "nope"})),
+        ("review.apply", json!({"issue_id": u64::MAX})),
+        ("review.apply_all", json!({})),
+        ("review.apply_all", json!({"category": "nope"})),
+        ("review.dismiss", json!({"issue_id": u64::MAX})),
+        ("dict.add", json!({"word": "alpha"})),
+        ("dict.add", json!({"word": "two words"})),
+        ("dict.remove", json!({"word": "missing"})),
+        ("dict.import", json!({ "path": same_dic })),
+        ("dict.import", missing),
+        (
+            "style.add_rule",
+            json!({"id": "concise-to", "kind": "brand_casing", "exact": "X", "rationale": "x"}),
+        ),
+        ("style.add_rule", json!({"id": "r", "kind": "nope"})),
+        ("style.remove_rule", json!({"id": "missing"})),
+        ("style.import", json!({ "json": guide })),
+        ("style.import", json!({})),
+        ("style.preset", json!({"preset": "concise"})),
+        ("style.preset", json!({"preset": "nope"})),
+        (
+            "snippet.add",
+            json!({"prefix": "/hi", "title": "Hi", "body": "Hello"}),
+        ),
+        ("snippet.remove", json!({"prefix": "/missing"})),
+        ("ai.selectModel", json!({"profile": "nope"})),
+        ("ai.installModel", json!({"model_id": "nope"})),
+        ("ai.consent", json!({})),
+        ("ai.rewrite", json!({})),
+        ("ai.adjustTone", json!({})),
+        ("ai.summarize", json!({})),
+        ("ai.expand", json!({})),
+        ("ai.draft", json!({"prompt": "a note"})),
+        ("ai.applyResult", json!({})),
+        ("ai.discardResult", json!({})),
+        ("translate.configure", json!({})),
+        ("translate.live", json!({})),
+        ("overlay.capture", json!({})),
+        ("overlay.apply", json!({})),
+        ("model.train_calibrate", json!({"lang": "nope"})),
+        ("model.quantize", json!({"min_weight_abs": -1})),
+    ];
+    let mut cases: Vec<(&str, Value, Option<&str>)> = cases
+        .into_iter()
+        .map(|(id, params)| (id, params, Some(text)))
+        .collect();
+    cases.push(("doc.clear", json!({}), None));
+
+    for spec in registry().all() {
+        assert!(
+            !spec.mutates
+                || spec.id.starts_with("history.")
+                || cases.iter().any(|(id, ..)| *id == spec.id),
+            "`{}` has no no-op or failure case",
+            spec.id
+        );
+    }
+
+    let mut broken = Vec::new();
+    for (id, params, text) in &cases {
+        let mut session = session_with_redo(&dir, *text);
+        let before = (session.undo_len(), session.redo_len());
+        let _ = session.run(id, params);
+        if (session.undo_len(), session.redo_len()) != before {
+            broken.push(format!("{id} {params}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(broken.is_empty(), "history changed by: {broken:#?}");
+}
+
+#[test]
+fn a_command_that_fails_after_editing_leaves_text_and_history_alone() {
+    let mut session = Session::new();
+    session.set_os_bridge(std::sync::Arc::new(RefusingBridge));
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({"text": "I recieve it."}),
+    )
+    .expect("set");
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({"text": "I recieve teh mail."}),
+    )
+    .expect("set");
+    run(&mut session, "history.undo", json!({})).expect("undo");
+
+    run(&mut session, "overlay.apply", json!({"apply_all": true})).expect_err("bridge refuses");
+
+    assert_eq!(session.doc().text(), "I recieve it.");
+    assert_eq!((session.undo_len(), session.redo_len()), (1, 1));
+}
+
+#[test]
+fn history_of_a_large_document_drops_the_oldest_steps_first() {
+    let mut session = Session::new();
+    let body = "word ".repeat(MAX_DOCUMENT_BYTES / 5 - 4);
+    let steps = 60;
+    for step in 0..steps {
+        run(
+            &mut session,
+            "doc.set_text",
+            json!({ "text": format!("{step} {body}") }),
+        )
+        .expect("set");
+    }
+    let kept = session.undo_len();
+    assert!(kept > 0 && kept < steps - 1, "kept {kept} steps");
+    for back in 1..=kept {
+        run(&mut session, "history.undo", json!({})).expect("undo");
+        let expected = format!("{} ", steps - 1 - back);
+        assert!(session.doc().text().starts_with(&expected));
+    }
+}
+
+#[test]
+fn every_undoable_part_round_trips_through_undo_and_redo() {
+    let mut session = Session::new();
+    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
+        "I recieve it.",
+    )));
+    run(
+        &mut session,
+        "doc.set_text",
+        json!({"text": "I recieve it."}),
+    )
+    .expect("set");
+    let steps = [
+        ("doc.set_text", json!({"text": "I recieve teh mail."})),
+        (
+            "goals.set",
+            json!({"audience": "specialized", "language": "en-GB"}),
+        ),
+        ("dict.add", json!({"word": "teh"})),
+        ("review.apply_all", json!({})),
+        ("style.preset", json!({"preset": "academic"})),
+        (
+            "snippet.add",
+            json!({"prefix": "/hi", "title": "Hi", "body": "Hello"}),
+        ),
+        (
+            "doc.set_text",
+            json!({"text": "I recieve it.\nA second line."}),
+        ),
+        ("review.dismiss", json!({"issue_id": null})),
+        ("doc.clear", json!({})),
+    ];
+    let mut states = vec![session.snapshot()];
+    for (id, mut params) in steps {
+        if id == "review.dismiss" {
+            let report = run(&mut session, "review.check", json!({})).expect("check");
+            params = json!({"issue_id": report["issues"][0]["id"]});
+        }
+        run(&mut session, id, params).expect(id);
+        let state = session.snapshot();
+        assert_ne!(states.last(), Some(&state), "{id} changed nothing");
+        states.push(state);
+    }
+    for expected in states.iter().rev().skip(1) {
+        run(&mut session, "history.undo", json!({})).expect("undo");
+        assert_eq!(&session.snapshot(), expected);
+    }
+    for expected in states.iter().skip(1) {
+        run(&mut session, "history.redo", json!({})).expect("redo");
+        assert_eq!(&session.snapshot(), expected);
+    }
+}
+
+#[test]
+fn settings_changes_share_a_large_document_instead_of_copying_it() {
+    let mut session = Session::new();
+    let text = "word ".repeat(100_000);
+    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
+        &text,
+    )));
+    run(&mut session, "doc.set_text", json!({ "text": text })).expect("set");
+    let original = session.snapshot();
+    for index in 0..50 {
+        run(
+            &mut session,
+            "dict.add",
+            json!({"word": format!("term{index}")}),
+        )
+        .expect("add");
+    }
+    let now = session.snapshot();
+    assert!(std::sync::Arc::ptr_eq(&original.doc, &now.doc));
+    let shared_rich = original.rich_docx.as_ref().zip(now.rich_docx.as_ref());
+    assert!(shared_rich.is_some_and(|(a, b)| std::sync::Arc::ptr_eq(a, b)));
+    // All 51 steps are kept: copies would have run into the byte budget.
+    assert_eq!(session.undo_len(), 51);
+}
+
+#[test]
+fn the_dictionary_loaded_at_start_is_not_an_undo_step() {
+    let path = std::env::temp_dir().join(format!("gc-engine-startup-{}.dic", std::process::id()));
+    std::fs::write(&path, "xylophonia\n").expect("write dictionary");
+    let mut session = Session::new();
+    let added = session.load_personal_dictionary(&path.to_string_lossy());
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(added.expect("load"), 1);
+    assert!(!session.can_undo());
+    run(&mut session, "dict.add", json!({"word": "quux"})).expect("add");
+    run(&mut session, "history.undo", json!({})).expect("undo");
+    assert!(session.personal_dict().contains("xylophonia"));
+    assert!(!session.personal_dict().contains("quux"));
 }

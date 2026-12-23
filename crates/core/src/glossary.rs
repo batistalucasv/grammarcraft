@@ -9,6 +9,8 @@ pub const MAX_CUSTOM_WORDS: usize = 100_000;
 
 /// Maximum UTF-8 byte length for a single dictionary term.
 pub const MAX_TERM_BYTES: usize = 256;
+/// Longest part of a dismissed issue's text kept verbatim in its [`IgnoredIssueKey`].
+const MAX_IGNORED_SNIPPET_BYTES: usize = MAX_TERM_BYTES * 4;
 
 /// Maximum byte size accepted when parsing a freestanding `CUSTOM.DIC` file.
 pub const MAX_CUSTOM_FILE_BYTES: usize = 1_000_000;
@@ -198,24 +200,30 @@ pub struct IgnoredIssueKey {
 }
 
 impl IgnoredIssueKey {
-    pub fn new(
-        rule_id: impl Into<String>,
-        start: usize,
-        snippet: impl Into<String>,
-    ) -> CoreResult<Self> {
-        let rule_id = rule_id.into();
-        let snippet = snippet.into();
-        if snippet.len() > MAX_TERM_BYTES * 4 {
-            return Err(CoreError::TermTooLong {
-                max: MAX_TERM_BYTES * 4,
-            });
-        }
-        Ok(Self {
-            rule_id,
+    /// Never fails: a finding may span a whole sentence or paragraph, and a snippet past
+    /// [`MAX_IGNORED_SNIPPET_BYTES`] is stored as a prefix plus its length and hash.
+    pub fn new(rule_id: impl Into<String>, start: usize, snippet: &str) -> Self {
+        Self {
+            rule_id: rule_id.into(),
             start,
-            snippet,
-        })
+            snippet: bounded_snippet(snippet),
+        }
     }
+}
+
+fn bounded_snippet(snippet: &str) -> String {
+    if snippet.len() <= MAX_IGNORED_SNIPPET_BYTES {
+        return snippet.to_owned();
+    }
+    let cut = snippet.floor_char_boundary(MAX_IGNORED_SNIPPET_BYTES);
+    let prefix = snippet.get(..cut).unwrap_or_default();
+    // FNV-1a: stable across runs and platforms, unlike the standard library's hasher.
+    let hash = snippet
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{prefix}[{} bytes, {hash:016x}]", snippet.len())
 }
 
 /// Bounded set of dismissed/ignored issues within a document session.
