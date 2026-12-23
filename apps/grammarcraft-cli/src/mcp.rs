@@ -19,7 +19,10 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    file_access::confine_process(roots);
+    if !file_access::confine_process(roots) {
+        eprintln!("error: file-access confinement could not be installed; refusing to start");
+        return Ok(ExitCode::FAILURE);
+    }
     serve_stdio()
 }
 
