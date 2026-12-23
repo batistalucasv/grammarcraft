@@ -88,6 +88,12 @@
   let toastTimer = null;
 
   let currentIssues = [];
+  let pendingWrite = null; // { el, abort } while a correction is being written
+  // Editors that own their model apply input after the command returns.
+  const WRITE_POLL_MS = 16;
+  const WRITE_POLLS = 25; // about 400 ms
+  const STABLE_POLLS = 5;
+  const USER_INPUT_TYPE_RE = /^(insertReplacementText|insertFromDrop|insertFromPaste|insertCompositionText|history|deleteByCut|deleteByDrag)/;
   let dismissedKeys = new Set();
   let sessionDictionaryWords = new Set();
   let prevParagraphs = null;
@@ -1254,17 +1260,62 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function runProgrammaticEdit(fn) {
-    isApplyingProgrammaticEdit = true;
-    try {
-      return fn();
-    } finally {
-      isApplyingProgrammaticEdit = false;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function abortWrite(why) {
+    if (pendingWrite && !pendingWrite.abort) {
+      pendingWrite.abort = why;
+    }
+  }
+
+  function selectionHolds(sel, expected) {
+    const flat = (text) => text.replace(/[\u00a0\r\n]/g, " ");
+    return sel.rangeCount > 0 && flat(String(sel.getRangeAt(0))) === flat(expected);
+  }
+
+  function announceInput(el, range, text) {
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      inputType: text ? "insertText" : "deleteContentBackward",
+      data: text || null,
+    };
+    if (typeof StaticRange === "function") {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      init.targetRanges = [
+        new StaticRange({ startContainer, startOffset, endContainer, endOffset }),
+      ];
+    }
+    return el.dispatchEvent(new InputEvent("beforeinput", init)) === false;
+  }
+
+  // Waits, within a bound, for the editor to show the result of the one write made.
+  async function awaitWrite(el, before, wanted, op) {
+    let last = before;
+    let stable = 0;
+    for (let poll = 0; ; poll += 1) {
+      if (!el.isConnected) {
+        return "interrupted";
+      }
+      const actual = getElementText(el);
+      if (actual === wanted) {
+        return "";
+      }
+      if (op.abort) {
+        return "interrupted";
+      }
+      stable = actual === last ? stable + 1 : 0;
+      last = actual;
+      if (poll >= WRITE_POLLS || (actual !== before && stable >= STABLE_POLLS)) {
+        return actual === before ? "rejected" : "unexpected";
+      }
+      await pause(WRITE_POLL_MS);
     }
   }
 
   // Selects exactly the edit's range in a rich editor and types over it. Never writes twice.
-  function writeRichEdit(el, edit) {
+  async function writeRichEdit(el, edit, op) {
     el.focus();
     const model = readRichText(el);
     if (!TextUtils.editMatches(model.text, edit)) {
@@ -1277,29 +1328,40 @@
     }
     sel.removeAllRanges();
     sel.addRange(range);
-    const selected = sel.rangeCount ? String(sel.getRangeAt(0)).replace(/[\u00a0\r\n]/g, " ") : null;
-    if (selected !== edit.expected.replace(/[\r\n]/g, " ")) {
+    if (!selectionHolds(sel, edit.expected)) {
       return "unmappable";
     }
-    if (edit.replacement) {
-      document.execCommand("insertText", false, edit.replacement);
-    } else {
-      document.execCommand("delete", false);
+    // `selectionchange` is asynchronous: let the editor see the selection before typing.
+    await pause(WRITE_POLL_MS);
+    if (op.abort || !el.isConnected || activeElement !== el) {
+      return "interrupted";
+    }
+    if (getElementText(el) !== model.text) {
+      return "changed";
+    }
+    if (!selectionHolds(sel, edit.expected)) {
+      return "unmappable";
+    }
+    // Editors that own their model act on `beforeinput`, which execCommand may not send.
+    // Offer it first; type natively only if nobody claimed it, so there is one write.
+    const claimed = announceInput(el, range, edit.replacement);
+    if (!claimed && getElementText(el) === model.text) {
+      if (edit.replacement) {
+        document.execCommand("insertText", false, edit.replacement);
+      } else {
+        document.execCommand("delete", false);
+      }
     }
     const wanted =
       model.text.slice(0, edit.start) +
       edit.replacement.replace(/\u00a0/g, " ") +
       model.text.slice(edit.end);
-    const actual = getElementText(el);
-    if (actual === wanted) {
-      return "";
-    }
-    return actual === model.text ? "rejected" : "unexpected";
+    return awaitWrite(el, model.text, wanted, op);
   }
 
   // The only write path into a page field. `edits` carry UTF-16 offsets into `snapshot`
   // plus the text expected there; anything that cannot be proven is refused.
-  function applyEdits(el, snapshot, edits) {
+  async function applyEdits(el, snapshot, edits, op) {
     const ordered = [];
     for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
       if (!ordered.length || edit.end <= ordered[ordered.length - 1].start) {
@@ -1319,7 +1381,8 @@
     const splice = (text, edit) =>
       text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 
-    return runProgrammaticEdit(() => {
+    isApplyingProgrammaticEdit = true;
+    try {
       if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
         const updated = ordered.reduce(splice, snapshot);
         if (el.readOnly || el.disabled) {
@@ -1334,15 +1397,17 @@
       }
 
       for (const edit of ordered) {
-        const reason = writeRichEdit(el, edit);
+        const reason = op.abort ? "interrupted" : await writeRichEdit(el, edit, op);
         if (reason) {
           return { ...result, reason };
         }
         result.done.push(edit);
-        result.text = getElementText(el);
+        result.text = splice(result.text, edit);
       }
       return { ...result, ok: true, reason: "" };
-    });
+    } finally {
+      isApplyingProgrammaticEdit = false;
+    }
   }
 
   const REFUSAL_MESSAGES = {
@@ -1350,15 +1415,46 @@
     unmappable: "Não dá para aplicar neste trecho com segurança.",
     rejected: "O editor não aceitou a alteração.",
     unexpected: "O editor alterou o texto de forma inesperada. Confira (Ctrl+Z desfaz).",
+    interrupted: "Aplicação interrompida. Confira o texto.",
   };
 
+  function reportRefusal(el, snapshot, result) {
+    // "Nothing changed" is only said when the field still holds the analyzed text.
+    let prefix = el && el.isConnected && getElementText(el) === snapshot ? "Nada foi alterado. " : "";
+    if (result.total > 1) {
+      prefix = `Aplicadas ${result.done.length} de ${result.total} correções. `;
+    }
+    showFloatingToast(prefix + REFUSAL_MESSAGES[result.reason], 6000);
+  }
+
   // Writes, then retires every offset the write (or the refusal) made stale.
-  function commitEdits(el, snapshot, edits) {
-    const result = applyEdits(el, snapshot, edits);
+  async function commitEdits(el, snapshot, edits) {
+    if (pendingWrite) {
+      showFloatingToast("Aguarde a correção anterior terminar.");
+      return { ok: false, reason: "busy" };
+    }
+    const op = { el, abort: "" };
+    pendingWrite = op;
+    // Nothing analyzed before or during the write may be applied.
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
     prevParagraphs = null;
     analysisSeq += 1;
     isAnalyzing = false;
-    if (result.ok) {
+    clearUnderlinesWhileTyping();
+    let result;
+    try {
+      result = await applyEdits(el, snapshot, edits, op);
+    } finally {
+      pendingWrite = null;
+    }
+    if (!result.ok) {
+      reportRefusal(el, snapshot, result);
+    }
+    if (activeElement !== el) {
+      return result; // The issues on screen now belong to another field.
+    }
+    if (result.ok && !op.abort) {
       // `done` is ordered last to first, so each shift leaves the earlier offsets intact.
       for (const edit of result.done) {
         const shift = edit.replacement.length - (edit.end - edit.start);
@@ -1370,20 +1466,14 @@
               : i
           );
       }
-      currentIssues = currentIssues.map((i) =>
-        anchorIssue(i, result.text, i.at.start, i.at.end)
-      );
+      currentIssues = currentIssues.map((i) => anchorIssue(i, result.text, i.at.start, i.at.end));
     } else {
       currentIssues = [];
-      let prefix = result.reason === "unexpected" ? "" : "Nada foi alterado. ";
-      if (result.total > 1) {
-        prefix = `Aplicadas ${result.done.length} de ${result.total} correções. `;
-      }
-      showFloatingToast(prefix + REFUSAL_MESSAGES[result.reason], 6000);
     }
     popoverIssues = currentIssues;
     renderUnderlines();
     renderPill();
+    // While the user types, their own debounce will run the next analysis.
     scheduleAnalyze(FOCUS_SETTLE_MS);
     return result;
   }
@@ -1555,7 +1645,7 @@
     return { text: fullText.slice(tailStart), baseCharOffset: tailStart };
   }
 
-  function applyRewriteProposalInElement(el, snapshot, baseText, proposal, baseCharOffset = 0) {
+  async function applyRewriteProposalInElement(el, snapshot, baseText, proposal, baseCharOffset = 0) {
     if (!el || !proposal || typeof proposal.rewritten !== "string") {
       return false;
     }
@@ -1570,7 +1660,7 @@
       expected: proposal.original,
       replacement: proposal.rewritten,
     };
-    return commitEdits(el, snapshot, [edit]).ok;
+    return (await commitEdits(el, snapshot, [edit])).ok;
   }
 
   async function requestSentenceRewrite(targetText, baseCharOffset = 0) {
@@ -2323,17 +2413,19 @@
       if (!activeElement) {
         return;
       }
-      const applied = applyRewriteProposalInElement(
+      const pending = applyRewriteProposalInElement(
         activeElement,
         rewriteState.snapshot,
         baseText,
         proposal,
         baseCharOffset
       );
-      if (applied) {
-        showFloatingToast("Frase melhorada aplicada");
-      }
       closePopover();
+      pending.then((applied) => {
+        if (applied) {
+          showFloatingToast("Frase melhorada aplicada");
+        }
+      });
     };
 
     const dismissIssue = (issue) => {
@@ -2694,6 +2786,7 @@
     if (!el || el === activeElement) {
       return;
     }
+    abortWrite("moved");
     clearTimeout(debounceTimer);
     debounceTimer = null;
     analysisSeq += 1;
@@ -2717,6 +2810,7 @@
     if (!el) {
       return;
     }
+    abortWrite("typing");
     if (el !== activeElement) {
       activateElement(el, { typing: true, skipInitialAnalyze: true });
     }
@@ -2759,7 +2853,7 @@
   function scheduleAnalyze(delayMs = IDLE_DEBOUNCE_MS) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
-    if (!activeElement || isTyping) {
+    if (!activeElement || isTyping || pendingWrite) {
       return;
     }
     const trimmed = getElementText(activeElement).trim();
@@ -2794,6 +2888,7 @@
   async function runAnalysis(targetSnapshot, seq) {
     if (
       seq !== analysisSeq ||
+      pendingWrite ||
       isTyping ||
       !activeElement ||
       activeElement !== targetSnapshot ||
@@ -2834,6 +2929,9 @@
       return;
     }
     isAnalyzing = false;
+    if (pendingWrite) {
+      return;
+    }
     if (!report || !report.ok || report.disabled) {
       isHostDisabled = Boolean(report && report.disabled);
       currentIssues = [];
@@ -4654,7 +4752,8 @@
   document.addEventListener(
     "input",
     (event) => {
-      if (isApplyingProgrammaticEdit) {
+      // Our own write (and the editor's echo of it) is not typing; anything else is.
+      if (isApplyingProgrammaticEdit && !USER_INPUT_TYPE_RE.test((event && event.inputType) || "")) {
         return;
       }
       const editable = findEditableFromEvent(event);
@@ -4667,6 +4766,10 @@
     },
     true
   );
+
+  for (const type of ["cut", "drop", "compositionstart"]) {
+    document.addEventListener(type, () => abortWrite("typing"), true);
+  }
 
   document.addEventListener(
     "focusout",

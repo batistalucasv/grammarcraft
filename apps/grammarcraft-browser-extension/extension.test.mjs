@@ -882,7 +882,10 @@ function issueAt(text, word, nth, replacement) {
   };
 }
 
-async function openField(field, analyzed, issues, proposals = []) {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `editor` decides when typed text reaches the DOM: now, later, or never. */
+async function openField(field, analyzed, issues, proposals = [], editor = (apply) => apply()) {
   const docListeners = {};
   const timers = [];
   const created = [];
@@ -926,6 +929,7 @@ async function openField(field, analyzed, issues, proposals = []) {
       range = "all";
     },
   };
+  let writes = 0;
   const execCommand = (command, _ui, value = "") => {
     if (range === "all") {
       field.textContent = value;
@@ -934,6 +938,12 @@ async function openField(field, analyzed, issues, proposals = []) {
     if (!range) {
       return false;
     }
+    writes += 1;
+    const target = { ...range };
+    editor(() => type(target, value));
+    return true;
+  };
+  const type = (range, value) => {
     const all = textNodes(field);
     const from = all.indexOf(range.startNode);
     const to = all.indexOf(range.endNode);
@@ -997,7 +1007,14 @@ async function openField(field, analyzed, issues, proposals = []) {
     TextEncoder,
     TextDecoder,
     URL,
-    setTimeout: (fn, ms) => timers.push({ fn, ms }),
+    // Short waits (the write poll) run by themselves; debounces are fired by hand.
+    setTimeout: (fn, ms) => {
+      const timer = { fn, ms };
+      if (ms <= 50) {
+        setTimeout(() => timer.fn?.(), ms);
+      }
+      return timers.push(timer);
+    },
     clearTimeout: (id) => {
       if (timers[id - 1]) {
         timers[id - 1].fn = null;
@@ -1020,16 +1037,26 @@ async function openField(field, analyzed, issues, proposals = []) {
   const withClass = (name) => created.filter((el) => el.className.split(" ").includes(name));
   const textOf = (el) => el.textContent;
   return {
+    writes: () => writes,
+    /** A real keystroke reaching the field. */
+    pressKey() {
+      for (const fn of docListeners.keydown) {
+        fn({ key: "a", target: field, composedPath: () => [field] });
+      }
+    },
     openPanel: () => withClass("gc-pill")[0].fire("click"),
     /** Clicks the newest button with this label (replacement, "apply all", "rewrite"…). */
-    async click(label) {
+    async click(label, { settle = 120 } = {}) {
       const button = created.findLast((el) => el.tagName === "BUTTON" && textOf(el) === label);
       assert.ok(button, `no button labelled ${label}`);
       button.fire("click");
-      await new Promise((resolve) => setImmediate(resolve));
+      await sleep(settle);
     },
     notice: () => {
       const toast = withClass("gc-toast")[0];
+      if (!toast.textContent) {
+        return null;
+      }
       return { role: toast.getAttribute("role"), text: toast.textContent };
     },
   };
@@ -1128,6 +1155,80 @@ test("a rewrite whose original is gone does not overwrite what is there now", as
   await ui.click("Aplicar");
 
   assert.equal(field.value, "Completely different words.");
+});
+
+const lateEditors = {
+  microtask: (apply) => queueMicrotask(apply),
+  timer: (apply) => setTimeout(apply, 30),
+};
+
+for (const [name, editor] of Object.entries(lateEditors)) {
+  test(`apply-all reaches an editor that applies each change late (${name})`, async () => {
+    const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+    const text = "teh a\nrecieve b";
+    const issues = [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")];
+    const ui = await openField(field, text, issues, [], editor);
+    ui.openPanel();
+    await ui.click("Corrigir tudo", { settle: 200 });
+
+    assert.equal(field.innerText, "the a\nreceive b");
+    assert.equal(ui.notice(), null);
+  });
+}
+
+test("an editor that claims beforeinput is not typed into a second time", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")]);
+  field.dispatchEvent = () => {
+    queueMicrotask(() => {
+      textNodes(field)[0].nodeValue = "the a";
+    });
+    return false;
+  };
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(ui.writes(), 0);
+  assert.equal(field.innerText, "the a");
+  assert.equal(ui.notice(), null);
+});
+
+test("an editor that never applies the change is written once and reported as unchanged", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"));
+  const ui = await openField(field, "teh a", [issueAt("teh a", "teh", 0, "the")], [], () => {});
+  ui.openPanel();
+  await ui.click("the", { settle: 700 });
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(field.innerText, "teh a");
+  assert.match(ui.notice().text, /^Nada foi alterado/);
+});
+
+test("typing during the wait ends apply-all without claiming nothing changed", async () => {
+  const field = h("DIV", { contenteditable: "true" }, h("P", {}, "teh a"), h("P", {}, "recieve b"));
+  const text = "teh a\nrecieve b";
+  let applyLate;
+  const ui = await openField(
+    field,
+    text,
+    [issueAt(text, "teh", 0, "the"), issueAt(text, "recieve", 0, "receive")],
+    [],
+    (apply) => {
+      applyLate = apply;
+    }
+  );
+  ui.openPanel();
+  await ui.click("Corrigir tudo", { settle: 0 });
+  while (!applyLate) {
+    await sleep(5);
+  }
+  textNodes(field)[0].nodeValue = "teh a!";
+  ui.pressKey();
+  await sleep(100);
+
+  assert.equal(ui.writes(), 1);
+  assert.equal(textNodes(field)[0].nodeValue, "teh a!");
+  assert.doesNotMatch(ui.notice().text, /Nada foi alterado/);
 });
 
 // ---------------------------------------------------------------------------
