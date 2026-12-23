@@ -1,5 +1,7 @@
 //! Live translation command handlers.
 
+use std::sync::Arc;
+
 use grammarcraft_core::validate_lang_tag;
 use serde_json::{Value, json};
 
@@ -26,7 +28,9 @@ pub(super) fn translate_configure(session: &mut Session, params: &Value) -> CmdR
     if let Some(tag) = p::opt_str(params, "target_lang")? {
         next.target_lang = validate_lang_tag(tag, "target_lang")?;
     }
-    session.doc.live_translation = next;
+    if session.doc.live_translation != next {
+        Arc::make_mut(&mut session.doc).live_translation = next;
+    }
     Ok(translate_status_json(session))
 }
 
