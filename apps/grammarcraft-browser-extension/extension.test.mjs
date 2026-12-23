@@ -885,7 +885,7 @@ function issueAt(text, word, nth, replacement) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `editor` decides when typed text reaches the DOM: now, later, or never. */
-async function openField(field, analyzed, issues, proposals = [], editor = (apply) => apply()) {
+async function openField(field, analyzed, issues, proposals = [], editor = (apply) => apply(), check) {
   const docListeners = {};
   const timers = [];
   const created = [];
@@ -1007,8 +1007,12 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
     InputEvent: class {},
     browser: {
       runtime: {
-        sendMessage: async (msg) =>
-          msg.type === "rewrite" ? { ok: true, proposals } : { ok: true, issues },
+        sendMessage: async (msg) => {
+          if (msg.type === "rewrite") {
+            return { ok: true, proposals };
+          }
+          return check ? check(msg) : { ok: true, issues };
+        },
       },
     },
     TextEncoder,
@@ -1045,6 +1049,25 @@ async function openField(field, analyzed, issues, proposals = [], editor = (appl
   const textOf = (el) => el.textContent;
   return {
     writes: () => writes,
+    /** Fires the pending debounce, if any, and lets the reply arrive. */
+    async runCheck() {
+      const timer = timers.findLast((t) => t.fn && t.ms > 50 && t.ms <= 850);
+      assert.ok(timer, "no check is scheduled");
+      const { fn } = timer;
+      timer.fn = null;
+      fn();
+      await sleep(5);
+    },
+    /** Lets the longest wait run out, as when a reply never comes. */
+    async expire() {
+      timers.findLast((t) => t.fn && t.ms >= 10000)?.fn();
+      await sleep(5);
+    },
+    pill: () => {
+      const pill = withClass("gc-pill")[0];
+      return { text: pill.textContent, name: pill.getAttribute("aria-label"), title: pill.title };
+    },
+    panel: () => withClass("gc-popover")[0].textContent,
     /** A real keystroke reaching the field. */
     pressKey() {
       for (const fn of docListeners.keydown) {
@@ -1328,4 +1351,140 @@ test("updateSettings only accepts loopback http daemon URLs", async () => {
     const res = await harness.send({ type: "updateSettings", settings: { daemonUrl: url } });
     assert.equal(res.ok, true, url);
   }
+});
+
+// ---------------------------------------------------------------------------
+// A failed check is not clean text
+// ---------------------------------------------------------------------------
+
+/** Behaves like the engine: refuses empty text and flags every "teh" it is sent. */
+function fakeEngine(msg) {
+  if (!msg.text) {
+    return { ok: false, error: "empty text" };
+  }
+  const issues = [...msg.text.matchAll(/teh/g)].map((_m, nth) => {
+    const issue = issueAt(msg.text, "teh", nth, "the");
+    const offset = msg.offset || 0;
+    return { ...issue, rule_id: "test.teh", start: issue.start + offset, end: issue.end + offset };
+  });
+  return { ok: true, issues };
+}
+
+async function openChecked(value, check) {
+  const field = textarea(value);
+  const ui = await openField(field, value, [], [], undefined, check);
+  await sleep(5);
+  const edit = async (next) => {
+    field.value = next;
+    ui.pressKey();
+    await ui.runCheck();
+  };
+  return { field, ui, edit };
+}
+
+test("emptying one line keeps the issues of the other lines", async () => {
+  const { ui, edit } = await openChecked("teh a\nb\nteh c", fakeEngine);
+  assert.equal(ui.pill().text, "2");
+
+  await edit("teh a\n\nteh c");
+
+  assert.equal(ui.pill().text, "2");
+});
+
+const failures = {
+  "an ok:false report": () => ({ ok: false, error: "boom" }),
+  "a rejected message": () => Promise.reject(new Error("no background")),
+  "a missing reply": () => undefined,
+  "a reply that never comes": () => new Promise(() => {}),
+};
+
+for (const [name, failure] of Object.entries(failures)) {
+  test(`${name} shows that the text was not checked, and retry works`, async () => {
+    let broken = true;
+    const { ui } = await openChecked("all good here", (msg) =>
+      broken ? failure() : fakeEngine(msg)
+    );
+    await ui.expire();
+
+    assert.match(ui.pill().name || "", /Não foi possível verificar/);
+    assert.doesNotMatch(ui.pill().title, /tudo certo/);
+    assert.match(ui.notice().text, /Não foi possível verificar/);
+    ui.openPanel();
+    assert.doesNotMatch(ui.panel(), /Tudo certo/);
+
+    broken = false;
+    await ui.click("Tentar de novo");
+
+    assert.match(ui.pill().name, /tudo certo/);
+  });
+}
+
+test("a failed check keeps the issues the new text still proves, and no others", async () => {
+  let broken = false;
+  const { ui, edit } = await openChecked("teh a\nteh b", (msg) =>
+    broken ? { ok: false } : fakeEngine(msg)
+  );
+  broken = true;
+
+  await edit("teh a\nxx b");
+  ui.openPanel();
+
+  assert.match(ui.panel(), /Não foi possível verificar/);
+  assert.equal(ui.panel().match(/Ignorar/g)?.length, 1);
+});
+
+test("a reply for an older text is ignored and the newer text is checked", async () => {
+  const sent = [];
+  let release;
+  const field = textarea("teh old");
+  const ui = await openField(field, field.value, [], [], undefined, (msg) => {
+    sent.push(msg.text);
+    return sent.length === 1 ? new Promise((resolve) => (release = resolve)) : fakeEngine(msg);
+  });
+  field.value = "new and clean"; // changed by the page: no input event
+
+  release(fakeEngine({ text: "teh old" }));
+  await sleep(5);
+  assert.notEqual(ui.pill().text, "1");
+  assert.doesNotMatch(ui.pill().title, /tudo certo/);
+
+  await ui.runCheck();
+
+  assert.equal(sent.at(-1), "new and clean");
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("offsets stay right after accents and emoji are edited on an earlier line", async () => {
+  const { field, ui, edit } = await openChecked("Olá\nAção 🎉 teh fim", fakeEngine);
+
+  await edit("Olá 😀 você\nAção 🎉 teh fim");
+  ui.openPanel();
+  await ui.click("the");
+
+  assert.equal(field.value, "Olá 😀 você\nAção 🎉 the fim");
+});
+
+test("a dismissed issue stays dismissed after an edit earlier in the text", async () => {
+  const { ui, edit } = await openChecked("a\nteh b", fakeEngine);
+  ui.openPanel();
+  await ui.click("Ignorar");
+
+  await edit("a longer line\nteh b");
+
+  assert.match(ui.pill().title, /tudo certo/);
+});
+
+test("background.js matches dictionary words by byte offsets when emoji come first", async () => {
+  const harness = createBackgroundHarness({
+    storage: { personalDictionary: ["teh"] },
+    onWasmAnalyze: () => ({
+      ok: true,
+      // The engine counts characters; a JavaScript string counts each emoji twice.
+      issues: [{ rule_id: "r", start: 9, end: 12, char_start: 3, char_end: 6 }],
+    }),
+  });
+
+  const report = await harness.send({ type: "analyze", text: "🎉🎉 teh" });
+
+  assert.equal(report.issues.length, 0);
 });

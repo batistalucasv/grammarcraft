@@ -263,20 +263,9 @@ function utf8ByteSlice(text, byteStart, byteEnd) {
   return decoder.decode(bytes.slice(s, e));
 }
 
-function extractIssueSnippet(text, issue, byteOffset = 0, charOffset = 0) {
+function extractIssueSnippet(text, issue, byteOffset = 0) {
   if (typeof text !== "string" || !text.length || !issue) {
     return "";
-  }
-  if (
-    typeof issue.char_start === "number" &&
-    typeof issue.char_end === "number" &&
-    issue.char_end > issue.char_start
-  ) {
-    const localStart = issue.char_start - charOffset;
-    const localEnd = issue.char_end - charOffset;
-    if (localStart >= 0 && localEnd <= text.length && localEnd > localStart) {
-      return text.slice(localStart, localEnd);
-    }
   }
   if (
     typeof issue.start === "number" &&
@@ -296,8 +285,7 @@ function filterIssuesByPersonalDictionary(
   issues,
   text,
   personalDictionary,
-  byteOffset = 0,
-  charOffset = 0
+  byteOffset = 0
 ) {
   if (!Array.isArray(issues) || issues.length === 0) {
     return [];
@@ -309,7 +297,7 @@ function filterIssuesByPersonalDictionary(
   const dictSet = new Set(normalized);
   return issues.filter((issue) => {
     const snippet = normalizeDictionaryWord(
-      extractIssueSnippet(text, issue, byteOffset, charOffset)
+      extractIssueSnippet(text, issue, byteOffset)
     );
     if (!snippet) {
       return true;
@@ -613,8 +601,7 @@ async function handleMessage(message, sender) {
         report.issues,
         payload.text,
         settings.personalDictionary,
-        payload.offset,
-        payload.char_offset
+        payload.offset
       );
     }
     report.translateTarget = settings.translateTarget;
