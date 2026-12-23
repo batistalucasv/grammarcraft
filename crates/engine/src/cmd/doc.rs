@@ -1,6 +1,8 @@
 //! Document, history, writing-goals, and text-statistics command handlers.
 
-use grammarcraft_core::{Audience, Context, Formality, Purpose, WritingGoals};
+use std::sync::Arc;
+
+use grammarcraft_core::{Audience, Context, Document, Formality, Purpose, WritingGoals};
 use serde_json::{Value, json};
 
 use super::{p, stats_json};
@@ -8,7 +10,7 @@ use crate::{CmdError, CmdResult, Session, io};
 
 pub(super) fn doc_set_text(session: &mut Session, params: &Value) -> CmdResult {
     let text = p::req_str(params, "text")?;
-    let mut candidate = session.doc.clone();
+    let mut candidate = Document::clone(&session.doc);
     let stats = candidate.set_text(text)?;
     session.commit_full_text(candidate);
     Ok(stats_json(stats))
@@ -28,10 +30,12 @@ pub(super) fn doc_get(session: &mut Session, _params: &Value) -> CmdResult {
 }
 
 pub(super) fn doc_clear(session: &mut Session, _params: &Value) -> CmdResult {
-    session.push_undo();
-    let cleared = session.doc.clear();
-    session.rich_docx = None;
-    session.invalidate_report();
+    let mut doc = Document::clone(&session.doc);
+    let cleared = doc.clear();
+    let mut next = session.snapshot();
+    next.doc = Arc::new(doc);
+    next.rich_docx = None;
+    session.commit(next);
     Ok(json!({ "cleared_bytes": cleared }))
 }
 
@@ -44,16 +48,16 @@ pub(super) fn doc_save(session: &mut Session, params: &Value) -> CmdResult {
 pub(super) fn doc_open(session: &mut Session, params: &Value) -> CmdResult {
     let path = p::req_str(params, "path")?;
     let loaded = io::open_document(path)?;
-    session.push_undo();
-    session.doc = loaded.doc;
-    session.rich_docx = loaded.rich_docx;
-    session.language_tag = loaded.language;
-    session.goals = loaded.goals;
-    session.personal_dict = loaded.personal_dict;
-    session.style_guide = loaded.style_guide;
-    session.snippets = loaded.snippets;
-    session.ignored.clear();
-    session.invalidate_report();
+    let mut next = session.snapshot();
+    next.doc = Arc::new(loaded.doc);
+    next.rich_docx = loaded.rich_docx.map(Arc::new);
+    next.language_tag = loaded.language;
+    next.goals = loaded.goals;
+    next.personal_dict = Arc::new(loaded.personal_dict);
+    next.style_guide = Arc::new(loaded.style_guide);
+    next.snippets = Arc::new(loaded.snippets);
+    next.ignored = Arc::default();
+    session.commit(next);
     Ok(json!({
         "path": path,
         "format": loaded.format,
@@ -84,21 +88,21 @@ pub(super) fn history_redo(session: &mut Session, _params: &Value) -> CmdResult 
 
 pub(super) fn goals_set(session: &mut Session, params: &Value) -> CmdResult {
     p::require_object(params)?;
-    let mut next = *session.goals();
+    let mut goals = *session.goals();
     if let Some(raw) = p::opt_str(params, "audience")? {
-        next.audience = Audience::parse(raw)?;
+        goals.audience = Audience::parse(raw)?;
     }
     if let Some(raw) = p::opt_str(params, "formality")? {
-        next.formality = Formality::parse(raw)?;
+        goals.formality = Formality::parse(raw)?;
     }
     if let Some(raw) = p::opt_str(params, "context")? {
-        next.context = Context::parse(raw)?;
+        goals.context = Context::parse(raw)?;
     }
     if let Some(raw) = p::opt_str(params, "purpose")? {
-        next.purpose = Purpose::parse(raw)?;
+        goals.purpose = Purpose::parse(raw)?;
     }
     if let Some(inclusive) = p::opt_bool(params, "inclusive_language")? {
-        next.inclusive_language = inclusive;
+        goals.inclusive_language = inclusive;
     }
     let next_lang = match p::opt_str(params, "language")? {
         Some(raw) => {
@@ -112,12 +116,12 @@ pub(super) fn goals_set(session: &mut Session, params: &Value) -> CmdResult {
         }
         None => None,
     };
-    session.push_undo();
-    session.goals = next;
+    let mut next = session.snapshot();
+    next.goals = goals;
     if let Some(lang) = next_lang {
-        session.language_tag = lang;
+        next.language_tag = lang;
     }
-    session.invalidate_report();
+    session.commit(next);
     Ok(goals_json_with_lang(
         session.goals(),
         session.language_tag(),
