@@ -230,9 +230,12 @@ fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
         .get("params")
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    let before = app.session.doc().text().to_owned();
     let result = app.dispatch(command, cmd_params).map_err(|e| e.to_string());
     if result.is_ok() {
         app.sync_editor_from_session();
+    } else {
+        app.sync_editor_if_changed(&before);
     }
     Reply::from_result(result)
 }

@@ -3309,3 +3309,43 @@ fn docx_paragraphs_split_merge_and_keep_objects() {
         }
     }
 }
+
+#[test]
+fn docx_field_text_is_refused_and_an_image_survives_a_correction() {
+    use craft_wordmodel::{InlineObject, Paragraph, para_block};
+    let mut para = Paragraph::new();
+    para.push_object(
+        InlineObject::Image {
+            media: "picture".to_owned(),
+            w: 10.0,
+            h: 10.0,
+            alt: String::new(),
+            float: Default::default(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        },
+        &Default::default(),
+    );
+    para.push_text("teh page ", &Default::default());
+    para.push_object(
+        InlineObject::Field {
+            instr: "PAGE".to_owned(),
+            result: "12".to_owned(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        },
+        &Default::default(),
+    );
+    let mut session = rich_session(vec![para_block(para)]);
+    let rich = session.rich_docx().cloned();
+    for bad in ["teh page 13", "teh page "] {
+        set_text(&mut session, bad).expect_err("field text");
+        assert_eq!(session.doc().text(), "teh page 12");
+        assert!(session.rich_docx().cloned() == rich);
+    }
+    set_text(&mut session, "the page 12").expect("correction");
+    assert_eq!(body_para(&session, 0).objects.len(), 2);
+}

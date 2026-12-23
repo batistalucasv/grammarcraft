@@ -714,3 +714,67 @@ fn sidebar_clarity_tone_panel_runs_off_hot_path_and_applies_via_session_run() {
     h.run_steps(3);
     assert_eq!(h.state().session.doc().text(), original);
 }
+
+/// The app with a `.docx` open that holds a two-cell table and the paragraph `end`.
+fn app_with_table_docx(name: &str) -> (GrammarCraftApp, std::path::PathBuf) {
+    use craft_wordmodel::table::{Cell, Row, Table};
+    use craft_wordmodel::{Block, Document, Paragraph, para_block};
+
+    let dir = std::env::temp_dir().join(format!("gc-app-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let mut doc = Document::new();
+    let table = Table {
+        props: Default::default(),
+        grid: vec![90.0, 90.0],
+        rows: vec![Row {
+            props: Default::default(),
+            cells: vec![Cell::with_text("left"), Cell::with_text("right")],
+            controls: Default::default(),
+        }],
+        controls: Default::default(),
+    };
+    doc.body = vec![
+        std::sync::Arc::new(Block::Table(table)),
+        para_block(Paragraph::with_text("end", Default::default())),
+    ];
+    let path = dir.join("in.docx");
+    std::fs::write(&path, craft_docx::write(&doc).expect("write docx")).expect("save");
+    let mut app = GrammarCraftApp::new();
+    app.open_path(path.to_str().expect("utf-8 path"));
+    assert_eq!(app.editor_text, "left\tright\nend");
+    (app, dir)
+}
+
+#[test]
+fn docx_refused_edit_is_undone_in_the_editor() {
+    let (mut app, dir) = app_with_table_docx("refused");
+    app.editor_text = "leftright\nend".to_owned();
+    app.set_text_and_check();
+    assert_eq!(app.editor_text, "left\tright\nend");
+    assert_eq!(app.session.doc().text(), app.editor_text);
+    assert!(app.status_notice.as_ref().is_some_and(|(_, error)| *error));
+
+    app.editor_text = "left\tright\nThe end".to_owned();
+    app.set_text_and_check();
+    assert_eq!(app.session.doc().text(), "left\tright\nThe end");
+    let out = dir.join("out.docx");
+    app.save_path(out.to_str().expect("utf-8 path"));
+    let saved = craft_docx::read(&std::fs::read(&out).expect("read")).expect("parse");
+    assert!(saved.body[0].as_table().is_some());
+    assert!(
+        saved
+            .plain_text(craft_wordmodel::StoryRef::Body)
+            .starts_with("left\tright\nThe end")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn docx_clearing_the_editor_leaves_it_blank() {
+    let (mut app, dir) = app_with_table_docx("cleared");
+    app.editor_text.clear();
+    app.set_text_and_check();
+    assert!(app.editor_text.is_empty());
+    assert_eq!(app.session.doc().text(), "left\tright\nend");
+    let _ = std::fs::remove_dir_all(dir);
+}

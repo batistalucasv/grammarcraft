@@ -24,6 +24,8 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "
 serde_json = { workspace = true }
 
 [dev-dependencies]
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
 egui_kittest = { workspace = true, features = ["eframe"] }
 craft = { workspace = true, features = ["ui-testing"] }
