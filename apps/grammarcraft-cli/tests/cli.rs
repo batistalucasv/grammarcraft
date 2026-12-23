@@ -664,7 +664,13 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     assert_eq!(missing_token.status.code(), Some(2));
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_grammarcraft-cli"))
-        .args(["api", "--listen", "127.0.0.1:0", "--token", "test-secret"])
+        .args([
+            "api",
+            "--listen",
+            "127.0.0.1:0",
+            "--token",
+            "test-secret-0123456789",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -695,7 +701,7 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
 
     writeln!(
         client1,
-        r#"{{"api_version":"1","token":"test-secret","id":2,"method":"v1.doc.set_text","params":{{"text":"Teh cat recieve teh package."}}}}"#
+        r#"{{"api_version":"1","token":"test-secret-0123456789","id":2,"method":"v1.doc.set_text","params":{{"text":"Teh cat recieve teh package."}}}}"#
     )
     .expect("write set_text");
     client1.flush().expect("flush");
@@ -708,7 +714,7 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     let mut client2 = TcpStream::connect(addr).expect("connect client2");
     writeln!(
         client2,
-        r#"{{"api_version":"1","token":"test-secret","id":3,"method":"v1.review.check","params":{{"language":"en-US"}}}}"#
+        r#"{{"api_version":"1","token":"test-secret-0123456789","id":3,"method":"v1.review.check","params":{{"language":"en-US"}}}}"#
     )
     .expect("write check");
     client2.flush().expect("flush");
@@ -728,7 +734,7 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     let body = r#"{"text":"Como nós estamos aqui fazendo oque?","lang":"pt-BR","fast_only":true,"offset":10,"char_offset":8,"categories":["spelling"]}"#;
     let mut http_client = TcpStream::connect(addr).expect("connect http");
     let req = format!(
-        "POST /v1/check HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /v1/check HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret-0123456789\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     http_client.write_all(req.as_bytes()).expect("write http");
@@ -753,7 +759,7 @@ fn api_listen_rejects_non_loopback_requires_token_and_serves_multiple_clients() 
     let ct_body = r#"{"text":"Maybe the report was written by the team in order to make a decision. Please ship immediately, thanks!","lang":"en-US"}"#;
     let mut ct_client = TcpStream::connect(addr).expect("connect clarity-tone http");
     let ct_req = format!(
-        "POST /v1/clarity-tone HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ct_body}",
+        "POST /v1/clarity-tone HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-secret-0123456789\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ct_body}",
         ct_body.len()
     );
     ct_client

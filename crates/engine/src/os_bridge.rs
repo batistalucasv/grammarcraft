@@ -255,44 +255,61 @@ fn run_command_with_timeout(
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<String, String> {
+    // One deadline covers spawn, stdin, the child and stdout.
+    let deadline = Instant::now() + timeout;
     let mut cmd = Command::new(program);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(args).stderr(Stdio::null());
     if stdin_bytes.is_some() {
-        cmd.stdin(Stdio::piped());
+        // Commands fed through stdin only write the clipboard. `wl-copy` and `xclip` leave a
+        // process behind to serve it, which must not hold a pipe of ours.
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
     } else {
-        cmd.stdin(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     }
 
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("failed to launch `{program}`: {err}"))?;
 
-    if let Some(input) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin
-            .write_all(input)
-            .map_err(|err| format!("failed writing stdin to `{program}`: {err}"))?;
-    }
+    // The helper threads are never joined: a process that keeps a pipe open would block us.
+    let stdin_result = stdin_bytes
+        .zip(child.stdin.take())
+        .map(|(input, mut stdin)| {
+            let input = input.to_vec();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(stdin.write_all(&input));
+            });
+            receiver
+        });
 
     let limit = u64::try_from(MAX_DOCUMENT_BYTES)
         .map_err(|_| "document byte limit exceeds u64".to_owned())?;
-    let stdout_handle = child.stdout.take().map(|stdout| {
-        std::thread::spawn(move || -> Result<Vec<u8>, String> {
+    let stdout_result = child.stdout.take().map(|stdout| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let mut buf = Vec::new();
-            stdout
-                .take(limit.saturating_add(1))
-                .read_to_end(&mut buf)
-                .map_err(|err| err.to_string())?;
-            Ok(buf)
-        })
+            let read = stdout.take(limit.saturating_add(1)).read_to_end(&mut buf);
+            let _ = sender.send(read.map(|_| buf));
+        });
+        receiver
     });
 
-    let status = wait_child_with_timeout(&mut child, program, timeout)?;
-    let out_buf = match stdout_handle {
-        Some(handle) => handle
-            .join()
-            .map_err(|_| format!("stdout reader thread panicked for `{program}`"))?
+    let status = wait_child_with_timeout(&mut child, program, deadline, timeout)?;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let timed_out = |_| timeout_error(program, timeout);
+
+    if let Some(receiver) = stdin_result {
+        let written = receiver.recv_timeout(remaining()).map_err(timed_out)?;
+        // A child that failed usually also breaks the pipe; its exit status says more.
+        if status.success() {
+            written.map_err(|err| format!("failed writing stdin to `{program}`: {err}"))?;
+        }
+    }
+    let out_buf = match stdout_result {
+        Some(receiver) => receiver
+            .recv_timeout(remaining())
+            .map_err(timed_out)?
             .map_err(|err| format!("failed reading stdout from `{program}`: {err}"))?,
         None => Vec::new(),
     };
@@ -310,12 +327,17 @@ fn run_command_with_timeout(
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn timeout_error(program: &str, timeout: Duration) -> String {
+    format!("`{program}` timed out after {} ms", timeout.as_millis())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn wait_child_with_timeout(
     child: &mut std::process::Child,
     program: &str,
+    deadline: Instant,
     timeout: Duration,
 ) -> Result<std::process::ExitStatus, String> {
-    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -323,10 +345,7 @@ fn wait_child_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "`{program}` timed out after {} ms",
-                        timeout.as_millis()
-                    ));
+                    return Err(timeout_error(program, timeout));
                 }
                 std::thread::sleep(OS_COMMAND_POLL_INTERVAL);
             }
@@ -527,5 +546,56 @@ mod tests {
             start.elapsed() < Duration::from_secs(2),
             "timeout should abort quickly without waiting for child exit"
         );
+    }
+
+    const DEADLINE: Duration = Duration::from_millis(500);
+    /// Well above [`DEADLINE`], well below the 4 s the stalled processes live.
+    const BOUND: Duration = Duration::from_millis(2500);
+
+    fn sh(script: &str, stdin: Option<&[u8]>) -> (Result<String, String>, Duration) {
+        let start = Instant::now();
+        let result = run_command_with_timeout("sh", &["-c", script], stdin, DEADLINE);
+        (result, start.elapsed())
+    }
+
+    #[test]
+    fn child_that_never_reads_stdin_times_out() {
+        let input = vec![b'a'; MAX_DOCUMENT_BYTES];
+        let (result, elapsed) = sh("exec sleep 4", Some(&input));
+        let err = result.expect_err("stalled child must time out");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(elapsed < BOUND, "blocked for {elapsed:?}");
+    }
+
+    #[test]
+    fn background_process_holding_stdout_does_not_block() {
+        let (result, elapsed) = sh("sleep 4 & exit 0", None);
+        let err = result.expect_err("output never ends before the deadline");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(elapsed < BOUND, "blocked for {elapsed:?}");
+    }
+
+    #[test]
+    fn clipboard_writer_may_leave_a_server_behind() {
+        let (result, elapsed) = sh("cat >/dev/null; sleep 4 & exit 0", Some(b"text"));
+        assert_eq!(result, Ok(String::new()));
+        assert!(elapsed < BOUND, "blocked for {elapsed:?}");
+    }
+
+    #[test]
+    fn failed_writer_reports_exit_status_over_broken_pipe() {
+        let input = vec![b'a'; MAX_DOCUMENT_BYTES];
+        let (result, _) = sh("exit 3", Some(&input));
+        let err = result.expect_err("failing child must be an error");
+        assert!(
+            err.contains("exited with status"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn output_round_trips() {
+        let (result, _) = sh("printf 'ol\\303\\241'", None);
+        assert_eq!(result, Ok("olá".to_owned()));
     }
 }

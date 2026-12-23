@@ -15,6 +15,7 @@
 mod api;
 mod clarity_tone_cmd;
 mod dataset_cmd;
+mod host_guard;
 mod hotkey_overlay;
 mod mcp;
 mod model_cmd;
@@ -44,7 +45,7 @@ USAGE:
   grammarcraft-cli dataset (generate|tag|eval-frozen) [options]            Phase 2 clean-room synthetic data & GECToR edit-tag pipeline
   grammarcraft-cli model (train|quantize|benchmark|infer) [options]        Phase 3/4 local GECToR training, INT8 quantization, latency & inference
   grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
-  grammarcraft-cli api [--stdio | --listen <127.0.0.1:PORT> (--token <TOKEN> | --token-file <PATH>)] [--model <PROFILE>] [--model-file <PATH>] [--dict-file <PATH> | --no-persist-dict]
+  grammarcraft-cli api [--stdio | --listen <127.0.0.1:PORT> (--token-file <PATH> | --token <TOKEN, min 16 chars; visible in process list>)] [--model <PROFILE>] [--model-file <PATH>] [--dict-file <PATH> | --no-persist-dict]
   grammarcraft-cli native-messaging                                        WebExtension Native Messaging stdio host (4-byte LE framing)
   grammarcraft-cli -h | --help                                             this text
   grammarcraft-cli -V | --version                                          print version

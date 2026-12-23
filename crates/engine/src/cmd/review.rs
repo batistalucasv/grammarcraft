@@ -1,7 +1,10 @@
 //! Proofing, clarity/tone, rewrite, and report serialization command handlers.
 
+use std::sync::Arc;
+
 use grammarcraft_core::{
-    CoreError, IgnoredIssueKey, Issue, IssueCategory, IssueId, MAX_DOCUMENT_BYTES,
+    CoreError, Document, IgnoredIssueKey, IgnoredIssueSet, Issue, IssueCategory, IssueId,
+    MAX_DOCUMENT_BYTES,
 };
 use grammarcraft_rules::AnalysisReport;
 use serde_json::{Value, json};
@@ -76,7 +79,7 @@ pub(super) fn review_apply(session: &mut Session, params: &Value) -> CmdResult {
     };
 
     let replacement = resolve_replacement(&issue, explicit_text, rep_index)?;
-    let mut candidate = session.doc.clone();
+    let mut candidate = Document::clone(&session.doc);
     let stats = candidate.replace_span(issue.span, &replacement)?;
     session.commit_span_replace(
         candidate,
@@ -159,8 +162,8 @@ pub(super) fn review_apply_all(session: &mut Session, params: &Value) -> CmdResu
 
     let applied_ids: Vec<u64> = chosen.iter().map(|(issue, _)| issue.id.get()).collect();
     chosen.reverse();
-    let mut candidate = session.doc.clone();
-    let mut next_docx = session.rich_docx.clone();
+    let mut candidate = Document::clone(&session.doc);
+    let mut next_docx = session.rich_docx.as_deref().cloned();
     let mut stats = candidate.stats();
     for (issue, replacement) in &chosen {
         let before = next_docx.as_ref().map(|_| candidate.text().to_owned());
@@ -176,10 +179,12 @@ pub(super) fn review_apply_all(session: &mut Session, params: &Value) -> CmdResu
         }
     }
 
-    session.push_undo();
-    session.doc = candidate;
-    session.rich_docx = next_docx;
-    session.invalidate_report();
+    if candidate != *session.doc {
+        let mut next = session.snapshot();
+        next.doc = Arc::new(candidate);
+        next.rich_docx = next_docx.map(Arc::new);
+        session.commit(next);
+    }
     Ok(json!({
         "applied_count": applied_ids.len(),
         "applied_issue_ids": applied_ids,
@@ -198,11 +203,13 @@ pub(super) fn review_dismiss(session: &mut Session, params: &Value) -> CmdResult
             .find(|issue| issue.id == target_id)
             .ok_or(CoreError::UnknownIssue(target_id))?;
         let snippet = issue.span.slice(text)?;
-        IgnoredIssueKey::new(issue.rule_id.clone(), issue.span.start(), snippet)?
+        IgnoredIssueKey::new(issue.rule_id.clone(), issue.span.start(), snippet)
     };
-    session.push_undo();
-    let added = session.ignored.ignore(key)?;
-    session.invalidate_report();
+    let mut ignored = IgnoredIssueSet::clone(&session.ignored);
+    let added = ignored.ignore(key)?;
+    let mut next = session.snapshot();
+    next.ignored = Arc::new(ignored);
+    session.commit(next);
     Ok(json!({
         "dismissed_issue_id": raw_id,
         "added": added,

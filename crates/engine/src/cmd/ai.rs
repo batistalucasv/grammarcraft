@@ -1,6 +1,6 @@
 //! AI assistant, consent, local model catalog, and proposal command handlers.
 
-use grammarcraft_core::{AiLocalityMode, AiMode};
+use grammarcraft_core::{AiLocalityMode, AiMode, Document};
 use serde_json::{Value, json};
 
 use super::{p, stats_json};
@@ -151,7 +151,7 @@ pub(super) fn ai_apply_result(session: &mut Session, params: &Value) -> CmdResul
             proposal.id
         )));
     }
-    let mut candidate = session.doc.clone();
+    let mut candidate = Document::clone(&session.doc);
     let stats = candidate.set_text(&proposal.proposed)?;
     session.commit_full_text(candidate);
     session.ai.pending_proposal = None;
