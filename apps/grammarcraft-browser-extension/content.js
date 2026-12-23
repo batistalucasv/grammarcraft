@@ -96,7 +96,10 @@
   const USER_INPUT_TYPE_RE = /^(insertReplacementText|insertFromDrop|insertFromPaste|insertCompositionText|history|deleteByCut|deleteByDrag)/;
   let dismissedKeys = new Set();
   let sessionDictionaryWords = new Set();
-  let prevParagraphs = null;
+  let lastCheck = null; // { text, ok } for the last check that ended, good or bad
+  let dismissedIssues = []; // anchored like the issues, so they follow the text
+  const CHECK_TIMEOUT_MS = 20000;
+  const CHECK_FAILED_MESSAGE = "Não foi possível verificar o texto.";
   let isTyping = false;
   let analysisSeq = 0;
   let lastPasteAt = 0;
@@ -288,6 +291,26 @@
       background: var(--gc-err-hover);
       border-color: transparent;
       box-shadow: 0 6px 16px rgba(225, 29, 72, 0.42), 0 0 0 2px rgba(225, 29, 72, 0.22);
+    }
+
+    .gc-pill.gc-pill-failed {
+      border: 2px solid #b45309;
+      color: #b45309;
+    }
+
+    .gc-root.gc-dark .gc-pill.gc-pill-failed {
+      border-color: #fbbf24;
+      color: #fbbf24;
+    }
+
+    .gc-failed-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--gc-border-strong);
+      border-radius: 10px;
     }
 
     .gc-pill.gc-pill-busy {
@@ -1051,6 +1074,8 @@
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5.4A5.2 5.2 0 1 0 13 9.2H8.4"/><path d="M9.6 10.2l1.6 1.6 3-3.2"/></svg>';
   const SVG_CHECK =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.8"/></svg>';
+  const SVG_ALERT =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l6.2 11.3H1.8z"/><path d="M8 6.4v3.2M8 11.6v.1"/></svg>';
   const SVG_BOOK_PLUS =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h5.2a2 2 0 0 1 2 2v7.5H4.5A1.5 1.5 0 0 1 3 11.5v-8z"/><path d="M11.5 6.5h3M13 5v3"/></svg>';
   const SVG_DISMISS =
@@ -1077,6 +1102,51 @@
     } catch (_err) {
       return Promise.resolve(null);
     }
+  }
+
+  // A rejected, missing or late reply is a failed check.
+  async function requestCheck(msg) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, CHECK_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([sendMsg(msg), late]);
+    } catch (_err) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function recordCheck(text, ok) {
+    if (!ok && (!lastCheck || lastCheck.ok)) {
+      showFloatingToast(CHECK_FAILED_MESSAGE, 6000);
+    }
+    lastCheck = { text, ok };
+  }
+
+  // "ok" or "failed" only for exactly this text; anything else has not been checked.
+  function checkStatus(text) {
+    if (!lastCheck || lastCheck.text !== text) {
+      return "pending";
+    }
+    return lastCheck.ok ? "ok" : "failed";
+  }
+
+  function createFailureCard(onRetry) {
+    const card = document.createElement("div");
+    card.className = "gc-failed-card";
+    const message = document.createElement("div");
+    message.textContent = CHECK_FAILED_MESSAGE;
+    card.appendChild(message);
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "gc-btn-rewrite";
+    retry.textContent = "Tentar de novo";
+    retry.addEventListener("click", onRetry);
+    card.appendChild(retry);
+    return card;
   }
 
   const ELIGIBLE_INPUT_TYPES = new Set(["text", "email", "url"]);
@@ -1454,7 +1524,7 @@
     // Nothing analyzed before or during the write may be applied.
     clearTimeout(debounceTimer);
     debounceTimer = null;
-    prevParagraphs = null;
+    lastCheck = null;
     analysisSeq += 1;
     isAnalyzing = false;
     clearUnderlinesWhileTyping();
@@ -1572,15 +1642,6 @@
       return issue.at.expected.trim();
     }
     if (
-      typeof issue.char_start === "number" &&
-      typeof issue.char_end === "number" &&
-      issue.char_start >= 0 &&
-      issue.char_end > issue.char_start &&
-      issue.char_end <= text.length
-    ) {
-      return text.slice(issue.char_start, issue.char_end).trim();
-    }
-    if (
       typeof issue.start === "number" &&
       typeof issue.end === "number" &&
       issue.end > issue.start
@@ -1665,8 +1726,8 @@
     let anchorChar = fullText.length;
     if (popoverIssues && popoverIssues.length === 1) {
       const issue = popoverIssues[0];
-      if (typeof issue.char_start === "number") {
-        anchorChar = Math.max(0, Math.min(fullText.length, issue.char_start));
+      if (issue.at) {
+        anchorChar = Math.min(fullText.length, issue.at.start);
       } else if (typeof issue.start === "number") {
         anchorChar = utf8ByteToCharIndex(fullText, issue.start);
       }
@@ -2301,8 +2362,11 @@
       return;
     }
     const count = currentIssues.length;
+    const status = checkStatus(getElementText(activeElement));
+    const failed = !isTyping && !isAnalyzing && status === "failed";
     pillEl.classList.toggle("gc-pill-typing", isTyping);
-    pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+    pillEl.classList.toggle("gc-pill-failed", failed);
+    pillEl.classList.toggle("gc-pill-issues", !isTyping && !failed && count > 0);
     pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
     pillEl.innerHTML = "";
 
@@ -2310,18 +2374,22 @@
       // Calm, steady indicator while typing: never flash red counts or a busy spinner mid-word.
       renderTypingDots(pillEl);
       pillEl.title = "GrammarCraft: aguardando pausa na digitação…";
-    } else if (isAnalyzing && count === 0) {
+    } else if (failed) {
+      pillEl.innerHTML = SVG_ALERT;
+      pillEl.title = `GrammarCraft: ${CHECK_FAILED_MESSAGE} Clique para tentar de novo.`;
+    } else if (count > 0) {
+      pillEl.textContent = count > 99 ? "99+" : String(count);
+      pillEl.title = `GrammarCraft: ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
+    } else if (!isAnalyzing && status === "ok") {
+      pillEl.innerHTML = SVG_BRAND_MARK;
+      pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
+    } else {
       const spin = document.createElement("span");
       spin.className = "gc-spinner";
       pillEl.appendChild(spin);
       pillEl.title = "GrammarCraft: analisando…";
-    } else if (count > 0) {
-      pillEl.textContent = count > 99 ? "99+" : String(count);
-      pillEl.title = `GrammarCraft: ${count} ${count === 1 ? "sugestão" : "sugestões"}`;
-    } else {
-      pillEl.innerHTML = SVG_BRAND_MARK;
-      pillEl.title = "GrammarCraft: tudo certo — clique para melhorar frases";
     }
+    pillEl.setAttribute("aria-label", pillEl.title);
     positionUi();
   }
 
@@ -2467,7 +2535,7 @@
     };
 
     const dismissIssue = (issue) => {
-      dismissedKeys.add(`${issue.rule_id}:${issue.start}:${issue.end}`);
+      dismissedIssues.push(issue);
       currentIssues = currentIssues.filter(
         (item) =>
           `${item.rule_id}:${item.start}:${item.end}` !==
@@ -2630,6 +2698,7 @@
           isHostDisabled = Boolean(res.disabled);
           if (isHostDisabled) {
             currentIssues = [];
+            lastCheck = null;
             hideAllOverlay();
           }
         }
@@ -2652,7 +2721,24 @@
     const body = document.createElement("div");
     body.className = "gc-popover-body";
 
-    if (!popoverIssues.length) {
+    const status = checkStatus(fieldText);
+    if (status === "failed") {
+      body.appendChild(
+        createFailureCard(() => {
+          lastCheck = null;
+          closePopover();
+          scheduleAnalyze(0);
+          renderPill();
+        })
+      );
+    }
+
+    if (!popoverIssues.length && status === "pending") {
+      const pendingCard = document.createElement("div");
+      pendingCard.className = "gc-empty-sub";
+      pendingCard.textContent = "Este texto ainda não foi verificado.";
+      body.appendChild(pendingCard);
+    } else if (!popoverIssues.length && status === "ok") {
       const emptyCard = document.createElement("div");
       emptyCard.className = "gc-empty-card";
       const iconWrap = document.createElement("span");
@@ -2670,7 +2756,7 @@
       copyWrap.appendChild(emptySub);
       emptyCard.appendChild(copyWrap);
       body.appendChild(emptyCard);
-    } else {
+    } else if (popoverIssues.length) {
       const listEl = document.createElement("div");
       listEl.className = "gc-issue-list";
 
@@ -2759,37 +2845,6 @@
     popoverEl.appendChild(body);
   }
 
-  function computeSingleParagraphDelta(text) {
-    const encoder = new TextEncoder();
-    const lines = text.split("\n");
-    if (!prevParagraphs || prevParagraphs.length !== lines.length || lines.length <= 1) {
-      prevParagraphs = lines;
-      return { text, offset: 0, char_offset: 0, isDelta: false };
-    }
-    let changedIdx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i] !== prevParagraphs[i]) {
-        if (changedIdx !== -1) {
-          prevParagraphs = lines;
-          return { text, offset: 0, char_offset: 0, isDelta: false };
-        }
-        changedIdx = i;
-      }
-    }
-    prevParagraphs = lines;
-    if (changedIdx === -1) {
-      return null;
-    }
-    const prefix = lines.slice(0, changedIdx).join("\n") + (changedIdx > 0 ? "\n" : "");
-    return {
-      text: lines[changedIdx],
-      offset: encoder.encode(prefix).length,
-      char_offset: prefix.length,
-      isDelta: true,
-      lineEndOffset: encoder.encode(prefix + lines[changedIdx]).length,
-    };
-  }
-
   function attachObservers(el) {
     detachObservers();
     if (!el) {
@@ -2829,8 +2884,8 @@
     debounceTimer = null;
     analysisSeq += 1;
     activeElement = el;
-    prevParagraphs = null;
-    dismissedKeys.clear();
+    lastCheck = null;
+    dismissedIssues = [];
     currentIssues = [];
     isTyping = Boolean(options.typing);
     isAnalyzing = false;
@@ -2867,7 +2922,6 @@
     const trimmed = getElementText(el).trim();
     lastTextNonEmpty = trimmed.length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isTyping = false;
       renderUnderlines();
@@ -2897,7 +2951,6 @@
     const trimmed = getElementText(activeElement).trim();
     lastTextNonEmpty = trimmed.length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isAnalyzing = false;
       renderUnderlines();
@@ -2938,7 +2991,6 @@
     const text = getElementText(activeElement);
     lastTextNonEmpty = text.trim().length >= 2;
     if (!lastTextNonEmpty) {
-      prevParagraphs = null;
       currentIssues = [];
       isAnalyzing = false;
       renderUnderlines();
@@ -2946,16 +2998,15 @@
       return;
     }
 
+    // While the check runs, and if it fails, keep only what this text still proves.
+    currentIssues = rebaseIssues(currentIssues, text);
+    dismissedIssues = rebaseIssues(dismissedIssues, text);
     isAnalyzing = true;
     renderPill();
 
-    const delta = computeSingleParagraphDelta(text);
-    const payload = delta || { text, offset: 0, char_offset: 0, isDelta: false };
-    const report = await sendMsg({
+    const report = await requestCheck({
       type: "analyze",
-      text: payload.text,
-      offset: payload.offset,
-      char_offset: payload.char_offset,
+      text,
       fast_only: true,
       host: window.location.hostname || "",
     });
@@ -2970,33 +3021,32 @@
     if (pendingWrite) {
       return;
     }
-    if (!report || !report.ok || report.disabled) {
-      isHostDisabled = Boolean(report && report.disabled);
+    // A page can change the field without an input event; that text needs its own check.
+    if (getElementText(activeElement) !== text) {
+      renderPill();
+      scheduleAnalyze();
+      return;
+    }
+    isHostDisabled = Boolean(report && report.disabled);
+    if (isHostDisabled) {
       currentIssues = [];
       renderUnderlines();
       renderPill();
       return;
     }
-    isHostDisabled = false;
-    const incoming = filterIssuesAgainstSessionDict(
-      (report.issues || [])
-        .filter(
-          (issue) =>
-            !dismissedKeys.has(`${issue.rule_id}:${issue.start}:${issue.end}`) &&
-            // A delta reply outside the line it was asked about has unusable offsets.
-            (!payload.isDelta ||
-              (issue.start >= payload.offset && issue.end <= payload.lineEndOffset))
-        )
-        .map((issue) => anchorReported(issue, text)),
-      text
-    );
-    if (payload.isDelta) {
-      const kept = rebaseIssues(currentIssues, text).filter(
-        (item) => item.end <= payload.offset || item.start >= payload.lineEndOffset
+    const ok = Boolean(report && report.ok);
+    recordCheck(text, ok);
+    if (ok) {
+      const dismissed = (issue) =>
+        dismissedIssues.some(
+          (d) => d.rule_id === issue.rule_id && d.start === issue.start && d.end === issue.end
+        );
+      currentIssues = filterIssuesAgainstSessionDict(
+        (report.issues || [])
+          .map((issue) => anchorReported(issue, text))
+          .filter((issue) => !dismissed(issue)),
+        text
       );
-      currentIssues = [...kept, ...incoming];
-    } else {
-      currentIssues = incoming;
     }
     if (currentIssues.length === 0 && popoverMode === "issue") {
       closePopover();
@@ -4002,6 +4052,7 @@
       lastTextNonEmpty = trimmed.length >= 2;
       if (!lastTextNonEmpty) {
         analyzedText = "";
+        lastCheck = null;
         sourceMode = "idle";
         currentIssues = [];
         isTyping = false;
@@ -4022,7 +4073,7 @@
         isAnalyzing = true;
         renderGoogleDocsPill();
 
-        const report = await sendMsg({
+        const report = await requestCheck({
           type: "analyze",
           text: candidate,
           offset: 0,
@@ -4037,13 +4088,23 @@
           return;
         }
         isAnalyzing = false;
-        if (!report || !report.ok || report.disabled) {
-          isHostDisabled = Boolean(report && report.disabled);
+        isHostDisabled = Boolean(report && report.disabled);
+        if (isHostDisabled) {
           currentIssues = [];
           renderGoogleDocsPill();
           return;
         }
-        isHostDisabled = false;
+        const ok = Boolean(report && report.ok);
+        recordCheck(candidate, ok);
+        if (!ok) {
+          if (analyzedText !== candidate) {
+            currentIssues = [];
+          }
+          popoverIssues = currentIssues;
+          renderPopoverContent();
+          renderGoogleDocsPill();
+          return;
+        }
         analyzedText = candidate;
         currentIssues = filterIssuesAgainstSessionDict(
           (report.issues || []).filter(
@@ -4151,14 +4212,19 @@
         return;
       }
       const count = currentIssues.length;
+      const failed = !isTyping && !isAnalyzing && lastCheck !== null && !lastCheck.ok;
       pillEl.classList.toggle("gc-pill-typing", isTyping);
-      pillEl.classList.toggle("gc-pill-issues", !isTyping && count > 0);
+      pillEl.classList.toggle("gc-pill-failed", failed);
+      pillEl.classList.toggle("gc-pill-issues", !isTyping && !failed && count > 0);
       pillEl.classList.toggle("gc-pill-busy", !isTyping && isAnalyzing);
       pillEl.innerHTML = "";
 
       if (isTyping) {
         renderTypingDots(pillEl);
         pillEl.title = "GrammarCraft (Google Docs): aguardando pausa na digitação…";
+      } else if (failed) {
+        pillEl.innerHTML = SVG_ALERT;
+        pillEl.title = `GrammarCraft (Google Docs): ${CHECK_FAILED_MESSAGE} Clique para tentar de novo.`;
       } else if (isAnalyzing && count === 0) {
         const spin = document.createElement("span");
         spin.className = "gc-spinner";
@@ -4174,6 +4240,7 @@
             ? "GrammarCraft (Google Docs): pronto — clique para revisar"
             : "GrammarCraft (Google Docs): tudo certo — clique para melhorar frases";
       }
+      pillEl.setAttribute("aria-label", pillEl.title);
       positionGoogleDocsUi();
     }
 
@@ -4404,7 +4471,18 @@
       body.appendChild(statusEl);
 
       const list = popoverIssues && popoverIssues.length ? popoverIssues : currentIssues;
-      if (!list.length) {
+      const failed = lastCheck !== null && !lastCheck.ok;
+      if (failed) {
+        body.appendChild(
+          createFailureCard(() => {
+            const { text } = lastCheck;
+            lastCheck = null;
+            closePopover();
+            scheduleGoogleDocsAnalyze(text, sourceMode, true);
+          })
+        );
+      }
+      if (!list.length && !failed) {
         const emptyCard = document.createElement("div");
         emptyCard.className = "gc-empty-card";
         const iconWrap = document.createElement("span");
@@ -4426,7 +4504,7 @@
         copyWrap.appendChild(emptySub);
         emptyCard.appendChild(copyWrap);
         body.appendChild(emptyCard);
-      } else {
+      } else if (list.length) {
         const listEl = document.createElement("div");
         listEl.className = "gc-issue-list";
 
@@ -4831,7 +4909,6 @@
         // Issues from before the typing are stale: drop them and check the final text.
         const text = getElementText(activeElement);
         currentIssues = currentIssues.filter((i) => i.at && i.at.snapshot === text);
-        prevParagraphs = null;
         renderPill();
         scheduleAnalyze(FOCUS_SETTLE_MS);
       }
