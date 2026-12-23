@@ -198,7 +198,7 @@ pub(super) fn review_dismiss(session: &mut Session, params: &Value) -> CmdResult
             .find(|issue| issue.id == target_id)
             .ok_or(CoreError::UnknownIssue(target_id))?;
         let snippet = issue.span.slice(text)?;
-        IgnoredIssueKey::new(issue.rule_id.clone(), issue.span.start(), snippet)?
+        IgnoredIssueKey::new(issue.rule_id.clone(), issue.span.start(), snippet)
     };
     session.push_undo();
     let added = session.ignored.ignore(key)?;

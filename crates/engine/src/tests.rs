@@ -134,6 +134,28 @@ fn undo_and_redo_restore_exact_state_and_bound_history() {
     assert_eq!(session.undo_len(), MAX_UNDO_STEPS);
 }
 
+/// A finding can span a whole sentence; one of more than 1 KiB used to make every check fail.
+#[test]
+fn very_long_sentence_is_reported_and_can_be_dismissed() {
+    let mut session = Session::new();
+    let sentence = format!("The committee met {}today.", "again and again ".repeat(100));
+    run(&mut session, "doc.set_text", json!({ "text": sentence })).expect("set text");
+
+    let long_sentence_id = |report: &Value| {
+        report["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .find(|issue| issue["rule_id"] == "clarity.long_sentence")
+            .map(|issue| issue["id"].clone())
+    };
+    let report = run(&mut session, "review.check", json!({})).expect("check long sentence");
+    let id = long_sentence_id(&report).expect("long sentence is reported");
+    run(&mut session, "review.dismiss", json!({ "issue_id": id })).expect("dismiss");
+    let report = run(&mut session, "review.check", json!({})).expect("recheck");
+    assert!(long_sentence_id(&report).is_none());
+}
+
 #[test]
 fn review_check_apply_dismiss_and_dict_round_trip() {
     let mut session = Session::new();
