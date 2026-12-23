@@ -1104,6 +1104,15 @@
     }
   }
 
+  // The overlay answers the user only, never events made by a page script.
+  function onUser(target, type, handler) {
+    target.addEventListener(type, (event) => {
+      if (event.isTrusted) {
+        handler(event);
+      }
+    });
+  }
+
   // A rejected, missing or late reply is a failed check.
   async function requestCheck(msg) {
     let timer;
@@ -1144,7 +1153,7 @@
     retry.type = "button";
     retry.className = "gc-btn-rewrite";
     retry.textContent = "Tentar de novo";
-    retry.addEventListener("click", onRetry);
+    onUser(retry, "click", onRetry);
     card.appendChild(retry);
     return card;
   }
@@ -1695,23 +1704,31 @@
     if (!normalized) {
       return;
     }
-    sessionDictionaryWords.add(normalized);
-    currentIssues = currentIssues.filter((item) => {
-      const itemSnippet = getIssueSnippet(textForFiltering, item).toLowerCase();
-      return itemSnippet !== normalized;
-    });
-    popoverIssues = currentIssues;
     closePopover();
+    const reply = await sendMsg({
+      type: "addDictionaryWord",
+      action: "addDictionaryWord",
+      word: clean,
+    }).catch(() => null);
+    if (!reply || !reply.ok) {
+      showFloatingToast(
+        reply && reply.full
+          ? `Dicionário pessoal cheio: "${clean}" não foi adicionada.`
+          : `Não foi possível adicionar "${clean}" ao dicionário.`,
+        6000
+      );
+      return;
+    }
+    sessionDictionaryWords.add(normalized);
+    const text =
+      !isGoogleDocsMode && activeElement ? getElementText(activeElement) : textForFiltering;
+    currentIssues = filterIssuesAgainstSessionDict(currentIssues, text);
+    popoverIssues = currentIssues;
     if (!isGoogleDocsMode) {
       renderUnderlines();
     }
     renderPill();
     showFloatingToast(`"${clean}" adicionada ao dicionário`);
-    await sendMsg({
-      type: "addDictionaryWord",
-      action: "addDictionaryWord",
-      word: clean,
-    });
   }
 
   function extractRewriteTargetFromElement(el) {
@@ -1903,7 +1920,7 @@
       applyBtn.type = "button";
       applyBtn.className = "gc-btn-primary";
       applyBtn.textContent = "Aplicar";
-      applyBtn.addEventListener("click", () => {
+      onUser(applyBtn, "click", () => {
         onApplyProposal(proposal, rewriteState.baseText, rewriteState.baseCharOffset);
       });
       actions.appendChild(applyBtn);
@@ -1952,7 +1969,7 @@
       return;
     }
     hostEl = document.createElement("grammarcraft-overlay");
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    shadowRoot = hostEl.attachShadow({ mode: "closed" });
 
     const styleEl = document.createElement("style");
     styleEl.textContent = SHADOW_STYLES;
@@ -1973,11 +1990,11 @@
     pillEl.setAttribute("aria-label", "GrammarCraft");
     pillEl.hidden = true;
     // Prevent focus theft when clicking the badge inside chat/rich editors.
-    pillEl.addEventListener("mousedown", (ev) => {
+    onUser(pillEl, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    pillEl.addEventListener("click", (ev) => {
+    onUser(pillEl, "click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       if (!popoverEl) {
@@ -1996,14 +2013,14 @@
     popoverEl.setAttribute("role", "dialog");
     popoverEl.setAttribute("aria-label", "Sugestões do GrammarCraft");
     popoverEl.hidden = true;
-    popoverEl.addEventListener("mousedown", (ev) => {
+    onUser(popoverEl, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    popoverEl.addEventListener("mouseenter", () => {
+    onUser(popoverEl, "mouseenter", () => {
       clearTimeout(hoverCloseTimer);
     });
-    popoverEl.addEventListener("mouseleave", () => {
+    onUser(popoverEl, "mouseleave", () => {
       if (popoverMode === "issue") {
         scheduleHoverClose();
       }
@@ -2206,22 +2223,22 @@
     mark.style.width = `${Math.round(r.width)}px`;
     mark.style.height = `${Math.round(r.height)}px`;
 
-    mark.addEventListener("mousedown", (ev) => {
+    onUser(mark, "mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    mark.addEventListener("mouseenter", () => {
+    onUser(mark, "mouseenter", () => {
       clearTimeout(hoverCloseTimer);
       clearTimeout(hoverOpenTimer);
       hoverOpenTimer = setTimeout(() => {
         openPopover([issue], mark.getBoundingClientRect(), "issue");
       }, HOVER_OPEN_DELAY_MS);
     });
-    mark.addEventListener("mouseleave", () => {
+    onUser(mark, "mouseleave", () => {
       clearTimeout(hoverOpenTimer);
       scheduleHoverClose();
     });
-    mark.addEventListener("click", (ev) => {
+    onUser(mark, "click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       clearTimeout(hoverOpenTimer);
@@ -2452,7 +2469,7 @@
         if (buttonTitle) {
           btn.title = buttonTitle;
         }
-        btn.addEventListener("click", () => onApply(rep));
+        onUser(btn, "click", () => onApply(rep));
         row.appendChild(btn);
       });
     }
@@ -2469,7 +2486,7 @@
     lbl.textContent = "+ Dicionário";
     dictBtn.appendChild(lbl);
     dictBtn.title = `Adicionar "${snippet}" ao dicionário pessoal`;
-    dictBtn.addEventListener("click", onAdd);
+    onUser(dictBtn, "click", onAdd);
     return dictBtn;
   }
 
@@ -2481,7 +2498,7 @@
     const lbl = document.createElement("span");
     lbl.textContent = "Ignorar";
     dismissBtn.appendChild(lbl);
-    dismissBtn.addEventListener("click", onDismiss);
+    onUser(dismissBtn, "click", onDismiss);
     return dismissBtn;
   }
 
@@ -2575,7 +2592,7 @@
       closeBtn.title = "Fechar";
       closeBtn.setAttribute("aria-label", "Fechar");
       closeBtn.innerHTML = SVG_CLOSE;
-      closeBtn.addEventListener("click", () => closePopover());
+      onUser(closeBtn, "click", () => closePopover());
       head.appendChild(closeBtn);
       body.appendChild(head);
 
@@ -2625,7 +2642,7 @@
         rewriteBtn.disabled = rewriteState.status === "loading";
         rewriteBtn.textContent =
           rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-        rewriteBtn.addEventListener("click", () => {
+        onUser(rewriteBtn, "click", () => {
           if (!activeElement) {
             return;
           }
@@ -2674,7 +2691,7 @@
       fixAll.type = "button";
       fixAll.className = "gc-btn-fixall";
       fixAll.textContent = "Corrigir tudo";
-      fixAll.addEventListener("click", () => {
+      onUser(fixAll, "click", () => {
         if (!activeElement) {
           return;
         }
@@ -2692,7 +2709,7 @@
       pauseBtn.title = `Pausar GrammarCraft em ${host}`;
       pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
       pauseBtn.innerHTML = SVG_PAUSE;
-      pauseBtn.addEventListener("click", async () => {
+      onUser(pauseBtn, "click", async () => {
         const res = await sendMsg({ type: "toggleHostDisabled", host });
         if (res && res.ok) {
           isHostDisabled = Boolean(res.disabled);
@@ -2712,7 +2729,7 @@
     closeBtn.title = "Fechar";
     closeBtn.setAttribute("aria-label", "Fechar");
     closeBtn.innerHTML = SVG_CLOSE;
-    closeBtn.addEventListener("click", () => closePopover());
+    onUser(closeBtn, "click", () => closePopover());
     headerActions.appendChild(closeBtn);
 
     header.appendChild(headerActions);
@@ -2831,7 +2848,7 @@
       rewriteBtn.disabled = rewriteState.status === "loading";
       rewriteBtn.textContent =
         rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-      rewriteBtn.addEventListener("click", () => {
+      onUser(rewriteBtn, "click", () => {
         if (!activeElement) {
           return;
         }
@@ -3882,7 +3899,9 @@
             return;
           }
           if (ev.key === "Escape") {
-            closePopover();
+            if (ev.isTrusted) {
+              closePopover();
+            }
             return;
           }
           if (!isNonTypingKeyEvent(ev)) {
@@ -4418,7 +4437,7 @@
         copyAllBtn.className = "gc-btn-fixall";
         copyAllBtn.textContent = "Copiar tudo";
         copyAllBtn.title = "Copia o texto com todas as correções aplicadas";
-        copyAllBtn.addEventListener("click", () => {
+        onUser(copyAllBtn, "click", () => {
           copyAllCorrectedText();
         });
         headerActions.appendChild(copyAllBtn);
@@ -4431,7 +4450,7 @@
       pauseBtn.title = `Pausar GrammarCraft em ${host}`;
       pauseBtn.setAttribute("aria-label", `Pausar em ${host}`);
       pauseBtn.innerHTML = SVG_PAUSE;
-      pauseBtn.addEventListener("click", async () => {
+      onUser(pauseBtn, "click", async () => {
         const res = await sendMsg({ type: "toggleHostDisabled", host });
         if (res && res.ok) {
           isHostDisabled = Boolean(res.disabled);
@@ -4449,7 +4468,7 @@
       closeBtn.title = "Fechar";
       closeBtn.setAttribute("aria-label", "Fechar");
       closeBtn.innerHTML = SVG_CLOSE;
-      closeBtn.addEventListener("click", () => closePopover());
+      onUser(closeBtn, "click", () => closePopover());
       headerActions.appendChild(closeBtn);
 
       header.appendChild(headerActions);
@@ -4598,7 +4617,7 @@
       rewriteBtn.disabled = rewriteState.status === "loading";
       rewriteBtn.textContent =
         rewriteState.status === "loading" ? "✨ Melhorando…" : "✨ Melhorar frase";
-      rewriteBtn.addEventListener("click", () => {
+      onUser(rewriteBtn, "click", () => {
         const candidateText =
           analyzedText ||
           readAnySelectionText() ||
@@ -4612,7 +4631,7 @@
       reviewBtn.type = "button";
       reviewBtn.className = "gc-btn-secondary";
       reviewBtn.textContent = "Revisar texto selecionado / colado";
-      reviewBtn.addEventListener("click", () => {
+      onUser(reviewBtn, "click", () => {
         reviewSelectionOrClipboard();
       });
       footer.appendChild(reviewBtn);
@@ -4629,7 +4648,9 @@
           return;
         }
         if (ev.key === "Escape") {
-          closePopover();
+          if (ev.isTrusted) {
+            closePopover();
+          }
           return;
         }
         if (!isNonTypingKeyEvent(ev)) {
@@ -4718,7 +4739,7 @@
     document.addEventListener(
       "keyup",
       (ev) => {
-        if (ev && ev.key === "Escape") {
+        if (ev && ev.key === "Escape" && ev.isTrusted) {
           closePopover();
         }
       },
@@ -4732,7 +4753,7 @@
         if (path.includes(hostEl)) {
           return;
         }
-        if (popoverEl && !popoverEl.hidden) {
+        if (ev.isTrusted && popoverEl && !popoverEl.hidden) {
           closePopover();
         }
       },
@@ -4842,7 +4863,9 @@
         return;
       }
       if (event.key === "Escape") {
-        closePopover();
+        if (event.isTrusted) {
+          closePopover();
+        }
         return;
       }
       const editable = findEditableFromEvent(event);
@@ -4920,7 +4943,9 @@
     "keyup",
     (event) => {
       if (event.key === "Escape") {
-        closePopover();
+        if (event.isTrusted) {
+          closePopover();
+        }
         return;
       }
       if (!activeElement) {
@@ -4940,7 +4965,7 @@
       if (path.includes(hostEl)) {
         return;
       }
-      if (popoverEl && !popoverEl.hidden) {
+      if (event.isTrusted && popoverEl && !popoverEl.hidden) {
         closePopover();
       }
       const editable = findEditableFromEvent(event);
