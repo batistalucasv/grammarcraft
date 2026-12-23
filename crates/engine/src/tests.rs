@@ -3530,16 +3530,7 @@ fn history_of_a_large_document_drops_the_oldest_steps_first() {
 
 #[test]
 fn every_undoable_part_round_trips_through_undo_and_redo() {
-    let mut session = Session::new();
-    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
-        "I recieve it.",
-    )));
-    run(
-        &mut session,
-        "doc.set_text",
-        json!({"text": "I recieve it."}),
-    )
-    .expect("set");
+    let mut session = rich_session(vec![plain_para("I recieve it.")]);
     let steps = [
         ("doc.set_text", json!({"text": "I recieve teh mail."})),
         (
@@ -3583,12 +3574,10 @@ fn every_undoable_part_round_trips_through_undo_and_redo() {
 
 #[test]
 fn settings_changes_share_a_large_document_instead_of_copying_it() {
-    let mut session = Session::new();
     let text = "word ".repeat(100_000);
-    session.rich_docx = Some(std::sync::Arc::new(craft_wordmodel::Document::from_text(
-        &text,
-    )));
-    run(&mut session, "doc.set_text", json!({ "text": text })).expect("set");
+    let mut session = rich_session(vec![plain_para(&text)]);
+    let edited = format!("{text}end");
+    run(&mut session, "doc.set_text", json!({ "text": edited })).expect("set");
     let original = session.snapshot();
     for index in 0..50 {
         run(
