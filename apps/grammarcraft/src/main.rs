@@ -30,7 +30,9 @@ OPTIONS:
   --onnx-pt-dir <DIR>                load PT-BR ONNX specialist bundle directory (overrides auto-discovery)
   --onnx-en-dir <DIR>                load EN-US ONNX specialist bundle directory (overrides auto-discovery)
   --model-file <PATH>                load a local GECToR FP32/INT8 artifact file
-  --control <PORT|auto>              bind a loopback JSON-lines control socket (default: off)
+  --control <PORT|auto>              bind a loopback JSON-lines control socket (default: off);
+                                     requires both --automation-read-root and --automation-write-root,
+                                     which then limit the whole app, your own Open and Save included
   --control-token <TOKEN>            authentication token for the control socket
   --control-token-file <PATH>        file containing the authentication token
   --automation-read-root <DIR>       confine document reads to DIR
@@ -59,7 +61,12 @@ fn main() -> ExitCode {
     if launch.read_root.is_some() || launch.write_root.is_some() {
         match AutomationRoots::new(launch.read_root.as_deref(), launch.write_root.as_deref()) {
             Ok(Some(roots)) => {
-                let _ = file_access::confine_process(roots);
+                if !file_access::confine_process(roots) {
+                    eprintln!(
+                        "error: file-access confinement could not be installed; refusing to start"
+                    );
+                    return ExitCode::FAILURE;
+                }
             }
             Ok(None) => {}
             Err(err) => {

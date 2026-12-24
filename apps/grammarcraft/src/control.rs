@@ -6,6 +6,7 @@ use craft::automation::args::{ControlOptions, EnvNames, FlagNames, USAGE_EXIT_CO
 use craft::automation::control::{ControlRequest, Reply};
 use craft::automation::server::{Listening, serve};
 use craft::ui::runtime::windows::WindowHost;
+use grammarcraft_engine::CmdError;
 use serde_json::{Value, json};
 
 use crate::state::{GrammarCraftApp, SidebarTab};
@@ -46,7 +47,32 @@ pub fn parse_launch_args(raw: &[String]) -> Result<LaunchArgs, (i32, String)> {
         .check(&flag_names, &env_names)
         .map_err(|e| (USAGE_EXIT_CODE, format!("error: {e}")))?;
     parsed.control = resolved;
+    require_automation_roots(&parsed)?;
     Ok(parsed)
+}
+
+/// The control socket (flag or environment) must never run with unconfined file access.
+pub(crate) fn require_automation_roots(parsed: &LaunchArgs) -> Result<(), (i32, String)> {
+    if parsed.control.port.is_none() || parsed.help || parsed.version {
+        return Ok(());
+    }
+    let missing: Vec<&str> = [
+        (&parsed.read_root, "`--automation-read-root <DIR>`"),
+        (&parsed.write_root, "`--automation-write-root <DIR>`"),
+    ]
+    .into_iter()
+    .filter_map(|(root, flag)| root.is_none().then_some(flag))
+    .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err((
+        USAGE_EXIT_CODE,
+        format!(
+            "error: the control server requires {}",
+            missing.join(" and ")
+        ),
+    ))
 }
 
 fn parse_model_flag(
@@ -178,6 +204,63 @@ fn next_arg<'a>(raw: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str,
         .ok_or_else(|| (USAGE_EXIT_CODE, format!("error: `{flag}` requires a value")))
 }
 
+// Default deny: the automation roots confine file paths only, so commands that reach the OS
+// selection or clipboard, AI consent or model downloads stay off this list.
+pub(crate) const ALLOWED_COMMANDS: &[&str] = &[
+    "doc.set_text",
+    "doc.get",
+    "doc.clear",
+    "doc.save",
+    "doc.open",
+    "history.undo",
+    "history.redo",
+    "goals.set",
+    "stats.measure",
+    "review.check",
+    "review.apply",
+    "review.apply_all",
+    "review.dismiss",
+    "dict.add",
+    "dict.remove",
+    "dict.import",
+    "dict.export",
+    "style.add_rule",
+    "style.remove_rule",
+    "style.list",
+    "style.export",
+    "style.import",
+    "style.preset",
+    "snippet.add",
+    "snippet.remove",
+    "snippet.expand",
+    "snippet.list",
+    "ai.status",
+    "ai.models",
+    "ai.selectModel",
+    "ai.rewrite",
+    "ai.adjustTone",
+    "ai.summarize",
+    "ai.expand",
+    "ai.draft",
+    "ai.applyResult",
+    "ai.discardResult",
+    "similarity.check",
+    "citations.validate",
+    "citations.format",
+    "translate.configure",
+    "translate.live",
+    "translate.status",
+    "dataset.generate",
+    "dataset.tag",
+    "dataset.eval_frozen",
+    "model.train_calibrate",
+    "model.quantize",
+    "model.benchmark_latency",
+    "model.infer",
+    "review.clarity_tone",
+    "review.rewrite",
+];
+
 pub struct ControlServer {
     pub addr: std::net::SocketAddr,
     listening: Listening,
@@ -213,7 +296,7 @@ pub fn handle_request(
     req: &ControlRequest,
 ) -> Reply {
     match req.method.as_str() {
-        "engine.commands" => Reply::from_result(Ok(grammarcraft_engine::registry().describe())),
+        "engine.commands" => Reply::from_result(Ok(control_commands())),
         "engine.execute" => handle_execute(app, &req.params),
         "document.inspect" => Reply::from_result(Ok(inspect_document(app))),
         "ui.inspect" => Reply::from_result(Ok(inspect_ui(app))),
@@ -222,10 +305,25 @@ pub fn handle_request(
     }
 }
 
+fn control_commands() -> Value {
+    let mut commands = grammarcraft_engine::registry().describe();
+    if let Some(list) = commands.as_array_mut() {
+        list.retain(|spec| {
+            spec["id"]
+                .as_str()
+                .is_some_and(|id| ALLOWED_COMMANDS.contains(&id))
+        });
+    }
+    commands
+}
+
 fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
     let Some(command) = params.get("command").and_then(Value::as_str) else {
         return Reply::from_result(Err("`command` (string) is required".to_owned()));
     };
+    if !ALLOWED_COMMANDS.contains(&command) {
+        return Reply::from_result(Err(refusal(command)));
+    }
     let cmd_params = params
         .get("params")
         .cloned()
@@ -238,6 +336,18 @@ fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
         app.sync_editor_if_changed(&before);
     }
     Reply::from_result(result)
+}
+
+fn refusal(command: &str) -> String {
+    if grammarcraft_engine::registry().get(command).is_none() {
+        return CmdError::UnknownCommand(command.to_owned()).to_string();
+    }
+    let hint = if command == "ai.consent" {
+        "; the user gives consent in the app"
+    } else {
+        ""
+    };
+    format!("command `{command}` is not permitted over the control socket{hint}")
 }
 
 fn inspect_document(app: &GrammarCraftApp) -> Value {
