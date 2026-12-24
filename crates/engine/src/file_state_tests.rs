@@ -219,7 +219,10 @@ fn text_from_outside_makes_an_unbound_document_that_is_unsaved_once_changed() {
 #[test]
 fn a_proposal_staged_for_one_document_cannot_be_applied_to_another() {
     let mut session = Session::new();
-    set(&mut session, "Due to the fact that we shipped.");
+    set(
+        &mut session,
+        "We shipped due to the fact that it was ready.",
+    );
     run(&mut session, "ai.rewrite", json!({}));
     run(&mut session, "doc.new", json!({ "text": "Unrelated." }));
     assert!(session.run("ai.applyResult", &json!({})).is_err());

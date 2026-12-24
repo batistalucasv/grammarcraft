@@ -157,7 +157,7 @@ impl LoadedModel for RtenLoadedTextModel {
             .rsplit_once("\n\n")
             .map_or(prompt, |(_, text)| text)
             .trim();
-        let cleaned = rewrite_offline(body, "");
+        let cleaned = collapse_spaces(&rewrite_offline(body));
         let rendered = if dims > 0 && cleaned != body {
             cleaned
         } else {
@@ -190,12 +190,11 @@ impl AiBackend for LocalOfflineBackend {
     }
 
     fn generate(&self, mode: AiMode, input_text: &str, detail: &str) -> Result<String, CmdError> {
-        let trimmed = input_text.trim();
         match mode {
-            AiMode::Rewrite => Ok(rewrite_offline(trimmed, detail)),
-            AiMode::AdjustTone => Ok(adjust_tone_offline(trimmed, detail)),
-            AiMode::Summarize => Ok(summarize_offline(trimmed, detail)),
-            AiMode::Expand => Ok(expand_offline(trimmed, detail)),
+            AiMode::Rewrite => Ok(rewrite_offline(input_text)),
+            AiMode::AdjustTone => Ok(adjust_tone_offline(input_text, detail)),
+            AiMode::Summarize => Ok(summarize_offline(input_text, detail)),
+            AiMode::Expand => Ok(expand_offline(input_text, detail)),
             AiMode::Draft => Ok(draft_offline(detail)),
         }
     }
@@ -838,6 +837,21 @@ impl AiSessionState {
             self.stage_with_backend(ai_mode, original, detail)?
         };
 
+        if self.local_runner.is_none()
+            && self.mode == AiLocalityMode::LocalOffline
+            && matches!(ai_mode, AiMode::Rewrite | AiMode::AdjustTone)
+            && proposed == original
+        {
+            // An older proposal must not be applied in place of this request.
+            self.pending_proposal = None;
+            let reason = if ai_mode == AiMode::Rewrite && !detail.trim().is_empty() {
+                "nothing to change; offline mode cannot follow instructions"
+            } else {
+                "nothing to change"
+            };
+            return Err(CmdError::Disabled(reason.to_owned()));
+        }
+
         let hunks = compute_word_diff(original, &proposed)?;
         let proposal_id = self.next_proposal_id;
         let proposal = AiProposal {
@@ -1035,29 +1049,24 @@ fn system_instruction(mode: AiMode, detail: &str) -> String {
     }
 }
 
-fn rewrite_offline(text: &str, detail: &str) -> String {
-    let mut out = text
-        .replace("due to the fact that", "because")
+/// Replaces the known phrases and leaves every other character as it was.
+fn rewrite_offline(text: &str) -> String {
+    text.replace("due to the fact that", "because")
         .replace("in order to", "to")
         .replace("at this point in time", "now")
         .replace("very unique", "unique")
-        .replace("a lot of", "many");
-    if !detail.trim().is_empty() && out == text {
-        out = format!("{} [Refined: {}]", collapse_spaces(text), detail.trim());
-    } else {
-        out = collapse_spaces(&out);
-    }
-    out
+        .replace("a lot of", "many")
 }
 
 fn adjust_tone_offline(text: &str, tone: &str) -> String {
     let normalized = tone.trim().to_ascii_lowercase();
     if normalized == "friendly" || normalized == "cordial" {
-        let base = collapse_spaces(text);
-        if base.starts_with("Please note") {
-            base
+        // The greeting goes after any leading whitespace, which stays put.
+        let (lead, body) = text.split_at(text.len() - text.trim_start().len());
+        if body.starts_with("Please note") {
+            text.to_owned()
         } else {
-            format!("Hi there — {base}")
+            format!("{lead}Hi there — {body}")
         }
     } else {
         text.replace("don't", "do not")
@@ -1091,10 +1100,10 @@ fn expand_offline(text: &str, detail: &str) -> String {
     } else {
         detail.trim()
     };
-    if text.is_empty() {
+    if text.trim().is_empty() {
         note.to_owned()
     } else {
-        format!("{text}\n\n{note}")
+        format!("{}\n\n{note}", text.trim_end())
     }
 }
 
