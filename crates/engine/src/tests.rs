@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use grammarcraft_core::{
-    Audience, Context, Formality, MAX_DOCUMENT_BYTES, MAX_UNDO_STEPS, Purpose,
+    Audience, Context, Formality, MAX_DOCUMENT_BYTES, MAX_SNIPPET_BYTES, MAX_UNDO_STEPS,
+    PersonalDictionary, Purpose, SnippetCatalog,
 };
 use serde_json::{Value, json};
 
@@ -3687,4 +3690,81 @@ fn the_dictionary_loaded_at_start_is_not_an_undo_step() {
     run(&mut session, "history.undo", json!({})).expect("undo");
     assert!(session.personal_dict().contains("xylophonia"));
     assert!(!session.personal_dict().contains("quux"));
+}
+
+/// Snippets with full-size bodies, set directly: adding them by command keeps an undo copy each.
+fn set_large_snippets(session: &mut Session, count: usize) {
+    let body = "x".repeat(MAX_SNIPPET_BYTES);
+    let mut snippets = SnippetCatalog::new();
+    for index in 0..count {
+        snippets
+            .add(&format!("s{index}"), "Large", &body)
+            .expect("add snippet");
+    }
+    session.snippets = Arc::new(snippets);
+}
+
+fn set_long_words(session: &mut Session, count: usize) {
+    let tail = "x".repeat(240);
+    let mut dict = PersonalDictionary::new();
+    for index in 0..count {
+        dict.add(&format!("w{index}{tail}")).expect("add word");
+    }
+    session.personal_dict = Arc::new(dict);
+}
+
+#[test]
+fn a_large_saved_session_opens_again() {
+    let path = std::env::temp_dir().join(format!("gc-engine-large-{}.json", std::process::id()));
+    let path_str = path.to_string_lossy().into_owned();
+    let mut session = Session::new();
+    run(&mut session, "doc.set_text", json!({"text": "Kept text."})).expect("set");
+    set_large_snippets(&mut session, 200);
+    let saved = run(&mut session, "doc.save", json!({ "path": path_str }));
+    let mut reopened = Session::new();
+    let opened = run(&mut reopened, "doc.open", json!({ "path": path_str }));
+    let _ = std::fs::remove_file(&path);
+    saved.expect("save");
+    opened.expect("open");
+    assert_eq!(reopened.doc().text(), "Kept text.");
+    assert_eq!(reopened.snippets(), session.snippets());
+}
+
+#[test]
+fn a_save_too_large_to_open_leaves_the_file_alone() {
+    let path = std::env::temp_dir().join(format!("gc-engine-over-{}.json", std::process::id()));
+    let path_str = path.to_string_lossy().into_owned();
+    std::fs::write(&path, "previous").expect("write");
+    let mut session = Session::new();
+    set_large_snippets(&mut session, 1_100);
+    let saved = run(&mut session, "doc.save", json!({ "path": path_str }));
+    let kept = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    assert!(matches!(saved, Err(CmdError::Failed(_))), "{saved:?}");
+    assert_eq!(kept.expect("read"), b"previous");
+}
+
+#[test]
+fn an_exported_dictionary_imports_again_or_is_not_written() {
+    let path = std::env::temp_dir().join(format!("gc-engine-large-{}.dic", std::process::id()));
+    let path_str = path.to_string_lossy().into_owned();
+    let mut session = Session::new();
+    // About 8 MiB as UTF-8 and twice that as UTF-16LE.
+    set_long_words(&mut session, 35_000);
+    let exported = run(&mut session, "dict.export", json!({ "path": path_str }));
+    let written = std::fs::read(&path);
+    let mut other = Session::new();
+    let imported = run(&mut other, "dict.import", json!({ "path": path_str }));
+    let refused = run(
+        &mut session,
+        "dict.export",
+        json!({ "path": path_str, "encoding": "utf16le" }),
+    );
+    let kept = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    exported.expect("export");
+    imported.expect("import");
+    assert_eq!(other.personal_dict(), session.personal_dict());
+    assert!(matches!(refused, Err(CmdError::Failed(_))), "{refused:?}");
+    assert_eq!(kept.expect("read"), written.expect("read"));
 }

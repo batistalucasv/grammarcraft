@@ -320,6 +320,21 @@ fn personal_dictionary_supports_case_sensitivity_and_custom_dic_utf16le_bom_and_
 }
 
 #[test]
+fn every_accepted_dictionary_term_loads_again() {
+    let mut dict = PersonalDictionary::new();
+    // U+0130 is 2 bytes and lowercases to 3.
+    assert!(matches!(
+        dict.add(&"\u{130}".repeat(MAX_TERM_BYTES / 2)),
+        Err(CoreError::TermTooLong { .. })
+    ));
+    dict.add(&"\u{130}".repeat(MAX_TERM_BYTES / 3))
+        .expect("fits lowercased");
+    let exported = dict.to_custom_dic_utf8();
+    let loaded = PersonalDictionary::from_custom_dic_bytes(exported.as_bytes()).expect("load");
+    assert_eq!(loaded, dict);
+}
+
+#[test]
 fn style_guide_enforces_rule_limits_and_pattern_bounds() {
     let mut guide = StyleGuide::new();
     let long = "a".repeat(MAX_RULE_PATTERN_BYTES + 1);

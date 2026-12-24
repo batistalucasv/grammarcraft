@@ -13,7 +13,7 @@ pub const MAX_TERM_BYTES: usize = 256;
 const MAX_IGNORED_SNIPPET_BYTES: usize = MAX_TERM_BYTES * 4;
 
 /// Maximum byte size accepted when parsing a freestanding `CUSTOM.DIC` file.
-pub const MAX_CUSTOM_FILE_BYTES: usize = 1_000_000;
+pub const MAX_CUSTOM_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Maximum dismissed/ignored issue entries stored per document session.
 pub const MAX_IGNORED_ISSUES: usize = 10_000;
@@ -47,6 +47,12 @@ impl PersonalDictionary {
         } else {
             trimmed.to_lowercase()
         };
+        // Lowercasing can lengthen a term, and the stored form is validated again on load.
+        if key.len() > MAX_TERM_BYTES {
+            return Err(CoreError::TermTooLong {
+                max: MAX_TERM_BYTES,
+            });
+        }
         let target_has = if case_sensitive {
             self.exact_words.contains(&key)
         } else {

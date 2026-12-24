@@ -42,6 +42,7 @@ One-shot CLI invocations (`quick-review`, `translate`) spawn a fresh process per
   - Parameters that name a filesystem location (`path`, `file`, `dir`, …) are refused; `v1.style.export` and `v1.style.import` work with inline JSON only.
 - **Persistent Personal Dictionary (`CUSTOM.DIC`):**
   - By default, `grammarcraft-cli api` loads and persists `${XDG_DATA_HOME:-~/.local/share}/grammarcraft/CUSTOM.DIC` across restarts whenever `POST /v1/dict/add`, `v1.dict.add`, or `v1.dict.remove` mutates the dictionary.
+  - `CUSTOM.DIC` is limited to 16 MiB: a change that would not fit is answered with an error and the file on disk is left as it was.
   - Override the path with `--dict-file <PATH>` or disable disk persistence with `--no-persist-dict` (mutually exclusive).
 - **Shared ONNX Specialist Auto-Discovery:**
   - Startup invokes `Session::load_configured_onnx_specialists` (backed by `auto_discover_onnx_bundle`), resolving explicit `--onnx-pt-dir`/`--onnx-en-dir` flags, `GRAMMARCRAFT_ONNX_PT_DIR`/`GRAMMARCRAFT_ONNX_EN_DIR` environment variables, or `${XDG_DATA_HOME:-~/.local/share}/grammarcraft/models/active-{pt-br,en-us}` automatically.
@@ -57,5 +58,6 @@ One-shot CLI invocations (`quick-review`, `translate`) spawn a fresh process per
 
 - `doc.new {"text"?}` starts a document with no file; `overlay.capture` does too. `doc.open` binds the document to its file and starts a new undo history.
 - `doc.get` reports `path` (or `null`) and `dirty`. `doc.save {"path"?}` with a path writes there and binds the document to that file, so later saves go there; without a path it writes the bound file.
+- A file over its reader's limit is never written: `.json` 16 MiB, `.docx` 16 MiB, plain text 2 MiB (the text of any document is at most 1 MiB). The save is an error and the existing file is kept.
 - `doc.set_text` refuses blank text unless `"allow_empty": true`.
 - Only the desktop control socket, whose document belongs to a person, refuses `doc.new` and `doc.open` over unsaved changes unless `"discard": true`.

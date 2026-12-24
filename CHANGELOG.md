@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Undo after opening a file can no longer lead Save to write another document over it.
 - Deleting all text and saving now writes an empty document.
 - The built-in offline AI Rewrite and Adjust Tone keep line breaks and spacing, never add `[Refined: ...]` to the text, and report that there is nothing to change instead of staging a proposal (#324).
+- Save and dictionary export no longer report success for a file that cannot be opened again. `.json` documents and `CUSTOM.DIC` files are now read up to 16 MiB; a larger payload is refused and the existing file is left untouched. A dictionary term that grows past 256 bytes when lowercased is refused when added.
 
 ## [0.1.0] - 2026-12-02
 
