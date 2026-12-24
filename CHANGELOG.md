@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Undo after opening a file can no longer lead Save to write another document over it.
 - Deleting all text and saving now writes an empty document.
+- The built-in offline AI Rewrite and Adjust Tone keep line breaks and spacing, never add `[Refined: ...]` to the text, and report that there is nothing to change instead of staging a proposal (#324).
 
 ## [0.1.0] - 2026-12-02
 

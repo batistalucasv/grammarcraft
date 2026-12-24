@@ -644,6 +644,61 @@ fn ai_cloud_consent_blocks_without_grant_and_mock_provider_applies_with_undo() {
 }
 
 #[test]
+fn offline_rewrite_and_tone_change_only_the_matched_text() {
+    let original = " \tFirst  paragraph.\r\n\r\n\tWe tested in order to learn, and don't  stop.\nLast line.  \r\n\n";
+    for (id, params, expected) in [
+        (
+            "ai.rewrite",
+            json!({}),
+            original.replace("in order to", "to"),
+        ),
+        (
+            "ai.adjustTone",
+            json!({"tone": "formal"}),
+            original.replace("don't", "do not"),
+        ),
+        (
+            "ai.adjustTone",
+            json!({"tone": "friendly"}),
+            original.replace("First", "Hi there — First"),
+        ),
+    ] {
+        let mut session = Session::new();
+        run(&mut session, "doc.set_text", json!({ "text": original })).expect("set text");
+        run(&mut session, id, params).expect("offline proposal");
+        run(&mut session, "ai.applyResult", json!({})).expect("apply");
+        assert_eq!(session.doc().text(), expected, "{id}");
+    }
+}
+
+#[test]
+fn offline_rewrite_with_nothing_to_change_stages_nothing_and_drops_the_old_proposal() {
+    for (id, params, cannot_follow) in [
+        ("ai.rewrite", json!({}), false),
+        (
+            "ai.rewrite",
+            json!({"instruction": "make it shorter"}),
+            true,
+        ),
+        ("ai.adjustTone", json!({"tone": "formal"}), false),
+    ] {
+        let mut session = Session::new();
+        let text = "Nothing here matches.\n\nSecond paragraph.";
+        run(&mut session, "doc.set_text", json!({ "text": text })).expect("set text");
+        run(&mut session, "ai.expand", json!({})).expect("older proposal");
+
+        let err = run(&mut session, id, params).expect_err("nothing to change");
+        assert!(
+            matches!(&err, CmdError::Disabled(m) if m.contains("nothing to change")
+                && m.contains("cannot follow instructions") == cannot_follow),
+            "{err:?}"
+        );
+        assert!(!session.has_pending_ai_proposal(), "{id}");
+        assert_eq!(session.doc().text(), text);
+    }
+}
+
+#[test]
 fn similarity_check_enforces_automation_roots_and_citations_format_all_styles() {
     let base = std::env::temp_dir().join(format!("gc-engine-m4-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
