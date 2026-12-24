@@ -3,11 +3,68 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use grammarcraft_engine::file_access::{self, AutomationRoots};
-use grammarcraft_engine::{Session, registry};
+use grammarcraft_engine::{CmdError, Session, registry};
 use serde_json::{Value, json};
 
 const MAX_LINE_BYTES: u64 = 2 * 1024 * 1024;
 const PROTOCOL_VERSION: &str = "2024-11-05";
+
+// Default deny: the automation roots confine file paths only, so commands that reach the OS
+// selection, AI consent or model downloads stay off this list.
+const ALLOWED_COMMANDS: &[&str] = &[
+    "doc.set_text",
+    "doc.get",
+    "doc.clear",
+    "doc.save",
+    "doc.open",
+    "history.undo",
+    "history.redo",
+    "goals.set",
+    "stats.measure",
+    "review.check",
+    "review.apply",
+    "review.apply_all",
+    "review.dismiss",
+    "dict.add",
+    "dict.remove",
+    "dict.import",
+    "dict.export",
+    "style.add_rule",
+    "style.remove_rule",
+    "style.list",
+    "style.export",
+    "style.import",
+    "style.preset",
+    "snippet.add",
+    "snippet.remove",
+    "snippet.expand",
+    "snippet.list",
+    "ai.status",
+    "ai.models",
+    "ai.selectModel",
+    "ai.rewrite",
+    "ai.adjustTone",
+    "ai.summarize",
+    "ai.expand",
+    "ai.draft",
+    "ai.applyResult",
+    "ai.discardResult",
+    "similarity.check",
+    "citations.validate",
+    "citations.format",
+    "translate.configure",
+    "translate.live",
+    "translate.status",
+    "dataset.generate",
+    "dataset.tag",
+    "dataset.eval_frozen",
+    "model.train_calibrate",
+    "model.quantize",
+    "model.benchmark_latency",
+    "model.infer",
+    "review.clarity_tone",
+    "review.rewrite",
+];
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     let (read_root, write_root) = parse_roots(args)?;
@@ -155,7 +212,7 @@ fn tools_list() -> Value {
         "tools": [
             {
                 "name": "engine_commands",
-                "description": "List all registered GrammarCraft engine commands and parameter schemas.",
+                "description": "List the GrammarCraft engine commands available over MCP and their parameter schemas.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {}
@@ -186,7 +243,7 @@ fn handle_tool_call(session: &mut Session, params: &Value) -> Value {
         .cloned()
         .unwrap_or_else(|| json!({}));
     match name {
-        "engine_commands" => match serde_json::to_string_pretty(&registry().describe()) {
+        "engine_commands" => match serde_json::to_string_pretty(&allowed_commands()) {
             Ok(text) => tool_ok(text),
             Err(err) => tool_error(&format!("failed to format commands: {err}")),
         },
@@ -194,6 +251,9 @@ fn handle_tool_call(session: &mut Session, params: &Value) -> Value {
             let Some(command) = args.get("command").and_then(Value::as_str) else {
                 return tool_error("`command` (string) is required");
             };
+            if !ALLOWED_COMMANDS.contains(&command) {
+                return refusal(command);
+            }
             let cmd_params = args
                 .get("params")
                 .cloned()
@@ -209,6 +269,26 @@ fn handle_tool_call(session: &mut Session, params: &Value) -> Value {
         }
         other => tool_error(&format!("unknown tool `{other}`")),
     }
+}
+
+fn allowed_commands() -> Value {
+    let mut commands = registry().describe();
+    if let Some(list) = commands.as_array_mut() {
+        list.retain(|entry| {
+            entry
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ALLOWED_COMMANDS.contains(&id))
+        });
+    }
+    commands
+}
+
+fn refusal(command: &str) -> Value {
+    if registry().get(command).is_none() {
+        return tool_error(&CmdError::UnknownCommand(command.to_owned()).to_string());
+    }
+    tool_error(&format!("command `{command}` is not permitted over MCP"))
 }
 
 fn tool_ok(text: String) -> Value {
@@ -242,4 +322,115 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
             "message": message
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use grammarcraft_engine::{MockOsTextBridge, Session, registry};
+    use serde_json::{Value, json};
+
+    use super::{ALLOWED_COMMANDS, handle_tool_call};
+
+    const EXCLUDED_COMMANDS: &[&str] = &[
+        "overlay.status",
+        "overlay.capture",
+        "overlay.apply",
+        "ai.consent",
+        "ai.installModel",
+    ];
+
+    // The mock bridge keeps a regression in the allow-list away from the real clipboard.
+    fn session() -> Session {
+        let mut session = Session::new();
+        session.set_os_bridge(Arc::new(MockOsTextBridge::new(None)));
+        session
+    }
+
+    fn execute(session: &mut Session, command: &str, params: Value) -> Value {
+        handle_tool_call(
+            session,
+            &json!({
+                "name": "engine_execute",
+                "arguments": { "command": command, "params": params }
+            }),
+        )
+    }
+
+    fn text(reply: &Value) -> &str {
+        reply["content"][0]["text"].as_str().unwrap_or_default()
+    }
+
+    #[test]
+    fn ai_consent_is_refused_and_changes_nothing() {
+        let mut session = session();
+        let before = execute(&mut session, "ai.status", json!({}));
+        let reply = execute(
+            &mut session,
+            "ai.consent",
+            json!({
+                "granted": true,
+                "locality": "cloud",
+                "endpoint": "https://example.invalid/v1"
+            }),
+        );
+        assert_eq!(reply["isError"], true, "{}", text(&reply));
+        assert_eq!(execute(&mut session, "ai.status", json!({})), before);
+    }
+
+    #[test]
+    fn excluded_commands_are_refused() {
+        let mut session = session();
+        for command in EXCLUDED_COMMANDS {
+            // An unknown model id keeps a regression from starting a download.
+            let reply = execute(
+                &mut session,
+                command,
+                json!({ "model_id": "no-such-model" }),
+            );
+            assert_eq!(reply["isError"], true, "{command}");
+            assert!(text(&reply).contains("not permitted over MCP"), "{command}");
+        }
+        let unknown = execute(&mut session, "no.such", json!({}));
+        assert_eq!(unknown["isError"], true);
+        assert!(text(&unknown).contains("no.such"));
+        assert!(!text(&unknown).contains("not permitted"));
+    }
+
+    #[test]
+    fn only_executable_commands_are_listed() {
+        let mut session = session();
+        let reply = handle_tool_call(&mut session, &json!({ "name": "engine_commands" }));
+        let listed: Value = serde_json::from_str(text(&reply)).unwrap_or_default();
+        let ids: Vec<&str> = listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"doc.set_text"));
+        for command in EXCLUDED_COMMANDS {
+            assert!(!ids.contains(command), "{command}");
+        }
+        let ran = execute(&mut session, "doc.set_text", json!({ "text": "Hello." }));
+        assert_eq!(ran["isError"], false, "{}", text(&ran));
+    }
+
+    #[test]
+    fn every_command_is_either_allowed_or_excluded() {
+        for command in ALLOWED_COMMANDS {
+            assert!(
+                registry().get(command).is_some(),
+                "{command} is not registered"
+            );
+        }
+        for spec in registry().all() {
+            assert!(
+                ALLOWED_COMMANDS.contains(&spec.id) != EXCLUDED_COMMANDS.contains(&spec.id),
+                "decide whether `{}` may run over MCP",
+                spec.id
+            );
+        }
+    }
 }

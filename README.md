@@ -60,7 +60,7 @@
   WASM fallback), and `WordCraftControlBridge` (`--control`).
 - **Agent-native.** Every action is one of **57** registered `CommandSpec` commands dispatched
   through `Session::run`—driving the desktop UI, CLI, HTTP/stdio `api` daemon, WebExtension
-  `native-messaging`, and root-confined **MCP** server identically.
+  `native-messaging`, and root-confined **MCP** server (the last three expose allow-listed subsets).
 - **Open.** MIT OR Apache-2.0, zero `unsafe` (`unsafe_code = "forbid"`), panic-free production
   crates, and third-party licences gated by [`deny.toml`](deny.toml).
 
