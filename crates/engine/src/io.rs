@@ -13,8 +13,15 @@ use crate::{CmdError, Session, file_access};
 /// Current version of the `.grammarcraft.json` document format.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// Maximum raw file bytes read from disk when opening a plain/JSON document.
+// Saving checks its payload against these same limits: never write a file that
+// cannot be opened again.
+
+/// Maximum raw file bytes read from disk when opening a plain-text document.
 const MAX_OPEN_FILE_BYTES: u64 = (MAX_DOCUMENT_BYTES as u64) * 2;
+
+/// Maximum `.json` document size read from disk (16 MiB). Larger than plain
+/// text because it also holds the dictionary, style rules and snippets.
+const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Maximum `.docx` package size read from disk (16 MiB).
 const MAX_DOCX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -60,7 +67,7 @@ pub(crate) fn save_document(path: &str, session: &Session) -> Result<&'static st
     }
     file_access::check_write(path).map_err(CmdError::Failed)?;
 
-    let (format, payload) = if is_json_format(path) {
+    let (format, payload, max_bytes, remedy) = if is_json_format(path) {
         let exact_dictionary = session.personal_dict().exact_words();
         let lower_only: Vec<String> = session
             .personal_dict()
@@ -80,7 +87,12 @@ pub(crate) fn save_document(path: &str, session: &Session) -> Result<&'static st
         };
         let bytes = serde_json::to_vec_pretty(&record)
             .map_err(|e| CmdError::Failed(format!("failed to serialize document: {e}")))?;
-        ("grammarcraft.json", bytes)
+        (
+            "grammarcraft.json",
+            bytes,
+            MAX_JSON_FILE_BYTES,
+            "remove snippets, style rules or dictionary words, or save as .docx or .txt",
+        )
     } else if is_docx_format(path) {
         craft_docx::set_application_name("GrammarCraft");
         let encoded = match session.rich_docx() {
@@ -92,11 +104,22 @@ pub(crate) fn save_document(path: &str, session: &Session) -> Result<&'static st
         };
         let bytes = encoded
             .map_err(|e| CmdError::Failed(format!("failed to encode docx `{path}`: {e}")))?;
-        ("docx", bytes)
+        (
+            "docx",
+            bytes,
+            MAX_DOCX_FILE_BYTES,
+            "remove images or other large content, or save as .txt",
+        )
     } else {
-        ("plain_text", session.doc().text().as_bytes().to_vec())
+        (
+            "plain_text",
+            session.doc().text().as_bytes().to_vec(),
+            MAX_OPEN_FILE_BYTES,
+            "shorten the text",
+        )
     };
 
+    check_reopenable("the document", payload.len(), max_bytes, remedy)?;
     craft_atomic::atomic_write(Path::new(path), &payload)
         .map_err(|e| CmdError::Failed(format!("failed to write `{path}`: {e}")))?;
     Ok(format)
@@ -112,7 +135,7 @@ pub(crate) fn open_document(path: &str) -> Result<LoadedDocument, CmdError> {
         let raw = read_bounded(path, MAX_DOCX_FILE_BYTES)?;
         load_docx_document(path, &raw)
     } else if is_json_format(path) {
-        let raw = read_bounded(path, MAX_OPEN_FILE_BYTES)?;
+        let raw = read_bounded(path, MAX_JSON_FILE_BYTES)?;
         load_json_document(path, &raw)
     } else {
         let raw = read_bounded(path, MAX_OPEN_FILE_BYTES)?;
@@ -144,6 +167,12 @@ pub(crate) fn export_custom_dictionary(
         dict.to_custom_dic_utf8().into_bytes()
     };
     let len = bytes.len();
+    let remedy = if utf16le {
+        "remove words from the dictionary, or export it as utf8"
+    } else {
+        "remove words from the dictionary"
+    };
+    check_reopenable("the dictionary", len, MAX_CUSTOM_FILE_BYTES as u64, remedy)?;
     craft_atomic::atomic_write(Path::new(path), &bytes)
         .map_err(|e| CmdError::Failed(format!("failed to write `{path}`: {e}")))?;
     Ok(len)
@@ -250,6 +279,17 @@ fn parse_style_guide_bytes(raw: &[u8], source: &str) -> Result<StyleGuide, CmdEr
         }
     }
     Ok(guide)
+}
+
+/// Refuses a payload that the matching reader would reject as too large.
+fn check_reopenable(what: &str, len: usize, max_bytes: u64, remedy: &str) -> Result<(), CmdError> {
+    if len as u64 > max_bytes {
+        return Err(CmdError::Failed(format!(
+            "nothing was written: {what} would be {len} bytes, over the {} MiB limit for opening it again; {remedy}",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(())
 }
 
 fn read_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, CmdError> {
