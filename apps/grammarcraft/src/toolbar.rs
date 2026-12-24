@@ -5,6 +5,7 @@ use craft::ui::display::{Badge, Divider};
 use craft::ui::pickers::Select;
 use craft::ui::text::TextField;
 
+use crate::guard::PendingAction;
 use crate::i18n::{tr, tr_fmt};
 use crate::state::{FileAction, GrammarCraftApp, PaneFocusTarget, craft_button, primary_button};
 
@@ -17,23 +18,27 @@ const SUPPORTED_LANGUAGES: [(&str, &str); 4] = [
 
 pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
+        if craft_button(ui, tr("New"), true).clicked() {
+            app.request(PendingAction::New, ui.ctx());
+        }
         let open_btn = craft_button(ui, tr("Open"), true);
         if app.focus_request == Some(PaneFocusTarget::Toolbar) {
             open_btn.response.request_focus();
             app.focus_request = None;
         }
         if open_btn.clicked() {
+            app.cancel_file_entry();
+            app.path_input = app.session.bound_path().unwrap_or_default().to_owned();
             app.path_bar_mode = Some(FileAction::Open);
-            if let Some(current) = &app.current_path {
-                app.path_input = current.clone();
-            }
         }
 
         if craft_button(ui, tr("Save"), true).clicked() {
-            app.path_bar_mode = Some(FileAction::Save);
-            if let Some(current) = &app.current_path {
-                app.path_input = current.clone();
-            }
+            app.cancel_file_entry();
+            app.save(ui.ctx());
+        }
+        if craft_button(ui, tr("Save As..."), true).clicked() {
+            app.cancel_file_entry();
+            app.save_as();
         }
 
         Divider::vertical().show(ui);
@@ -56,6 +61,7 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
 
         Divider::vertical().show(ui);
         show_score_badge(app, ui);
+        ui.label(app.document_title());
     });
 
     if app.path_bar_mode.is_some() {
@@ -181,7 +187,7 @@ fn show_score_badge(app: &GrammarCraftApp, ui: &mut egui::Ui) {
     .show(ui);
 }
 
-fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
     let Some(mode) = app.path_bar_mode else {
         return;
     };
@@ -202,15 +208,18 @@ fn show_path_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         if primary_button(ui, confirm_label, !app.path_input.trim().is_empty()).clicked() {
             let path = app.path_input.trim().to_owned();
             match mode {
-                FileAction::Open => app.open_path(&path),
-                FileAction::Save => app.save_path(&path),
+                FileAction::Open => {
+                    app.cancel_file_entry();
+                    app.request(PendingAction::Open(path), ui.ctx());
+                }
+                FileAction::Save => app.save_typed(&path, ui.ctx()),
             }
         }
         if craft_button(ui, tr("Browse..."), true).clicked() {
             app.request_native_file_dialog(mode);
         }
         if craft_button(ui, tr("Cancel"), true).clicked() {
-            app.path_bar_mode = None;
+            app.cancel_file_entry();
         }
     });
 }

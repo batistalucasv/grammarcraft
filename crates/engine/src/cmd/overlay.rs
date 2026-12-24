@@ -51,7 +51,10 @@ pub(super) fn overlay_capture(session: &mut Session, params: &Value) -> CmdResul
     let mut next = session.snapshot();
     next.doc = Arc::new(candidate);
     next.rich_docx = None;
+    next.file = session.new_document_id();
     session.commit(next);
+    // The source application still has this text; only changes to it are unsaved.
+    session.mark_unbound();
 
     let mut translation_json = Value::Null;
     let mut translated = false;

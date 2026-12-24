@@ -208,6 +208,7 @@ fn next_arg<'a>(raw: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str,
 // selection or clipboard, AI consent or model downloads stay off this list.
 pub(crate) const ALLOWED_COMMANDS: &[&str] = &[
     "doc.set_text",
+    "doc.new",
     "doc.get",
     "doc.clear",
     "doc.save",
@@ -317,7 +318,7 @@ fn control_commands() -> Value {
     commands
 }
 
-fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
+pub(crate) fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
     let Some(command) = params.get("command").and_then(Value::as_str) else {
         return Reply::from_result(Err("`command` (string) is required".to_owned()));
     };
@@ -328,12 +329,24 @@ fn handle_execute(app: &mut GrammarCraftApp, params: &Value) -> Reply {
         .get("params")
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    // A person may be editing this document: replacing it must be asked for.
+    let replaces = matches!(command, "doc.new" | "doc.open");
+    let discard = cmd_params.get("discard").and_then(Value::as_bool) == Some(true);
+    if replaces && !discard && app.session.is_dirty() {
+        return Reply::from_result(Err(format!(
+            "`{command}` would discard unsaved changes; save first or pass \"discard\": true"
+        )));
+    }
+    let document = app.session.document_id();
     let before = app.session.doc().text().to_owned();
     let result = app.dispatch(command, cmd_params).map_err(|e| e.to_string());
     if result.is_ok() {
         app.sync_editor_from_session();
     } else {
         app.sync_editor_if_changed(&before);
+    }
+    if app.session.document_id() != document {
+        app.dismiss_prompts();
     }
     Reply::from_result(result)
 }
@@ -365,6 +378,8 @@ fn inspect_document(app: &GrammarCraftApp) -> Value {
         },
         "score": score.score,
         "issue_count": app.issues().len(),
+        "path": app.session.bound_path(),
+        "dirty": app.session.is_dirty(),
         "has_pending_ai_proposal": app.session.has_pending_ai_proposal(),
     })
 }

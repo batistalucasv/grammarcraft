@@ -36,6 +36,7 @@ fn the_registry_reports_every_command() {
         .collect();
     for expected in [
         "doc.set_text",
+        "doc.new",
         "doc.get",
         "doc.clear",
         "doc.save",
@@ -80,7 +81,7 @@ fn the_registry_reports_every_command() {
     ] {
         assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
     }
-    assert_eq!(ids.len(), 57);
+    assert_eq!(ids.len(), 58);
     assert_eq!(ids.len(), registry().all().len());
 }
 
@@ -3431,6 +3432,7 @@ fn redo_survives_every_command_that_changes_nothing_or_fails() {
     let cases = [
         ("doc.set_text", json!({ "text": text })),
         ("doc.set_text", json!({"text": ""})),
+        ("doc.new", json!({"text": 7})),
         ("doc.open", missing.clone()),
         ("goals.set", json!({})),
         ("goals.set", json!({"audience": "nope"})),

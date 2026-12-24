@@ -58,7 +58,7 @@
 - **Everywhere.** Native `egui` desktop app (`--quick-review`, `--overlay`, and full editor),
   persistent `grammarcraft-cli api` daemon, browser extension (Firefox MV2 / Chromium MV3 with
   WASM fallback), and `WordCraftControlBridge` (`--control`).
-- **Agent-native.** Every action is one of **57** registered `CommandSpec` commands dispatched
+- **Agent-native.** Every action is one of **58** registered `CommandSpec` commands dispatched
   through `Session::run`—driving the desktop UI, CLI, HTTP/stdio `api` daemon, WebExtension
   `native-messaging`, and root-confined **MCP** server (the last three expose allow-listed subsets).
 - **Open.** MIT OR Apache-2.0, zero `unsafe` (`unsafe_code = "forbid"`), panic-free production
@@ -74,7 +74,7 @@
 | **Live Translate** | `translate.live` and `translate.configure` (`Off \| EN \| PT-BR \| ES`), translating completed sentences on `.`, `!`, `?`, `\n` with immediate `Undo`. The offline backend is a small phrasebook/lexicon lookup (not general machine translation); results report `coverage`/`partial` and the UI and CLI warn when words were left untranslated |
 | **Desktop &amp; Overlay Modes** | Native `egui`/`eframe` app (light/dark themes, 6-tab Review Pane incl. `AI Assist` &amp; `Citations &amp; Similarity`, AccessKit), floating `460x540` `--quick-review` (`Apply All`, `Apply All &amp; Copy`, `Paste &amp; Review`), anchored `--overlay` (`Capture Selection` / `Replace in App` via zero-`unsafe` `OsTextBridge`) |
 | **Browser Extension** | Firefox MV2 &amp; Chromium MV3 (`apps/grammarcraft-browser-extension`), Shadow DOM overlay, idle-only proofing, Google Docs adapter, Local Daemon (`127.0.0.1`) + WASM fallback + `native-messaging` host |
-| **Integration &amp; Agents** | **57** commands (`doc.*`, `history.*`, `goals.set`, `stats.measure`, `review.*`, `dict.*`, `style.*`, `snippet.*`, `ai.*`, `similarity.check`, `citations.*`, `translate.*`, `overlay.*`, `dataset.*`, `model.*`), SARIF 2.1.0 (`--format sarif`), persistent `api` daemon, `--control` loopback server, root-confined `mcp` |
+| **Integration &amp; Agents** | **58** commands (`doc.*`, `history.*`, `goals.set`, `stats.measure`, `review.*`, `dict.*`, `style.*`, `snippet.*`, `ai.*`, `similarity.check`, `citations.*`, `translate.*`, `overlay.*`, `dataset.*`, `model.*`), SARIF 2.1.0 (`--format sarif`), persistent `api` daemon, `--control` loopback server, root-confined `mcp` |
 | **Files &amp; Benchmarks** | `.docx` (rich formatting via `craft-docx` + `craft-wordmodel`), `.grammarcraft.json`, `.txt`, `.md`; frozen 10,000-sentence PT-BR human writing benchmark (`benchmarks/`, `F0.5 = 0.9432` with `PT-BR v4-distill`) |
 
 ## Quick start
@@ -90,7 +90,7 @@ cargo run -p grammarcraft -- --overlay                     # anchored OS overlay
 cargo run -p grammarcraft -- --control 0 --control-token-file /path/to/token \
   --automation-read-root ./docs --automation-write-root ./docs
 
-cargo run -p grammarcraft-cli -- commands                  # list all 57 commands
+cargo run -p grammarcraft-cli -- commands                  # list all 58 commands
 cargo run -p grammarcraft-cli -- quick-review --text "Their going to the office." --apply-all
 cargo run -p grammarcraft-cli -- check path/to/document.docx --format sarif
 cargo run -p grammarcraft-cli -- translate --target en --text "Olá, bom dia." --format json
@@ -138,7 +138,7 @@ GrammarCraft is structured as strict downward-pointing layers enforced by `cargo
 |---|---|---|
 | `crates/core` | `Document`, `TextSpan`, `WritingGoals`, `LiveTranslationConfig`, `Issue`, `ReadabilityMetrics`, `WritingScore`, `ToneProfile`, `PersonalDictionary`, `StyleGuide`, `SnippetCatalog`, `SimilarityReport`, 12 `CitationStyle`s, `AiProposal`, `CoreError` | L0: no I/O, no `serde_json`, no UI, `wasm32`-clean, bounded input, no panics |
 | `crates/rules` | `AnalysisEngine`, sentence/paragraph cache, `case_fold.rs`, `craft-proof` adapter, `craft-text` UAX #14/#29 segmentation, PT-BR SymSpell, `rewrite.rs`, `clarity_tone.rs`, contextual &amp; deep grammar, `StyleGuide` evaluator, local GECToR tagger, `check_local_similarity` | L1: pure deterministic analysis (`core`, `craft-proof`, `craft-text`, `regex`), `wasm32`-clean |
-| `crates/engine` | `Session`, **57** `CommandSpec` commands, `Registry`, bounded undo/redo, `io` (`craft-atomic`, `.docx` via `craft-docx` + `craft-wordmodel`), `AutomationRoots`, `gector_onnx.rs`, `ai` (`rten 0.28.0` + `craft-ai-native`), `translate`, `os_bridge` + `wordcraft_bridge`, `hotkey` | L2: every action is a command; parameters, paths, weights, and AI consent are validated once |
+| `crates/engine` | `Session`, **58** `CommandSpec` commands, `Registry`, bounded undo/redo, `io` (`craft-atomic`, `.docx` via `craft-docx` + `craft-wordmodel`), `AutomationRoots`, `gector_onnx.rs`, `ai` (`rten 0.28.0` + `craft-ai-native`), `translate`, `os_bridge` + `wordcraft_bridge`, `hotkey` | L2: every action is a command; parameters, paths, weights, and AI consent are validated once |
 | `apps/grammarcraft` | Native `egui`/`eframe` desktop app, `--quick-review`, `--overlay`, `Live Translate`, `design-lint.toml` (`0 findings`, `0 exemptions`), AccessKit, `--control` loopback server | Front end: all mutations routed through `Session::run` |
 | `apps/grammarcraft-cli` | `commands`, `run`, `check` (`text\|json\|sarif`), `quick-review`, `clarity-tone`, `translate`, `dataset`, `model`, `stats`, persistent `api` daemon (`32`-client cap, XDG `CUSTOM.DIC`), `mcp`, `native-messaging`, `hotkey-overlay` | Front end: stays thin; behaviour lives in `grammarcraft-engine` |
 | `apps/grammarcraft-browser-extension` | Firefox MV2 &amp; Chromium MV3, Shadow DOM overlay, Google Docs adapter, Local Daemon (`127.0.0.1`) + WASM fallback | Excluded from workspace Cargo glob; logic stays in Rust |

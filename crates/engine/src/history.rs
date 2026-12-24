@@ -18,6 +18,9 @@ const HISTORY_BYTE_BUDGET: usize = 32 * 1024 * 1024;
 /// Everything undo restores. Cloning copies pointers, not contents.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct State {
+    /// Which document this is. The file it is bound to is looked up by it, so
+    /// undo and redo can never pair one document with another's file.
+    pub file: u64,
     pub doc: Arc<Document>,
     pub rich_docx: Option<Arc<WordDoc>>,
     pub goals: WritingGoals,
@@ -140,6 +143,11 @@ impl History {
         self.redo.len()
     }
 
+    /// The documents that undo or redo can bring back.
+    pub(crate) fn files(&self) -> impl Iterator<Item = u64> {
+        self.undo.iter().chain(&self.redo).map(|state| state.file)
+    }
+
     /// Records the state a change replaced; redo no longer applies.
     pub(crate) fn record(&mut self, before: State) {
         while let Some(state) = self.redo.pop_front() {
@@ -225,6 +233,7 @@ mod tests {
         let mut doc = Document::new();
         doc.set_text(text).expect("text");
         State {
+            file: 0,
             doc: Arc::new(doc),
             rich_docx: Some(Arc::new(WordDoc::from_text(text))),
             goals: WritingGoals::default(),

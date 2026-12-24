@@ -128,7 +128,10 @@ fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("doc.set_text", "Set Document Text", "Document › Edit", doc::doc_set_text)
             .key("Mod+Shift+V")
-            .params(r#"{"text": string}"#),
+            .params(r#"{"text": string, "allow_empty"?: boolean}"#),
+        CommandSpec::new("doc.new", "New Document", "Document › File", doc::doc_new)
+            .key("Mod+N")
+            .params(r#"{"text"?: string}"#),
         CommandSpec::new("doc.get", "Get Document", "Document › View", doc::doc_get)
             .pure(),
         CommandSpec::new("doc.clear", "Clear Document", "Document › Edit", doc::doc_clear)
@@ -140,7 +143,7 @@ fn specs() -> Vec<CommandSpec> {
             }),
         CommandSpec::new("doc.save", "Save Document", "Document › File", doc::doc_save)
             .key("Mod+S")
-            .params(r#"{"path": string}"#)
+            .params(r#"{"path"?: string}"#)
             .pure(),
         CommandSpec::new("doc.open", "Open Document", "Document › File", doc::doc_open)
             .key("Mod+O")

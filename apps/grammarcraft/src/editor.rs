@@ -49,7 +49,9 @@ pub(crate) fn show_with_rows(
             .max_height(max_height)
             .show(ui, |ui| {
                 let output = egui::TextEdit::multiline(&mut app.editor_text)
-                    .id_source("document_editor")
+                    // Per document, so the field's own undo cannot bring another
+                    // document's text into this one.
+                    .id_source(("document_editor", app.session.document_id()))
                     .desired_width(f32::INFINITY)
                     .desired_rows(rows)
                     .hint_text(tr("Type or paste your text here for live proofing..."))
@@ -62,6 +64,12 @@ pub(crate) fn show_with_rows(
                 if app.focus_request == Some(PaneFocusTarget::Editor) {
                     output.response.request_focus();
                     app.focus_request = None;
+                }
+
+                // The field drops its focus on Escape and craft routes that key
+                // to nobody, so it is noted here for `handle_escape`.
+                if output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    app.editor_escaped = true;
                 }
 
                 if output.response.changed() {

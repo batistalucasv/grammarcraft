@@ -240,3 +240,15 @@
 	Translated ({lang})	Translated ({lang})
 	Partial phrasebook translation to {lang} ({pct}% of words)	Partial phrasebook translation to {lang} ({pct}% of words)
 	Text is already in {lang}; left unchanged	Text is already in {lang}; left unchanged
+	New	New
+	Save As...	Save As...
+	Untitled	Untitled
+	{name} (unsaved changes)	{name} (unsaved changes)
+	Unsaved changes	Unsaved changes
+	{name} has unsaved changes. Save them before continuing?	{name} has unsaved changes. Save them before continuing?
+	Discard	Discard
+	Save changes	Save changes
+	Replace file?	Replace file?
+	{path} already exists. Replace it with this document?	{path} already exists. Replace it with this document?
+	Replace	Replace
+	Not saved: the document changed while the Save panel was open	Not saved: the document changed while the Save panel was open

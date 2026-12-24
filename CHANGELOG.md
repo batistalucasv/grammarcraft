@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Standard GitHub issue templates (`bug_report.md`, `feature_request.md`, `model_provenance.md`), pull request template (`PULL_REQUEST_TEMPLATE.md`), and `CHANGELOG.md`.
+- `doc.new` command; `doc.get` reports the bound `path` and whether the document is `dirty`.
+- The desktop asks to save, discard or cancel before closing, or before replacing a document with unsaved changes, and shows the file name and unsaved state.
+
+### Changed
+- `doc.save` without `path` writes the document's own file. `doc.open` starts a new undo history.
+- On the desktop control socket, `doc.new` and `doc.open` refuse to replace unsaved changes without `"discard": true`.
+
+### Fixed
+- Undo after opening a file can no longer lead Save to write another document over it.
+- Deleting all text and saving now writes an empty document.
 
 ## [0.1.0] - 2026-12-02
 
