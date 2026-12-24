@@ -12,7 +12,7 @@ GrammarCraft is a **standalone, pure-Rust writing assistant application** that e
 
 | Transport | Entry Point | Framing / Protocol | Primary Consumers |
 | --- | --- | --- | --- |
-| **In-Process Command Session** | `Session::run(id, params)` (`crates/engine`) | **57** typed `CommandSpec`s + `CmdError` | Desktop UI, CLI, tests, loopback control |
+| **In-Process Command Session** | `Session::run(id, params)` (`crates/engine`) | **58** typed `CommandSpec`s + `CmdError` | Desktop UI, CLI, tests, loopback control |
 | **CLI One-Shot Proofing** | `grammarcraft-cli quick-review` (`--text`, `--file`, `--stdin`) | JSON (`language`, `stats`, `issues`, `score`, `tone`) or `--apply-all` / `--format sarif` | Scripts, CI, prototype integrations (`batistalucasv/wordcraft`) |
 | **CLI One-Shot Translation** | `grammarcraft-cli translate` (`--target`, `--text`, `--stdin`) | JSON or plain text | Scripts, WordCraft fork `Live Translate` |
 | **MCP Stdio Server** | `grammarcraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>` | JSON-RPC 2.0 over stdio (root-confined, strict `ALLOWED_COMMANDS`) | AI & automation agents |
@@ -52,3 +52,10 @@ One-shot CLI invocations (`quick-review`, `translate`) spawn a fresh process per
   - File commands stay available, confined to the automation read and write roots.
 - **ArtCraft Thin Plugin Adapter:**
   - A small, decoupled host plugin consuming `grammarcraft-cli api` so `WordCraft`, `MailCraft`, and future Craft apps can enable GrammarCraft as an external service without adding heavy dependencies or UI code to upstream app cores.
+
+## Documents and unsaved work
+
+- `doc.new {"text"?}` starts a document with no file; `overlay.capture` does too. `doc.open` binds the document to its file and starts a new undo history.
+- `doc.get` reports `path` (or `null`) and `dirty`. `doc.save {"path"?}` with a path writes there and binds the document to that file, so later saves go there; without a path it writes the bound file.
+- `doc.set_text` refuses blank text unless `"allow_empty": true`.
+- Only the desktop control socket, whose document belongs to a person, refuses `doc.new` and `doc.open` over unsaved changes unless `"discard": true`.

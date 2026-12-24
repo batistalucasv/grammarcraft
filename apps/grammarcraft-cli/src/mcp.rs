@@ -13,6 +13,7 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 // selection, AI consent or model downloads stay off this list.
 const ALLOWED_COMMANDS: &[&str] = &[
     "doc.set_text",
+    "doc.new",
     "doc.get",
     "doc.clear",
     "doc.save",

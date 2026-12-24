@@ -5,6 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use crate::guard::PendingAction;
 use crate::state::GrammarCraftApp;
 use crate::theme_bridge::{headless_install_spec, ui_fonts};
 
@@ -673,6 +674,9 @@ fn quick_review_apply_all_and_copy_file_arg_and_escape_without_focus_trap() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
+    // The fixes are not saved yet, so leaving asks first.
+    h.get_by_label("Discard").click();
+    h.run_steps(3);
     assert!(!h.state().quick_review);
     assert!(h.ctx.memory(|m| m.focused().is_none()));
 }
@@ -927,7 +931,8 @@ fn app_with_table_docx(name: &str) -> (GrammarCraftApp, std::path::PathBuf) {
     let path = dir.join("in.docx");
     std::fs::write(&path, craft_docx::write(&doc).expect("write docx")).expect("save");
     let mut app = GrammarCraftApp::new();
-    app.open_path(path.to_str().expect("utf-8 path"));
+    let open = PendingAction::Open(path.to_str().expect("utf-8 path").to_owned());
+    app.request(open, &egui::Context::default());
     assert_eq!(app.editor_text, "left\tright\nend");
     (app, dir)
 }
@@ -945,7 +950,7 @@ fn docx_refused_edit_is_undone_in_the_editor() {
     app.set_text_and_check();
     assert_eq!(app.session.doc().text(), "left\tright\nThe end");
     let out = dir.join("out.docx");
-    app.save_path(out.to_str().expect("utf-8 path"));
+    app.write(out.to_str(), &egui::Context::default());
     let saved = craft_docx::read(&std::fs::read(&out).expect("read")).expect("parse");
     assert!(saved.body[0].as_table().is_some());
     assert!(
@@ -957,11 +962,13 @@ fn docx_refused_edit_is_undone_in_the_editor() {
 }
 
 #[test]
-fn docx_clearing_the_editor_leaves_it_blank() {
+fn docx_clearing_the_editor_never_leaves_it_apart_from_the_document() {
     let (mut app, dir) = app_with_table_docx("cleared");
     app.editor_text.clear();
-    app.set_text_and_check();
-    assert!(app.editor_text.is_empty());
+    // Emptying it would remove the table, so the edit is refused and undone.
+    assert!(!app.set_text_and_check());
     assert_eq!(app.session.doc().text(), "left\tright\nend");
+    assert_eq!(app.editor_text, app.session.doc().text());
+    assert!(app.status_notice.as_ref().is_some_and(|(_, error)| *error));
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -81,7 +81,8 @@ impl Document {
         Self::default()
     }
 
-    /// Replaces the document text and returns its measured statistics.
+    /// Replaces the document text and returns its measured statistics, refusing
+    /// blank input. To empty a document on purpose use [`Document::replace_text`].
     ///
     /// Byte length is checked *before* scanning or allocating, and exact byte
     /// offsets are preserved once the text is confirmed non-blank.
@@ -93,6 +94,17 @@ impl Document {
         }
         if text.trim().is_empty() {
             return Err(CoreError::EmptyText);
+        }
+        self.replace_text(text)
+    }
+
+    /// Like [`Document::set_text`], but blank and empty text are accepted: an
+    /// emptied document is a legitimate state.
+    pub fn replace_text(&mut self, text: &str) -> CoreResult<TextStats> {
+        if text.len() > MAX_DOCUMENT_BYTES {
+            return Err(CoreError::TextTooLong {
+                max: MAX_DOCUMENT_BYTES,
+            });
         }
         self.text = text.to_owned();
         Ok(self.stats())

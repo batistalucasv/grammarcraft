@@ -15,6 +15,10 @@ pub fn show(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
         show_header(app, ui);
         ui.add_space(app.colors.space_tight);
         show_action_bar(app, ui, &ctx);
+        if app.path_bar_mode.is_some() {
+            ui.add_space(app.colors.space_tight);
+            crate::toolbar::show_path_bar(app, ui);
+        }
 
         if let Some((msg, is_error)) = &app.status_notice {
             ui.add_space(app.colors.space_tight);
@@ -55,6 +59,7 @@ fn show_header(app: &mut GrammarCraftApp, ui: &mut egui::Ui) {
             tr("Quick Review")
         };
         ui.strong(title);
+        ui.label(app.document_title());
         let score = app.writing_score().score;
         let tone = if score >= 85 {
             Tone::Good
@@ -89,6 +94,10 @@ fn show_action_bar(app: &mut GrammarCraftApp, ui: &mut egui::Ui, ctx: &egui::Con
         }
         if craft_button(ui, tr("Apply All"), has_fixable).clicked() {
             app.apply_all_suggestions();
+        }
+        if craft_button(ui, tr("Save"), true).clicked() {
+            app.cancel_file_entry();
+            app.save(ctx);
         }
         if craft_button(ui, tr("Paste & Review"), true).clicked() {
             app.paste_clipboard_and_review(ctx);

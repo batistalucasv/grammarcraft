@@ -302,9 +302,7 @@ fn load_json_document(path: &str, raw: &[u8]) -> Result<LoadedDocument, CmdError
         )));
     }
     let mut doc = Document::new();
-    if !parsed.text.is_empty() {
-        doc.set_text(&parsed.text)?;
-    }
+    doc.replace_text(&parsed.text)?;
     let mut personal_dict = PersonalDictionary::new();
     for term in &parsed.personal_dictionary {
         personal_dict.add(term)?;
@@ -333,13 +331,7 @@ fn load_plain_document(path: &str, raw: &[u8]) -> Result<LoadedDocument, CmdErro
     let text = std::str::from_utf8(raw)
         .map_err(|e| CmdError::Params(format!("`{path}` is not valid UTF-8: {e}")))?;
     let mut doc = Document::new();
-    if !text.trim().is_empty() {
-        doc.set_text(text)?;
-    } else if text.len() > MAX_DOCUMENT_BYTES {
-        return Err(CmdError::Params(format!(
-            "the document text is longer than {MAX_DOCUMENT_BYTES} bytes"
-        )));
-    }
+    doc.replace_text(text)?;
     Ok(LoadedDocument {
         doc,
         rich_docx: None,

@@ -19,6 +19,9 @@ pub mod dataset;
 mod docx_sync;
 mod error;
 pub mod file_access;
+mod file_state;
+#[cfg(test)]
+mod file_state_tests;
 pub mod gector_onnx;
 mod history;
 pub mod hotkey;
@@ -54,7 +57,7 @@ pub use os_bridge::{
 };
 pub use wordcraft_bridge::WordCraftControlBridge;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use grammarcraft_core::{
@@ -65,12 +68,17 @@ use grammarcraft_rules::AnalysisEngine;
 use serde_json::Value;
 
 use crate::ai::AiSessionState;
+use crate::file_state::FileState;
 use crate::history::{History, State};
 
 /// One editing session: the document, goals, dictionary, style guide, snippets,
 /// bounded history and analysis cache.
 #[derive(Debug)]
 pub struct Session {
+    /// Id of the current document, and the last id handed out.
+    file: u64,
+    last_file: u64,
+    files: HashMap<u64, FileState>,
     doc: Arc<Document>,
     rich_docx: Option<Arc<craft_wordmodel::Document>>,
     goals: WritingGoals,
@@ -98,6 +106,9 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
+            file: 0,
+            last_file: 0,
+            files: HashMap::new(),
             doc: Arc::default(),
             rich_docx: None,
             goals: WritingGoals::default(),
@@ -475,6 +486,7 @@ impl Session {
         let mut replaced = std::mem::take(&mut self.replaced).into_iter();
         if result.is_ok() {
             replaced.for_each(|before| self.history.record(before));
+            self.prune_files();
         } else if let Some(before) = replaced.next() {
             self.restore(before);
         }
@@ -483,6 +495,7 @@ impl Session {
 
     pub(crate) fn snapshot(&self) -> State {
         State {
+            file: self.file,
             doc: Arc::clone(&self.doc),
             rich_docx: self.rich_docx.clone(),
             goals: self.goals,
@@ -495,6 +508,12 @@ impl Session {
     }
 
     fn restore(&mut self, state: State) {
+        if state.file != self.file {
+            // Staged from another document's text: applying it here would
+            // write that document over this one.
+            self.ai.pending_proposal = None;
+        }
+        self.file = state.file;
         self.doc = state.doc;
         self.rich_docx = state.rich_docx;
         self.goals = state.goals;
@@ -518,6 +537,15 @@ impl Session {
         }
         self.restore(next);
         self.replaced.push(current);
+    }
+
+    /// Replaces everything with a freshly opened document and starts a new
+    /// history, so nothing from before can be brought back over its file.
+    pub(crate) fn start_over(&mut self, next: State) {
+        self.restore(next);
+        self.history = History::default();
+        self.replaced.clear();
+        self.files.clear();
     }
 
     pub(crate) fn commit_full_text(&mut self, candidate: Document) -> Result<(), CmdError> {

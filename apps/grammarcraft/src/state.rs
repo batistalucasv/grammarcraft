@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::control::ControlServer;
 use crate::editor;
+use crate::guard::PendingAction;
 use crate::i18n::{tr, tr_fmt, trn};
 use crate::parse::{parse_clarity_tone_view, parse_rewrite_proposals, parse_snippet_vars};
 use crate::sidebar;
@@ -135,7 +136,14 @@ pub struct GrammarCraftApp {
     pub(crate) focus_request: Option<PaneFocusTarget>,
     pub(crate) path_bar_mode: Option<FileAction>,
     pub(crate) path_input: String,
-    pub(crate) current_path: Option<String>,
+    pub(crate) pending: Option<PendingAction>,
+    pub(crate) after_save: Option<PendingAction>,
+    pub(crate) overwrite: Option<String>,
+    pub(crate) close_approved: bool,
+    /// Escape left the document editor in this frame.
+    pub(crate) editor_escaped: bool,
+    pub(crate) announced_prompt: bool,
+    pub(crate) window_title: String,
     pub(crate) style_draft: StyleDraft,
     pub(crate) snippet_draft: SnippetDraft,
     pub(crate) ai_instruction: String,
@@ -151,7 +159,7 @@ pub struct GrammarCraftApp {
     pub(crate) quick_review: bool,
     pub(crate) overlay_mode: bool,
     pub last_live_translated: Option<String>,
-    pub(crate) dialogs: Option<Dialogs<FileAction>>,
+    pub(crate) dialogs: Option<Dialogs<(FileAction, u64)>>,
     pub(crate) control: Option<ControlChannel>,
     pub(crate) control_server: Option<ControlServer>,
 }
@@ -179,7 +187,13 @@ impl GrammarCraftApp {
             focus_request: None,
             path_bar_mode: None,
             path_input: String::new(),
-            current_path: None,
+            pending: None,
+            after_save: None,
+            overwrite: None,
+            close_approved: false,
+            editor_escaped: false,
+            announced_prompt: false,
+            window_title: String::new(),
             style_draft: StyleDraft::default(),
             snippet_draft: SnippetDraft::default(),
             ai_instruction: String::new(),
@@ -293,17 +307,17 @@ impl GrammarCraftApp {
         }
     }
 
-    /// Sends the editor text to the session. A refused edit is undone in the editor (the error
-    /// notice stays), so both keep the same text; a blank editor is left as typed.
-    /// Returns whether the session took the text.
+    /// Sends the editor text to the session, blank included: emptying a document
+    /// is an edit. A refused edit is undone in the editor (the error notice
+    /// stays), so both keep the same text. Returns whether the session took it.
     pub fn set_text_and_check(&mut self) -> bool {
         if self.session.doc().text() != self.editor_text {
-            if !self.run_and_report("doc.set_text", json!({ "text": self.editor_text })) {
-                if !self.editor_text.trim().is_empty() {
-                    self.sync_editor_from_session();
-                }
+            let params = json!({ "text": self.editor_text, "allow_empty": true });
+            if !self.run_and_report("doc.set_text", params) {
+                self.sync_editor_from_session();
                 return false;
             }
+            self.close_approved = false;
             self.rewrite_proposals.clear();
             self.clarity_tone_view = None;
             self.maybe_run_live_translation();
@@ -312,7 +326,7 @@ impl GrammarCraftApp {
         true
     }
 
-    fn maybe_run_live_translation(&mut self) {
+    pub(crate) fn maybe_run_live_translation(&mut self) {
         if !self.session.doc().live_translation.enabled || self.editor_text.trim().is_empty() {
             return;
         }
@@ -618,10 +632,11 @@ impl GrammarCraftApp {
         let handle = ClipboardHandle::of(ctx);
         match handle.read_text() {
             Ok(Some(text)) if !text.is_empty() => {
-                self.editor_text = text;
-                if self.set_text_and_check() {
-                    self.status_notice = Some((tr("Loaded text from clipboard").to_owned(), false));
-                }
+                let action = PendingAction::Text {
+                    text,
+                    from_clipboard: true,
+                };
+                self.request(action, ctx);
             }
             Ok(_) => {
                 self.status_notice = Some((tr("Clipboard has no plain text").to_owned(), true));
@@ -639,26 +654,7 @@ impl GrammarCraftApp {
     }
 
     pub fn capture_os_selection(&mut self, ctx: &egui::Context) {
-        let before = self.session.doc().text().to_owned();
-        if self.run_and_report("overlay.capture", json!({})) {
-            self.selected_issue_id = None;
-            self.highlight_span = None;
-            self.sync_editor_from_session();
-            self.last_live_translated = Some(self.editor_text.clone());
-            if let Some(anchor) = self.session.last_overlay_anchor() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                    anchor.x,
-                    anchor.y + anchor.height + 8.0,
-                )));
-            }
-            let notice = match self.session.last_overlay_app() {
-                Some(app_name) => tr_fmt("Captured selection from {app}", &[("app", app_name)]),
-                None => tr("Captured external selection").to_owned(),
-            };
-            self.status_notice = Some((notice, false));
-        } else {
-            self.sync_editor_if_changed(&before);
-        }
+        self.request(PendingAction::Capture, ctx);
     }
 
     pub fn replace_os_selection(&mut self) {
@@ -992,25 +988,6 @@ impl GrammarCraftApp {
         let _ = self.run_and_report("snippet.remove", json!({ "prefix": prefix }));
     }
 
-    pub fn open_path(&mut self, path: &str) {
-        if self.run_and_report("doc.open", json!({ "path": path })) {
-            self.current_path = Some(path.to_owned());
-            self.path_bar_mode = None;
-            self.selected_issue_id = None;
-            self.highlight_span = None;
-            self.sync_editor_from_session();
-            self.status_notice = Some((tr_fmt("Opened {path}", &[("path", path)]), false));
-        }
-    }
-
-    pub fn save_path(&mut self, path: &str) {
-        if self.run_and_report("doc.save", json!({ "path": path })) {
-            self.current_path = Some(path.to_owned());
-            self.path_bar_mode = None;
-            self.status_notice = Some((tr_fmt("Saved {path}", &[("path", path)]), false));
-        }
-    }
-
     pub fn request_native_file_dialog(&mut self, action: FileAction) {
         let Some(dialogs) = self.dialogs.as_mut() else {
             self.path_bar_mode = Some(action);
@@ -1023,47 +1000,67 @@ impl GrammarCraftApp {
             FileAction::Save => FileDialog::save()
                 .title(tr("Save Document"))
                 .filter(tr("Documents"), &["txt", "md", "docx", "json"])
-                .file_name("document.docx"),
+                .file_name(
+                    self.session
+                        .bound_path()
+                        .and_then(|path| std::path::Path::new(path).file_name())
+                        .map_or_else(
+                            || "document.docx".to_owned(),
+                            |name| name.to_string_lossy().into_owned(),
+                        ),
+                ),
         };
-        dialogs.ask(dialog, action);
+        dialogs.ask(dialog, (action, self.session.document_id()));
     }
 
-    pub fn pump_dialogs(&mut self, frame: Option<&eframe::Frame>) {
+    pub fn pump_dialogs(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
         let Some(dialogs) = self.dialogs.as_mut() else {
             return;
         };
         dialogs.show_pending(frame);
         let answers = dialogs.take_answers();
-        for (action, answer) in answers {
-            self.handle_dialog_answer(action, answer);
+        for ((action, document), answer) in answers {
+            self.handle_dialog_answer(action, document, answer, ctx);
         }
     }
 
-    fn handle_dialog_answer(&mut self, action: FileAction, answer: Answer) {
-        match (action, answer) {
-            (FileAction::Open, Answer::Paths(paths)) => {
-                if let Some(path) = paths.first() {
-                    let s = path.to_string_lossy().into_owned();
-                    self.open_path(&s);
+    /// Handles a file panel's answer. `document` is the one that was current
+    /// when the panel was asked: a Save answer never writes any other.
+    pub(crate) fn handle_dialog_answer(
+        &mut self,
+        action: FileAction,
+        document: u64,
+        answer: Answer,
+        ctx: &egui::Context,
+    ) {
+        let path = match &answer {
+            Answer::Paths(paths) => paths.first().cloned(),
+            Answer::Saved { path, .. } if action == FileAction::Save => Some(path.clone()),
+            _ => None,
+        };
+        if let Some(path) = path {
+            let path = path.to_string_lossy().into_owned();
+            match action {
+                FileAction::Open => self.request(PendingAction::Open(path), ctx),
+                FileAction::Save if document == self.session.document_id() => {
+                    self.write(Some(&path), ctx);
+                }
+                FileAction::Save => {
+                    self.after_save = None;
+                    let notice =
+                        tr("Not saved: the document changed while the Save panel was open");
+                    self.status_notice = Some((notice.to_owned(), true));
                 }
             }
-            (FileAction::Save, Answer::Saved { path, .. }) => {
-                let s = path.to_string_lossy().into_owned();
-                self.save_path(&s);
-            }
-            (FileAction::Save, Answer::Paths(paths)) => {
-                if let Some(path) = paths.first() {
-                    let s = path.to_string_lossy().into_owned();
-                    self.save_path(&s);
-                }
-            }
-            (_, Answer::Unavailable(reason)) => {
+            return;
+        }
+        match answer {
+            Answer::Unavailable(reason) => {
                 self.path_bar_mode = Some(action);
                 self.status_notice = Some((reason, true));
             }
-            (_, Answer::Cancelled)
-            | (_, Answer::Message(_))
-            | (FileAction::Open, Answer::Saved { .. }) => {}
+            Answer::Cancelled => self.cancel_file_entry(),
+            _ => {}
         }
     }
 
@@ -1112,63 +1109,55 @@ impl GrammarCraftApp {
 
     pub fn show_root(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.handle_escape_key(&ctx);
+        self.update_window_title(&ctx);
 
         if self.quick_review || self.overlay_mode {
             egui::CentralPanel::default().show(ui, |ui| {
                 crate::quick_review::show(self, ui);
             });
-            return;
-        }
-
-        egui::Panel::top("grammarcraft_toolbar").show(ui, |ui| {
-            toolbar::show(self, ui);
-        });
-
-        let sidebar_width = (ui.available_width() * 0.38).clamp(300.0, 440.0);
-        egui::Panel::right("grammarcraft_sidebar")
-            .resizable(true)
-            .default_size(sidebar_width)
-            .show(ui, |ui| {
-                sidebar::show(self, ui);
+        } else {
+            egui::Panel::top("grammarcraft_toolbar").show(ui, |ui| {
+                toolbar::show(self, ui);
             });
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            editor::show(self, ui);
-        });
+            let sidebar_width = (ui.available_width() * 0.38).clamp(300.0, 440.0);
+            egui::Panel::right("grammarcraft_sidebar")
+                .resizable(true)
+                .default_size(sidebar_width)
+                .show(ui, |ui| {
+                    sidebar::show(self, ui);
+                });
 
-        craft::ui::runtime::keys::with_window_intents(&ctx, false, |intents| {
-            if intents.take(craft::ui::runtime::keys::Intent::Cancel) {
-                self.path_bar_mode = None;
-                self.selected_issue_id = None;
-                self.highlight_span = None;
-                return true;
-            }
-            false
-        });
+            egui::CentralPanel::default().show(ui, |ui| {
+                editor::show(self, ui);
+            });
+        }
+
+        self.handle_escape(&ctx);
+        self.show_prompts(ui);
     }
 
-    fn handle_escape_key(&mut self, ctx: &egui::Context) {
-        let pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if !pressed {
+    /// Escape in the document editor, or one that no other control, dropdown or
+    /// dialog took: first closes the path bar, then leaves quick review (asking
+    /// about unsaved work).
+    fn handle_escape(&mut self, ctx: &egui::Context) {
+        let in_editor = std::mem::take(&mut self.editor_escaped);
+        if self.pending.is_some() || self.overwrite.is_some() {
             return;
         }
-        if let Some(focused) = ctx.memory(|m| m.focused()) {
-            ctx.memory_mut(|m| m.surrender_focus(focused));
+        let escaped = craft::ui::runtime::keys::with_window_intents(ctx, false, |intents| {
+            intents.take(craft::ui::runtime::keys::Intent::Cancel)
+        });
+        if !escaped && !in_editor {
+            return;
         }
         if self.path_bar_mode.is_some() {
-            self.path_bar_mode = None;
+            self.cancel_file_entry();
         } else if self.quick_review || self.overlay_mode {
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            self.request(PendingAction::Close, ctx);
+        } else {
             self.selected_issue_id = None;
             self.highlight_span = None;
-            self.quick_review = false;
-            self.overlay_mode = false;
-            self.status_notice = Some((tr("Closed Quick Review").to_owned(), false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::Normal,
-            ));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -1214,7 +1203,7 @@ impl ShellApp for GrammarCraftApp {
         let ctx = ui.ctx().clone();
         self.install_dialogs(&ctx);
         self.show_root(ui);
-        self.pump_dialogs(None);
+        self.pump_dialogs(&ctx, None);
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
@@ -1222,7 +1211,7 @@ impl ShellApp for GrammarCraftApp {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
-        CloseDecision::Close
+        self.close_decision()
     }
 
     fn output(&mut self, output: FrameOutput) {
@@ -1240,7 +1229,7 @@ impl eframe::App for GrammarCraftApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.control_logic(ctx);
-        embed::logic(ctx, || CloseDecision::Close);
+        embed::logic(ctx, || self.close_decision());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1248,7 +1237,7 @@ impl eframe::App for GrammarCraftApp {
         embed::before_ui(&ctx, frame);
         self.install_dialogs(&ctx);
         self.show_root(ui);
-        self.pump_dialogs(Some(frame));
+        self.pump_dialogs(&ctx, Some(frame));
     }
 }
 

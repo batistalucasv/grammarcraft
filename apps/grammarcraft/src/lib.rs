@@ -13,6 +13,7 @@
 
 pub mod control;
 pub mod editor;
+pub mod guard;
 pub(crate) mod i18n;
 mod parse;
 pub mod quick_review;
@@ -22,8 +23,13 @@ pub mod theme_bridge;
 pub mod toolbar;
 
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
+mod guard_ui_tests;
+#[cfg(test)]
 mod tests;
 
+pub use guard::{Choice, PendingAction};
 pub use state::{FileAction, GrammarCraftApp, PaneFocusTarget, SidebarTab};
 pub use theme_bridge::ThemeMode;
 
@@ -31,7 +37,6 @@ use craft::automation::control::ControlChannel;
 use craft::behavior::placement::Defaults;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::app::{AppSpec, run};
-use serde_json::json;
 
 pub fn app_spec() -> AppSpec {
     AppSpec::new(
@@ -71,19 +76,22 @@ pub fn apply_launch_args(
             egui::WindowLevel::AlwaysOnTop,
         ));
     }
-    if launch.overlay {
+    let action = if launch.overlay {
         app.overlay_mode = true;
-        app.capture_os_selection(ctx);
+        Some(PendingAction::Capture)
     } else if let Some(text) = &launch.initial_text {
-        app.editor_text = text.clone();
-        app.set_text_and_check();
+        Some(PendingAction::Text {
+            text: text.clone(),
+            from_clipboard: false,
+        })
     } else if launch.from_clipboard {
         app.paste_clipboard_and_review(ctx);
-    } else if let Some(first_file) = launch.files.first()
-        && app.run_and_report("doc.open", json!({ "path": first_file }))
-    {
-        app.current_path = Some(first_file.clone());
-        app.sync_editor_from_session();
+        None
+    } else {
+        launch.files.first().cloned().map(PendingAction::Open)
+    };
+    if let Some(action) = action {
+        app.request(action, ctx);
     }
 }
 
