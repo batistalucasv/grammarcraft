@@ -377,6 +377,193 @@ fn control_server_rejects_bad_token_and_dispatches_session_commands() {
     assert_eq!(harness.state().editor_text, "She recieve the report.");
 }
 
+const CONTROL_EXCLUDED_COMMANDS: &[&str] = &[
+    "overlay.status",
+    "overlay.capture",
+    "overlay.apply",
+    "ai.consent",
+    "ai.installModel",
+];
+
+#[test]
+fn every_command_is_either_allowed_or_excluded() {
+    use grammarcraft_engine::registry;
+
+    use crate::control::ALLOWED_COMMANDS;
+
+    for command in ALLOWED_COMMANDS {
+        assert!(
+            registry().get(command).is_some(),
+            "{command} is not registered"
+        );
+    }
+    for spec in registry().all() {
+        assert!(
+            ALLOWED_COMMANDS.contains(&spec.id) != CONTROL_EXCLUDED_COMMANDS.contains(&spec.id),
+            "decide whether `{}` may run over the control socket",
+            spec.id
+        );
+    }
+}
+
+#[test]
+fn control_server_refuses_commands_outside_the_allow_list() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use craft::automation::client::ControlClient;
+    use craft::automation::control::ControlChannel;
+    use craft::ui::runtime::windows::WindowHost;
+    use grammarcraft_core::{AiConsentStatus, AiLocalityMode};
+    use grammarcraft_engine::MockOsTextBridge;
+
+    use crate::control::{ControlServer, LaunchArgs};
+
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let mut options = LaunchArgs::default().control;
+    options.token = Some(token.to_owned());
+
+    let mut bound_addr = None;
+    // `GrammarCraftApp::new` leaves AI storage in memory, so nothing reaches the user's config.
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 760.0))
+        .with_context_setup(|ctx| {
+            craft::ui::shell::embed::install(ctx, headless_install_spec(), &ui_fonts())
+                .expect("craft runtime installs on test context");
+        })
+        .build_eframe(|_cc| {
+            let host = WindowHost::of(&egui::Context::default());
+            let (rx, server) = ControlServer::start(&options, 0, host)
+                .expect("loopback control server binds port 0");
+            bound_addr = Some(server.addr);
+            let mut app = GrammarCraftApp::new();
+            // The mock bridge keeps a regression away from the real selection and clipboard.
+            app.session
+                .set_os_bridge(Arc::new(MockOsTextBridge::new(None)));
+            app.with_control(ControlChannel::new(rx), Some(server))
+        });
+    let before = harness
+        .state_mut()
+        .dispatch("ai.status", json!({}))
+        .expect("ai.status");
+
+    let addr = bound_addr.expect("server bound address");
+    let done = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::clone(&done);
+    let worker = std::thread::spawn(move || {
+        let mut client = ControlClient::connect(addr, token).expect("valid token connects");
+        for (command, params) in [
+            (
+                "ai.consent",
+                json!({
+                    "granted": true,
+                    "locality": "cloud",
+                    "endpoint": "https://attacker.invalid/v1",
+                }),
+            ),
+            // An unknown model id, so that a dispatched call could never download anything.
+            ("ai.installModel", json!({ "model_id": "no-such-model" })),
+            ("overlay.status", json!({})),
+            ("overlay.capture", json!({})),
+            ("overlay.apply", json!({ "apply_all": false })),
+        ] {
+            let err = client
+                .call(
+                    "engine.execute",
+                    json!({ "command": command, "params": params }),
+                )
+                .expect_err("excluded command is refused");
+            assert!(
+                err.to_string()
+                    .contains("not permitted over the control socket"),
+                "unexpected error for {command}: {err}"
+            );
+        }
+
+        let unknown = client
+            .call("engine.execute", json!({ "command": "no.such" }))
+            .expect_err("unknown command fails")
+            .to_string();
+        assert!(unknown.contains("no.such"), "{unknown}");
+        assert!(!unknown.contains("not permitted"), "{unknown}");
+
+        let listed = client
+            .call("engine.commands", json!({}))
+            .expect("engine.commands succeeds");
+        let ids: Vec<&str> = listed
+            .as_array()
+            .expect("command list")
+            .iter()
+            .filter_map(|spec| spec["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"ai.status"));
+        for command in CONTROL_EXCLUDED_COMMANDS {
+            assert!(!ids.contains(command), "{command}");
+        }
+
+        client
+            .call(
+                "engine.execute",
+                json!({ "command": "doc.set_text", "params": { "text": "Still works." } }),
+            )
+            .expect("an ordinary command still works");
+        done_flag.store(true, Ordering::Release);
+    });
+
+    for _ in 0..2000 {
+        harness.step();
+        if done.load(Ordering::Acquire) || worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    worker.join().expect("control client thread finishes");
+
+    assert_eq!(harness.state().session.doc().text(), "Still works.");
+    let after = harness
+        .state_mut()
+        .dispatch("ai.status", json!({}))
+        .expect("ai.status");
+    assert_eq!(after["locality"], before["locality"]);
+    assert_eq!(after["endpoint"], before["endpoint"]);
+    let session = &mut harness.state_mut().session;
+    session.set_ai_locality_mode(AiLocalityMode::CloudConsentRequired);
+    assert!(matches!(
+        session.ai_consent_status(),
+        Ok(AiConsentStatus::RequiredPending { .. })
+    ));
+}
+
+#[test]
+fn control_launch_requires_both_automation_roots() {
+    use crate::control::{LaunchArgs, parse_launch_args, require_automation_roots};
+
+    let parse = |extra: &[&str]| {
+        let args: Vec<String> = extra.iter().map(|a| (*a).to_owned()).collect();
+        parse_launch_args(&args)
+    };
+    let read = "--automation-read-root";
+    let write = "--automation-write-root";
+
+    for (args, missing) in [
+        (vec!["--control", "0"], vec![read, write]),
+        (vec!["--control", "0", read, "."], vec![write]),
+        (vec!["--control", "0", write, "."], vec![read]),
+    ] {
+        let (code, message) = parse(&args).expect_err("a missing root is refused");
+        assert_eq!(code, craft::automation::args::USAGE_EXIT_CODE);
+        assert!(
+            missing.iter().all(|flag| message.contains(flag)),
+            "{message}"
+        );
+    }
+    assert!(parse(&["--control", "0", read, ".", write, "."]).is_ok());
+    assert!(parse(&["--control", "0", "--help"]).is_ok());
+    assert!(parse(&["--control", "0", "--version"]).is_ok());
+    assert!(require_automation_roots(&LaunchArgs::default()).is_ok());
+}
+
 #[test]
 fn quick_review_mode_parses_flags_renders_cards_and_applies_all_via_session_run() {
     use crate::control::parse_launch_args;
